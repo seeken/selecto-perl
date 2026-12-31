@@ -262,6 +262,313 @@ subtest 'field tones and paginated ancestor measures' => sub {
     }
 };
 
+subtest 'value tones keep typed false and zero through JSON' => sub {
+    my $tone_domain = Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'Tones',
+        source         => {
+            source_table => 'tones',
+            rows         => 'shared',
+            primary_key  => 'id',
+            field_order  => [qw(id active score code plain)],
+            columns      => {
+                id     => { type => 'integer' },
+                active => {
+                    type        => 'boolean',
+                    value_tones => [
+                        { value => JSON::PP::false, tone => 'warning' },
+                        { value => JSON::PP::true,  tone => 'success' },
+                    ],
+                },
+                score => {
+                    type        => 'integer',
+                    value_tones => [
+                        { value => 0, tone => 'danger' },
+                        { value => 5, tone => 'info' },
+                    ],
+                },
+                code => {
+                    type        => 'string',
+                    value_tones => [ { value => '0', tone => 'neutral' }, { value => '', tone => 'info' } ],
+                },
+                plain => { type => 'string' },
+            },
+        },
+    });
+    my $spa = Selecto::API::Spa->new(
+        domains => [ {
+            descriptor => {
+                schema        => 'selecto.spa.domain-descriptor/v1',
+                schemaVersion => 1,
+                id            => 'tones',
+                name          => 'Tones',
+                source        => 'tones',
+                primaryKey    => 'id',
+                fields        => [
+                    field_spec( 'source.id',     'ID',     'integer', 'count' ),
+                    field_spec( 'source.active', 'Active', 'boolean', 'count' ),
+                    { %{ field_spec( 'source.score', 'Score', 'integer', 'count' ) }, metadata => { hint => 'kept' } },
+                    field_spec( 'source.code',   'Code',   'text',    'count' ),
+                    field_spec( 'source.plain',  'Plain',  'text',    'count' ),
+                ],
+            },
+            engine => Selecto::Engine->new(
+                domain => $tone_domain, adapter => Selecto->adapter( sqlite => ( dbh => $dbh ) ) ),
+        } ],
+    );
+
+    # Compare the encoded bytes: is_deeply alone cannot tell false, 0 and "0" apart.
+    my $json = JSON::PP->new->canonical;
+    my $tones = sub ($published) {
+        return { map { $_->{id} => $json->encode( $_->{metadata}{valueTones} ) }
+              grep { $_->{metadata} && $_->{metadata}{valueTones} } @{ $published->{fields} } };
+    };
+    my $expected = {
+        'source.active' => '[{"tone":"warning","value":false},{"tone":"success","value":true}]',
+        'source.score'  => '[{"tone":"danger","value":0},{"tone":"info","value":5}]',
+        'source.code'   => '[{"tone":"neutral","value":"0"},{"tone":"info","value":""}]',
+    };
+    is_deeply $tones->( $spa->descriptor('tones') ), $expected, 'descriptor keeps JSON types and declared order';
+    my $wire = $json->decode( $json->encode( $spa->descriptor('tones') ) );
+    is_deeply $tones->($wire), $expected, 'types survive a JSON round trip of the descriptor';
+    my ($score) = grep { $_->{id} eq 'source.score' } @{ $wire->{fields} };
+    is $score->{metadata}{hint}, 'kept', 'host metadata stays beside the tones';
+};
+
+# Every page of a three-level rollup, against totals worked out here from the
+# fixture rows alone. Nothing expected is read from another API response.
+subtest 'ancestors of every page equal independently calculated full groups' => sub {
+    $dbh->do('CREATE TABLE paged_sales AS SELECT * FROM sales WHERE 0');
+
+    # region, category, subcategory, qty, cents, active, tag. Groups are uneven;
+    # NULL occurs at each level beside '' and '0', which are different keys.
+    my @fixture = (
+        [ undef,  undef,   undef,     3,     10,    0, 'keep' ],
+        [ undef,  undef,   'Loose',   0,     20,    1, 'drop' ],
+        [ undef,  'Books', 'Fiction', 7,     30,    0, 'keep' ],
+        [ '',     '0',     'Odd',     2,     125,   1, 'keep' ],
+        [ '',     undef,   'Odd',     4,     5,     0, 'drop' ],
+        [ 'East', 'Books', undef,     1,     10,    1, 'keep' ],
+        [ 'East', 'Books', 'Fiction', 2,     20,    0, 'drop' ],
+        [ 'East', 'Books', 'Fiction', 9,     70,    1, 'keep' ],
+        [ 'East', 'Books', 'Poetry',  5,     1,     0, 'drop' ],
+        [ 'East', 'Books', 'Travel',  undef, undef, 0, 'keep' ],
+        [ 'East', 'Games', 'Board',   0,     0,     0, 'drop' ],
+        [ 'East', 'Music', 'Jazz',    6,     333,   1, 'keep' ],
+        [ 'East', 'Music', 'Rock',    -6,    -333,  1, 'keep' ],
+        [ 'West', undef,   'Misc',    8,     275,   0, 'keep' ],
+        [ 'West', 'Books', 'Fiction', 11,    40,    1, 'drop' ],
+        [ 'Zone', 'Toys',  'Blocks',  undef, undef, 1, 'drop' ],
+    );
+    my %column = ( region => 0, category => 1, subcategory => 2, qty => 3, active => 5 );
+    my $fill = sub ($handle) {
+        my $id = 0;
+        $handle->do(
+            'INSERT INTO paged_sales (id, region, category, subcategory, qty, amount, active, tag)'
+              . ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            undef, ++$id, @$_[ 0 .. 3 ], ( defined $_->[4] ? sprintf( '%.2f', $_->[4] / 100 ) : undef ), @$_[ 5, 6 ]
+        ) for @fixture;
+    };
+    $fill->($dbh);
+
+    my $source = Selecto::Domain->parse({
+        schema_version => 3,
+        domain_version => '1.0.0',
+        name           => 'PagedSales',
+        source         => {
+            source_table => 'paged_sales',
+            rows         => 'shared',
+            primary_key  => 'id',
+            field_order  => [qw(id region category subcategory qty amount active tag)],
+            columns      => {
+                id       => { type => 'integer' },
+                qty      => { type => 'integer' },
+                amount   => { type => 'decimal' },
+                active   => { type => 'boolean' },
+                map { $_ => { type => 'string' } } qw(region category subcategory tag),
+            },
+        },
+    });
+    my $sqlite = sub { Selecto->adapter( sqlite => ( dbh => $dbh ) ) };
+    my $simulated = sub ($class) {
+        return $class->new(
+            dbh           => TestSelecto::DBH->new,
+            sqlite_engine => Selecto::Engine->new( domain => $source, adapter => $sqlite->() ),
+        );
+    };
+    my %paged_descriptor = (
+        %$descriptor,
+        fields => [ grep { $_->{id} !~ /\.(?:price|occurred_on)\z/ } @{ $descriptor->{fields} } ],
+    );
+    my $spa_for = sub ($adapter) {
+        return Selecto::API::Spa->new(
+            domains => [ {
+                descriptor => \%paged_descriptor,
+                engine     => Selecto::Engine->new( domain => $source, adapter => $adapter ),
+            } ],
+        );
+    };
+
+    my $show    = sub ($value) { defined $value ? "<$value>" : 'NULL' };
+    my $address = sub (@keys) { join '/', scalar(@keys), map { $show->($_) } @keys };
+    my $cents   = sub ($value) { defined $value ? sprintf( '%.0f', $value * 100 ) : undef };
+    my @measures = (
+        { field => 'source.id',     function => 'count', alias => 'n' },
+        { field => 'source.qty',    function => 'sum',   alias => 'qty' },
+        { field => 'source.qty',    function => 'count', alias => 'qty_n' },
+        { field => 'source.amount', function => 'sum',   alias => 'amount' },
+        { field => 'source.qty',    function => 'min',   alias => 'low' },
+        { field => 'source.qty',    function => 'max',   alias => 'high' },
+    );
+    my @distinct = ( { field => 'source.tag', function => 'count_distinct', alias => 'tags' } );
+
+    # Full totals of one group, by its leading keys.
+    my $total = sub ( $rows, $groups, @keys ) {
+        my $want    = $address->(@keys);
+        my @members = grep {
+            my $row = $_;
+            $address->( map { $row->[ $column{ $groups->[$_] } ] } 0 .. $#keys ) eq $want
+        } @$rows;
+        my ( %sum, %tags );
+        my @qty = sort { $a <=> $b } grep { defined } map { $_->[3] } @members;
+        for my $row (@members) {
+            $sum{qty}    += $row->[3] if defined $row->[3];
+            $sum{amount} += $row->[4] if defined $row->[4];
+            $tags{ $row->[6] } = 1;
+        }
+        return {
+            n    => scalar(@members), qty_n => scalar(@qty),
+            qty  => $sum{qty},        amount => $sum{amount},
+            low  => $qty[0],          high   => $qty[-1],
+            tags => scalar( keys %tags ),
+        };
+    };
+    my $measured = sub ( $row, $with_tags ) {
+        return { ( map { $_ => $row->{$_} } qw(n qty qty_n low high) ),
+            amount => $cents->( $row->{amount} ), ( $with_tags ? ( tags => $row->{tags} ) : () ) };
+    };
+
+    my @paths = (
+        [ 'SQLite additive',               $sqlite->(),                            [@measures] ],
+        [ 'SQLite per-level fallback',     $sqlite->(),                            [ @measures, @distinct ] ],
+        [ 'simulated PostgreSQL additive', $simulated->('SpyPostgreSQLAdapter'),   [@measures] ],
+        [ 'simulated native ROLLUP',       $simulated->('SpyNativeRollupAdapter'), [ @measures, @distinct ] ],
+    );
+    my $live_dbh;
+    if ( TestPostgreSQL->configured && eval { require DBD::Pg; 1 } ) {
+        $live_dbh = TestPostgreSQL->connect;
+        $live_dbh->do(<<'SQL');
+CREATE TEMPORARY TABLE paged_sales (
+    id INTEGER PRIMARY KEY, region TEXT, category TEXT, subcategory TEXT,
+    qty INTEGER, amount NUMERIC(10, 2), active BOOLEAN, tag TEXT
+)
+SQL
+        $fill->($live_dbh);
+        my $live = sub { Selecto->adapter( postgresql => ( dbh => $live_dbh ) ) };
+        push @paths,
+          [ 'live PostgreSQL additive',      $live->(), [@measures] ],
+          [ 'live PostgreSQL native ROLLUP', $live->(), [ @measures, @distinct ] ];
+    }
+    else {
+        diag 'live PostgreSQL paging not run: SELECTO_PERL_TEST_POSTGRES_URL is not configured';
+    }
+    my @groupings = ( [qw(region category subcategory)], [qw(active qty region)] );
+    my @subsets = (
+        [ 'all rows', sub ($row) { 1 }, [] ],
+        [
+            'filtered', sub ($row) { $row->[6] eq 'keep' },
+            [ { field => 'source.tag', operator => 'equals', value => 'keep' } ]
+        ],
+    );
+
+    for my $path (@paths) {
+        my ( $label, $adapter, $aggregates ) = @$path;
+        my $spa       = $spa_for->($adapter);
+        my $with_tags = @$aggregates > @measures;
+        for my $groups (@groupings) {
+            my @fields = map { "source.$_" } @$groups;
+            for my $subset (@subsets) {
+                my ( $subset_name, $keep, $items ) = @$subset;
+                my @rows = grep { $keep->($_) } @fixture;
+
+                # One row per distinct prefix at each level, and the grand total.
+                my %prefix;
+                for my $row (@rows) {
+                    my @keys = map { $row->[ $column{$_} ] } @$groups;
+                    $prefix{ $address->( @keys[ 0 .. $_ - 1 ] ) } = 1 for 0 .. 3;
+                }
+                my $count = keys %prefix;
+                my ( @wrong, $split, $closed );
+                for my $size ( 1 .. 5, 7, $count ) {
+                    my %visible;
+                    for my $number ( 1 .. int( ( $count + $size - 1 ) / $size ) ) {
+                        my $at  = "size $size page $number";
+                        my $res = post( $spa, req(
+                            { groupBy => \@fields, rollup => JSON::PP::true, aggregates => $aggregates },
+                            filters => { conjunction => 'and', items => $items },
+                            page    => { number => $number, size => $size },
+                        ) );
+                        if ( $res->{status} != 200 ) { push @wrong, "$at: status $res->{status}"; next }
+                        my $json = $res->{json};
+                        push @wrong, "$at: totalRows $json->{page}{totalRows}, not $count"
+                          if $json->{page}{totalRows} != $count;
+
+                        my ( @page, %on_page );
+                        for my $i ( 0 .. $#{ $json->{rows} } ) {
+                            my $level = $json->{rowMeta}[$i]{rollupLevel};
+                            my @keys  = map { $json->{rows}[$i]{$_} } @fields[ 0 .. $level - 1 ];
+                            push @page, [ $level, \@keys, $json->{rows}[$i] ];
+                            $on_page{ $address->(@keys) } = 1;
+                            $visible{ $address->(@keys) }++;
+                        }
+
+                        # A subtotal follows its members, so every group around
+                        # the last row that is not that row closes on a later page.
+                        my ( $last_level, $last_keys ) = @{ $page[-1] };
+                        my @want = map { [ $_, [ @$last_keys[ 0 .. $_ - 1 ] ] ] } reverse 1 .. $last_level - 1;
+                        my @got  = map {
+                            my $entry = $_;
+                            [ $entry->{rollupLevel},
+                                [ map { $entry->{row}{$_} } @fields[ 0 .. $entry->{rollupLevel} - 1 ] ], $entry->{row} ]
+                        } @{ $json->{rollupAncestors} // [] };
+                        $split++  if @want;
+                        $closed++ if @want && grep { $_->[0] == 1 || $_->[0] == 2 } @page;
+
+                        my $names = sub (@list) { join ' ', map { $address->( @{ $_->[1] } ) } @list };
+                        push @wrong, "$at: ancestors [@{[ $names->(@got) ]}], not [@{[ $names->(@want) ]}]"
+                          if $names->(@got) ne $names->(@want);
+                        push @wrong, "$at: rollupAncestors is present but empty"
+                          if !@want && exists $json->{rollupAncestors};
+                        push @wrong, "$at: ancestor $_ is also a row of the page"
+                          for grep { $on_page{$_} } map { $address->( @{ $_->[1] } ) } @got;
+                        for my $entry ( @page, @got ) {
+                            my ( $level, $keys, $row ) = @$entry;
+                            my $expected = $total->( \@rows, $groups, @$keys );
+                            my $actual   = $measured->( $row, $with_tags );
+                            for my $name ( sort keys %$actual ) {
+                                push @wrong, "$at: @{[ $address->(@$keys) ]} $name is "
+                                  . $show->( $actual->{$name} ) . ', not ' . $show->( $expected->{$name} )
+                                  if $show->( $actual->{$name} ) ne $show->( $expected->{$name} );
+                            }
+                            push @wrong, "$at: @{[ $address->(@$keys) ]} shows a key below its level"
+                              if grep { defined $row->{$_} } @fields[ $level .. $#fields ];
+                        }
+                    }
+                    push @wrong, "size $size: pages do not show every row exactly once"
+                      if join( "\n", sort keys %visible ) ne join( "\n", sort keys %prefix )
+                      || grep { $_ != 1 } values %visible;
+                }
+                my $name = "$label, @$groups, $subset_name";
+                ok !@wrong, "$name: ancestors and rows equal the full groups"
+                  or diag join "\n", @wrong[ 0 .. ( $#wrong < 9 ? $#wrong : 9 ) ];
+                ok $split && $closed, "$name: covers split pages, also with a subtotal on the page";
+            }
+        }
+    }
+    $live_dbh->disconnect if $live_dbh;
+};
+
 subtest 'SQLite additive in-memory rollup runs in 1 query with exact parity' => sub {
     my $state = {
         groupBy    => [ 'source.region', 'source.category' ],
