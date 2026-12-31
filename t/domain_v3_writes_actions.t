@@ -710,4 +710,33 @@ subtest 'through join table guards both ends and between row (and lookup needs r
         'lookup opens when refers_to stands beside through' );
 };
 
+subtest 'an action input rule must apply to the declared operation' => sub {
+    my $rule = { nonblank => JSON::PP::true, on => ['insert'] };
+    my $raw = {
+        schema_version => 3, name => 'orders',
+        source => {
+            source_table => 'orders', primary_key => 'id', rows => 'shared',
+            columns => { id => { type => 'integer' } },
+        },
+        writes => { delete => {} },
+        actions => {
+            cancel => {
+                targets => { min => 1, max => 1 }, delete => JSON::PP::true,
+                inputs => { note => { type => 'string', rules => [$rule] } },
+            },
+        },
+    };
+    my $report = Selecto::Domain::V3::Check->check($raw);
+    is $report->{errors}[0]{code}, 'invalid_rules', 'portable check preserves its diagnostic';
+    ok !exists $report->{errors}[0]{cause}, 'portable check keeps its original report shape';
+    my $ok = eval { Selecto::Domain->parse($raw, strict => 1); 1 };
+    my $err = $@;
+    ok !$ok, 'a delete cannot apply an insert-only rule';
+    is $err->code, 'rule_never_applies', 'parser retains the specific authoring refusal';
+    is $err->details->{reason}, 'invalid_rules', 'parser retains the portable reason';
+    is $err->details->{pointer}, '/actions/cancel/inputs/note/rules/0', 'parser identifies the exact input rule';
+    $rule->{on} = ['delete'];
+    ok( Selecto::Domain->parse($raw, strict => 1), 'applicable rule accepted' );
+};
+
 done_testing;

@@ -272,14 +272,19 @@ sub _new_state {
         further     => {},
         normalized  => {},
         non_doubles => $opts{non_doubles} // [],
+        parser_diagnostics => $opts{parser_diagnostics},
     }, $class;
 }
 
 sub _add {
-    my ( $self, $code, $pointer, $msg ) = @_;
+    my ( $self, $code, $pointer, $msg, $cause ) = @_;
     my $key = "$pointer\0$code\0$msg";
     return if $self->{seen_f}{$key}++;
-    push @{ $self->{findings} }, { code => $code, pointer => $pointer, message => $msg };
+    my $finding = { code => $code, pointer => $pointer, message => $msg };
+    # Preserve the common validator's report shape. The parser can also
+    # expose the same operation-specific error as field-rule lowering.
+    $finding->{cause} = $cause if $self->{parser_diagnostics} && defined $cause;
+    push @{ $self->{findings} }, $finding;
 }
 
 sub _tidy {
@@ -2203,7 +2208,8 @@ sub _input_rules {
             if ( defined $rule->{on} ) {
                 my $on = _list( $rule->{on} );
                 if ( !grep { $_ eq $operation } @$on ) {
-                    $self->_add( 'invalid_rules', $rat, 'the action does none of the writes in on, so nothing asks this rule' );
+                    $self->_add( 'invalid_rules', $rat, 'the action does none of the writes in on, so nothing asks this rule',
+                        'rule_never_applies' );
                 }
             }
         }

@@ -82,10 +82,10 @@ sub _load {
 
     my $raw         = Selecto::Domain::V3::Decode->decode($document);
     my $non_doubles = !ref($document) ? Selecto::Domain::V3::Decode->scan_non_doubles($document) : undef;
-    my $errors      = Selecto::Domain::V3::Check->check_raw( $raw, non_doubles => $non_doubles );
+    my $errors      = Selecto::Domain::V3::Check->check_raw( $raw, non_doubles => $non_doubles, parser_diagnostics => 1 );
     if (@$errors) {
         my $first = $errors->[0];
-        my $code  = $first->{code} eq 'unknown_domain_key' ? 'unknown_domain_key' : 'invalid_domain';
+        my $code  = $first->{cause} // ( $first->{code} eq 'unknown_domain_key' ? 'unknown_domain_key' : 'invalid_domain' );
         require Selecto::Domain::Check;
         Selecto::Error->throw(
             $code,
