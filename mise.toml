@@ -41,3 +41,19 @@ run = 'script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl
 [tasks."prop:test"]
 description = "Run deterministic property-based tests for tenant non-interference, zero-interpolation SQL, and algebraic invariants"
 run = 'script/with-local-deps "$(mise which perl)" "$(dirname "$(mise which perl)")/prove" --exec "$(mise which perl)" -lv t/prop_noninterference.t'
+
+[tasks."test:fast"]
+description = "Run the local SQLite and contract smoke suite with two TAP workers"
+run = 'sh ci/test-fast "$(mise which perl)"'
+
+[tasks."test:full"]
+description = "Run all runtime, distribution and author tests"
+run = '''
+set -eu
+status=0
+mise run verify || status=1
+perl_bin=$(mise which perl)
+script/with-local-deps "$perl_bin" -MPerl::Tidy -MPerl::Critic -e 1
+script/with-local-deps "$perl_bin" "$(dirname "$perl_bin")/prove" --exec "$perl_bin" -lr xt || status=1
+exit "$status"
+'''

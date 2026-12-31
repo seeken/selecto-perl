@@ -9,6 +9,7 @@ permissions:
   contents: read
 
 env:
+  SELECTO_TEST_TIER: ${{ github.event_name == 'workflow_dispatch' && 'full' || 'fast' }}
   # The isolated CPAN builder cannot traverse the private runner home.
   MISE_DATA_DIR: /opt/hostedtoolcache/mise
   MISE_PERL_VERSION: "5.40.2.1"
@@ -72,7 +73,7 @@ jobs:
 
   xs-threading:
     name: XS build and test (${{ matrix.mode }} Perl)
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: [self-hosted, beep-vm]
     timeout-minutes: 90
     strategy:

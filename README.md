@@ -475,6 +475,24 @@ database and integration modules. These features have their own manual pages:
 
 ## Development
 
+### Test tiers
+
+After installing dependencies, run `mise run build` once and again when
+`Selecto.xs` changes. Use the same Perl build for both sibling repositories.
+
+| Command | When | Coverage |
+| --- | --- | --- |
+| `mise run test:fast` | While editing | Two local TAP workers run the named domain, query, adapter, API, action, cache, tenant, write and rollback tests. Requires DBD::SQLite. |
+| `mise run test:full` | Before handoff or release | Existing `verify` checks both CLIs, discovers the entire runtime suite, then builds and runs the distribution tests. The author suite in `xt` runs even if verification fails. |
+
+The fast list lives in `ci/test-fast`. Run the files you changed as well.
+New tests are automatically in the full suite. Add short regression tests
+to the fast list when they cover a common path. The full tier requires the
+[pinned author dependencies](docs/author-workflow.md). Use a disposable
+database for live tests and check the skipped tests in the output. Run the
+observer package and central PostgreSQL certificate separately for release.
+The existing `test` and `verify` commands retain their original scope.
+
 ```sh
 cpanm --installdeps .
 prove -lr t
