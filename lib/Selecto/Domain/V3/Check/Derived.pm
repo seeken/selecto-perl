@@ -291,7 +291,7 @@ sub _derived_query {
         my $o_at = "$at/order_by/$i";
         my $by   = _arr( $orders->[$i] )->[0];
         if ( ref($by) eq 'ARRAY' ) {
-            $self->_call( $from, $by, 'order', $o_at, sub { $shows->( $_[0], $_[1], 'select' ) } );
+            $self->_call( $from, $by, 'order', $o_at, "$o_at/2", sub { $shows->( $_[0], $_[1], 'select' ) } );
             if ($grouped) {
                 $self->_add( 'query_not_grouped', $o_at, 'a query with groups sorts by its columns' );
             }

@@ -113,13 +113,13 @@ subtest 'a wrong declaration refuses the domain' => sub {
         'show as text' => {show => 'total'}, 'show empty' => {show => []},
         'show twice' => {show => [qw(total total)]}, 'show unknown' => {show => ['nope']},
         'show hidden' => {show => ['cost']}, 'show undefined' => {show => [undef]},
-        'show derived' => {show => ['can_pay']},
     );
     for my $name (sort keys %wrong) {
         is(outcome(sub { orders($wrong{$name}) }), 'invalid_domain', $name);
     }
     is(outcome(sub { orders($_) }), 'done', 'accepted')
-        for {}, {required => $T}, {required => JSON::PP::false}, {required => $T, message => 'Pay?', show => [qw(total state)]};
+        for {}, {required => $T}, {required => JSON::PP::false}, {required => $T, message => 'Pay?', show => [qw(total state)]},
+        {required => $T, show => [qw(total can_pay)]};
     my $out = orders({required => $T})->contract_json->{actions}{pay}{confirmation}{required};
     ok(JSON::PP::is_bool($out) && $out, 'required leaves as a JSON true');
     ok(!exists(orders()->contract_json->{actions}{pay}{confirmation}), 'nothing is added without one');

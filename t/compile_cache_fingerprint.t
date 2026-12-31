@@ -32,7 +32,7 @@ for my $change (
     [ primary_key => 'label' ],
     [ required_predicate => Selecto::Expression->eq('id', 1) ],
     [ associations => { related => { table => 'other_related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'id', related_key => 'id' } } ],
-    [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'label', related_key => 'id' } } ],
+    [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'tenant', related_key => 'id' } } ],
     [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'id', related_key => 'id', join => 'inner' } } ],
     [ associations => { related => { table => 'related', rows => 'shared', fields => { id => 'integer' }, owner_key => 'id', related_key => 'id', where => [ [ 'eq', 'id', 2 ] ] } } ],
     [

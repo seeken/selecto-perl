@@ -5,6 +5,7 @@ use strict;
 use warnings;
 no overloading;
 
+use Encode                              ();
 use Scalar::Util                        ();
 use Selecto::Domain::V3::Decode         ();
 use Selecto::Domain::V3::JSONSchema     ();
@@ -943,7 +944,9 @@ sub _columns {
                 "another entry for this table says that $name shows which row owns a row, and that never changes" );
         }
         if ( exists $col->{refers_to} ) {
-            $self->_reference( $id, $name, $col->{refers_to}, "$at$name/refers_to" );
+            my $rat = "$at$name/refers_to";
+            $self->_reference( $id, $name, $col->{refers_to}, $rat );
+            $self->_names( Selecto::Domain::V3::Values::kind_of($col), $col->{refers_to}, $rat );
         }
         if ( _is_true( $col->{required} ) && !$is_scope && $self->_never_filled( $id, $name, $col ) ) {
             $self->_add( 'required_never_filled', "$at$name/required",
@@ -979,6 +982,15 @@ sub _reference {
     }
 }
 
+# _names makes sure that a value of this type can be the primary key of the table.
+sub _names {
+    my ( $self, $kind, $value, $at ) = @_;
+    my ($target) = _referred($value);
+    if ( $self->{tables}{$target} && !$self->_derived($target) && @{ $self->_row_key($target) } == 1 ) {
+        $self->_pair( $kind, $self->_kind_at( $target, $self->_row_key_only($target) ), $at );
+    }
+}
+
 sub _held {
     my ( $self, $id, $name ) = @_;
     my @found;
@@ -1008,6 +1020,11 @@ sub _input_reference {
     my $value = $input->{refers_to};
     my ( $target, $limited ) = _referred($value);
     $self->_reference( 'source', '', $value, "$at/refers_to" );
+    my $kind = Selecto::Domain::V3::Values::kind_of($input);
+    if ( $kind eq '' && @{ $columns // [] } > 0 ) {
+        $kind = $self->_kind_at( 'source', $columns->[0] );
+    }
+    $self->_names( $kind, $value, "$at/refers_to" );
     if ( _text( $self->{raw}{tenants} ) eq 'all' && keys( %{ $self->_scopes($target) } ) > 0 ) {
         $self->_add( 'tenants_all_unpaired', "$at/refers_to", "over all tenants nothing says whose row of $target is meant" );
     }
@@ -1310,7 +1327,7 @@ sub _called {
         $self->_add( 'invalid_function_call', $at, "$fname does not take these arguments" );
         return;
     }
-    $self->_call( $id, [ 'udf', $computed->{function}, \@given ], 'select', $at, sub { } );
+    $self->_call( $id, [ 'udf', $computed->{function}, \@given ], 'select', $at, "$at/args", sub { } );
 }
 
 sub _form_of {
@@ -1553,6 +1570,10 @@ sub _direct {
         if ( $self->_column_type( $id, $left ) eq 'unknown' || $self->_column_type( $to, $right ) eq 'unknown' ) {
             $self->_add( 'unknown_type_compared', "$at/on/$left", 'nothing says how a column of type unknown compares' );
         }
+        elsif ( !$self->_owned_rows($to) ) {
+            # The key of an owned row is held to more, below.
+            $self->_pair( $self->_kind_at( $id, $left ), $self->_kind_at( $to, $right ), "$at/on/$left" );
+        }
     }
     return if @{ $self->{findings} } > $known;
     return unless $self->_step( $id, $to, $at );
@@ -1616,6 +1637,33 @@ sub _column_type {
     return _text( ( _obj( ( _obj( ( $self->{tables}{$id} // {} )->{columns} ) // {} )->{$col} ) // {} )->{type} );
 }
 
+# _pair makes sure that the database can compare the two columns of a key at all.
+sub _pair {
+    my ( $self, $here, $there, $at ) = @_;
+    $here  //= '';
+    $there //= '';
+    return
+      if $here eq 'unknown'
+      || $there eq 'unknown'
+      || Selecto::Domain::V3::Values::stands_for( $here, $there )
+      || Selecto::Domain::V3::Values::stands_for( $there, $here )
+      || ( Selecto::Domain::V3::Values::is_moment_type($here) && Selecto::Domain::V3::Values::is_moment_type($there) );
+    $self->_add( 'value_type_mismatch', $at, "a value of type $here is never one of type $there" );
+}
+
+# _cast_to gives the type of a column of the key after target_key_cast. Everything has a text,
+# and only a text or a whole number becomes a whole number.
+sub _cast_to {
+    my ( $cast, $kind ) = @_;
+    my $c = _text($cast);
+    if (   $c eq 'string'
+        || ( $c eq 'integer' && ( Selecto::Domain::V3::Values::is_text_type($kind) || Selecto::Domain::V3::Values::key_kind($kind) eq 'integer' ) ) )
+    {
+        return $c;
+    }
+    return $kind;
+}
+
 sub _through {
     my ( $self, $id, $to, $th, $at ) = @_;
     my $table = _text( $th->{schema} );
@@ -1627,18 +1675,25 @@ sub _through {
     my $from  = _obj( $th->{from} ) // {};
     my $rest  = _obj( $th->{to} )   // {};
     my $pair  = sub {
-        my ( $left, $right, $col, $other, $pat ) = @_;
+        my ( $left, $right, $col, $other, $pat, $cast ) = @_;
         $self->_key( $left,  $col,   $pat );
         $self->_key( $right, $other, $pat );
         if ( $self->_column_type( $left, $col ) eq 'unknown' || $self->_column_type( $right, $other ) eq 'unknown' ) {
             $self->_add( 'unknown_type_compared', $pat, 'nothing says how a column of type unknown compares' );
         }
+        else {
+            $self->_pair(
+                _cast_to( $cast, $self->_kind_at( $left,  $col ) ),
+                _cast_to( $cast, $self->_kind_at( $right, $other ) ),
+                $pat
+            );
+        }
     };
     for my $left ( sort keys %$from ) {
-        $pair->( $id, $table, $left, _text( $from->{$left} ), "$at/from/$left" );
+        $pair->( $id, $table, $left, _text( $from->{$left} ), "$at/from/$left", undef );
     }
     for my $left ( sort keys %$rest ) {
-        $pair->( $table, $to, $left, _text( $rest->{$left} ), "$at/to/$left" );
+        $pair->( $table, $to, $left, _text( $rest->{$left} ), "$at/to/$left", $th->{target_key_cast} );
     }
     my $wheres = _arr( $th->{where} ) // [];
     for my $i ( 0 .. $#$wheres ) {
@@ -2364,7 +2419,7 @@ sub _paths {
                 my $dat  = "$at/default_selected/$i";
                 my $show = sub { $self->_shows_on( $path, $_[0], $_[1], 'select' ) };
                 if ( ref( $ds->[$i] ) eq 'ARRAY' ) {
-                    $self->_call( $to, $ds->[$i], 'select', $dat, $show );
+                    $self->_call( $to, $ds->[$i], 'select', $dat, "$dat/2", $show );
                 }
                 else {
                     $show->( _text( $ds->[$i] ), $dat );
@@ -2388,7 +2443,7 @@ sub _selected {
     for my $i ( 0 .. $#$arr ) {
         my $eat = "$at/$i";
         if ( ref( $arr->[$i] ) eq 'ARRAY' ) {
-            $self->_call( 'source', $arr->[$i], $place, $eat, sub { $self->_shown( $_[0], $_[1], 'select' ) } );
+            $self->_call( 'source', $arr->[$i], $place, $eat, "$eat/2", sub { $self->_shown( $_[0], $_[1], 'select' ) } );
         }
         else {
             $self->_shown( _text( $arr->[$i] ), $eat, $place );
@@ -2406,7 +2461,7 @@ sub _ordered {
 }
 
 sub _call {
-    my ( $self, $from, $call, $place, $at, $show ) = @_;
+    my ( $self, $from, $call, $place, $at, $arguments, $show ) = @_;
     my $fname = _text( $call->[1] );
     my $fn    = _obj( ( _obj( $self->{raw}{functions} ) // {} )->{$fname} );
     if ( !$fn ) {
@@ -2443,7 +2498,7 @@ sub _call {
     my $chosen = @meant ? $meant[0] : $fits[0];
     for my $i ( 0 .. $#$chosen ) {
         my ( $src, $kind ) = @{ $chosen->[$i] };
-        my $aat = "$at/2/$i";
+        my $aat = "$arguments/$i";
         if ( $src eq 'selector' ) {
             $show->( _text( $given->[$i] ), $aat );
             my $col = _text( ( $self->_resolve( $from, _text( $given->[$i] ) ) // {} )->{type} );
@@ -2640,10 +2695,11 @@ sub _returned {
     my ( $self, $fields, $at ) = @_;
     return if _text($fields) eq 'all';
     my $list = _list($fields);
+    my $cols = _obj( ( $self->{tables}{source} // {} )->{columns} ) // {};
     for my $i ( 0 .. $#$list ) {
         my $f = $list->[$i];
-        if ( !$self->_stored( 'source', $f ) ) {
-            $self->_add( 'write_field_not_found', "$at/$i", "the starting table has no stored column $f" );
+        if ( !defined $cols->{$f} ) {
+            $self->_add( 'write_field_not_found', "$at/$i", "the starting table has no column $f" );
         }
         else {
             $self->_shown( $f, "$at/$i", 'select' );
@@ -3022,9 +3078,9 @@ sub _actions {
         for my $i ( 0 .. $#$shows ) {
             my $f   = $shows->[$i];
             my $col = _obj( ( _obj( $self->{tables}{source}{columns} ) // {} )->{$f} );
-            if ( !$self->_stored( 'source', $f ) || _unread($col) || _is_false( $col->{selectable} ) ) {
+            if ( !$col || _unread($col) || _is_false( $col->{selectable} ) ) {
                 $self->_add( 'invalid_action_confirmation', "$at/confirmation/show/$i",
-                    "$f is no stored field that the domain shows" );
+                    "$f is no field of the starting table that the domain shows" );
             }
         }
     }
@@ -3105,6 +3161,22 @@ sub _command {
             "$place/inputs/" . _escape($from_inp) . '/item'
         );
     }
+    if ( $c->{word} eq 'host' ) {
+        my ($host_part) = _part( $c, 'host' );
+        my $counts = _text( ( _obj($host_part) // {} )->{counts_as} );
+        if ( $counts eq 'insert' || $counts eq 'upsert' ) {
+            if ( defined $c->{action}{targets} ) {
+                $self->_add( 'invalid_action_targets', "$c->{at}/targets",
+                    'the command makes rows and says which, so the action has no targets' );
+            }
+        }
+        elsif ( $counts eq 'update' || $counts eq 'delete' ) {
+            if ( !defined $c->{action}{targets} ) {
+                $self->_add( 'invalid_action_targets', $c->{at},
+                    'the command writes rows that are there, so the action has targets' );
+            }
+        }
+    }
     if ( $c->{word} eq 'events' ) {
         my ( $ev, $ev_at ) = _part( $c, 'events' );
         my $ev_obj = _obj($ev) // {};
@@ -3113,12 +3185,26 @@ sub _command {
                 $self->_add( 'event_not_found', "$ev_at/possible_events", "$event is not declared under events" );
             }
         }
+        my $sname = _text( $ev_obj->{stream_id} );
+        if ( $sname ne '' ) {
+            my $byte_len = length( Encode::encode_utf8($sname) );
+            if ( $byte_len > 500 ) {
+                $self->_add( 'value_form', "$ev_at/stream_id",
+                    "a stream has a name of at most 500 bytes, and this one has $byte_len" );
+            }
+        }
         if ( my $stream = _arr( $ev_obj->{stream_id} ) ) {
             if ( _text( $stream->[0] ) eq 'input' ) {
                 $self->_check_inputs( { _text( $stream->[1] ) => 1 }, $c->{inputs}, "$ev_at/stream_id" );
             }
             elsif ( _text( $stream->[0] ) eq 'target' && !defined( $c->{action}{targets} ) ) {
                 $self->_add( 'invalid_action_targets', $c->{at}, 'the stream is that of a row, so the action has targets' );
+            }
+            elsif ( _text( $stream->[0] ) eq 'target'
+                && Selecto::Domain::V3::Values::less( 1, ( _obj( $c->{action}{targets} ) // {} )->{max} ) )
+            {
+                $self->_add( 'invalid_action_targets', "$c->{at}/targets",
+                    'the stream is that of one row, so max of targets is 1' );
             }
         }
     }
@@ -3223,10 +3309,18 @@ sub _entries {
     my ( $self, $id, $item, $changes, $at ) = @_;
     return unless defined($id) && $id ne '' && ref($item) eq 'HASH';
     my $assocs = _obj( ( $self->{tables}{$id} // {} )->{associations} ) // {};
+    my $cols   = _obj( ( $self->{tables}{$id} // {} )->{columns} )      // {};
     for my $name ( sort keys %$item ) {
-        my $below = _obj( $assocs->{$name} ) or next;
+        my $below = _obj( $assocs->{$name} );
         my $field = _obj( $item->{$name} ) // {};
         my $fat   = "$at/" . _escape($name);
+        if ( !$below ) {
+            my $col = _obj( $cols->{$name} );
+            if ( !defined( $field->{type} ) && defined( $field->{refers_to} ) ) {
+                $self->_names( Selecto::Domain::V3::Values::kind_of($col), $field->{refers_to}, "$fat/refers_to" );
+            }
+            next;
+        }
         if ( !defined $below->{write} ) {
             $self->_add( 'association_not_writable', $fat, "$name is no association that may be written" );
             next;
@@ -3671,7 +3765,7 @@ sub _explorer {
                 my $oat = "$cat/order_by/$j";
                 my $by  = _arr( $ords->[$j] )->[0];
                 if ( ref($by) eq 'ARRAY' ) {
-                    $self->_call( 'source', $by, 'order', $oat, sub { $self->_shown( $_[0], $_[1], 'select' ) } );
+                    $self->_call( 'source', $by, 'order', $oat, "$oat/2", sub { $self->_shown( $_[0], $_[1], 'select' ) } );
                 }
                 else {
                     $shown->( _text($by), $oat, 'order' );

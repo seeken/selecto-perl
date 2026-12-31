@@ -31,6 +31,7 @@ my %NUMBERS = ( integer => 1, bigint => 1, decimal => 2, float => 3 );
 sub is_number_type { return ( $NUMBERS{ $_[0] // '' } // 0 ) > 0 ? 1 : 0 }
 sub is_text_type   { my $k = $_[0] // ''; return ( $k eq 'string' || $k eq 'citext' ) ? 1 : 0 }
 sub is_day_type    { my $k = $_[0] // ''; return ( $k eq 'date' || $k =~ /_datetime\z/ ) ? 1 : 0 }
+sub is_moment_type { my $k = $_[0] // ''; return is_day_type($k) && $k ne 'epoch_datetime' ? 1 : 0 }
 sub is_array_type  { my $k = $_[0] // ''; return ( index( $k, 'array' ) == 0 ) ? 1 : 0 }
 sub is_json_type   { return ( ( $_[0] // '' ) eq 'json' ) ? 1 : 0 }
 
