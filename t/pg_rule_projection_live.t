@@ -270,7 +270,7 @@ my $parent = {
             rules => $child_rules,
         },
     },
-    writes => { insert => {} },
+    writes => { insert => { returning => ['id'] } },
 };
 my $child_engine  = Selecto::Engine->new( domain => Selecto::Domain->parse($child),  adapter => $temp );
 my $parent_engine = Selecto::Engine->new( domain => Selecto::Domain->parse($parent), adapter => $temp );

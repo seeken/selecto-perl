@@ -498,9 +498,11 @@ for my $case (
 
 subtest 'scalar inserts, batches and an action over a read anchor keep their answers' => sub {
     my $scalar = sub { command( insert => 'cl_orders', {%order} ) };
+    # A delete has no candidate collection. Domain v3 requires all applicable
+    # operations to be explicit on collection bindings.
     my $over_items = { schema => 'selecto.data_rules.v1', normalizers => {},
         definitions => { few => { version => 1, test => { op => 'collection.count', max => 5 } } },
-        bindings => { few => { subject => { scope => 'candidate', path => ['items'] },
+        bindings => { few => { operations => ['insert', 'update', 'upsert'], subject => { scope => 'candidate', path => ['items'] },
             rule => { id => 'few', version => 1 } } } };
 
     # An action over a read-anchor root that adds a child row.

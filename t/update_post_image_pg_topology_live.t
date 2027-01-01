@@ -38,6 +38,7 @@ sub relation {
 my $writes = {
     update => {
         bulk => JSON::PP::true,
+        returning => ['id'],
         expected_cardinality => 'many',
     },
 };

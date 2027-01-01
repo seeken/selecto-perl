@@ -22,23 +22,17 @@ my $E  = 'Selecto::Expression';
 sub relation {
     my ( $table, $associations, @more ) = @_;
     my %columns = ( id => 'integer', tenant_id => 'integer', kind => 'string', @more );
+    my %declared = map { $_ => { type => $columns{$_} } } keys %columns;
+    $declared{id}{write} = ['insert'];
+    $declared{$_}{write} = [qw(insert update)] for grep { exists $declared{$_} } qw(kind qty min_qty);
     return {
         source_table => $table,
         primary_key => 'id',
         rows => { tenant => 'tenant_id' },
         field_order => [ sort keys %columns ],
-        columns => {
-            map { ( $_ => { type => $columns{$_} } ) } keys %columns,
-        },
+        columns => \%declared,
         associations => $associations,
     };
-}
-
-sub writes {
-    my (@fields) = @_;
-    return ( scope => { tenant => { field => 'tenant_id', required => $T } },
-        operations => { map { ( $_ => { enabled => $T } ) } qw(insert update delete) },
-        fields     => { map { ( $_ => { insertable => $T, updatable => $T } ) } @fields } );
 }
 
 sub engine {
@@ -50,8 +44,12 @@ sub engine {
         schemas => {
             lines => relation(@line),
         },
-        source => relation( 'gat_orders', { items => { queryable => 'lines', owner_key => 'id', related_key => 'order_id',
-            cardinality => 'many', conditions => \@conditions } }, min_qty => 'integer' ),
+        source => relation( 'gat_orders', { items => {
+            to => 'lines', on => { id => 'order_id' }, join => 'left', cardinality => 'many',
+            owned => $T, write => [qw(insert update delete)], identity => ['id'],
+            ( @conditions ? ( where => \@conditions ) : () ),
+        } }, min_qty => 'integer' ),
+        writes => { update => { returning => ['id'] } },
     } );
     return Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( postgresql => ( dbh => $db ) ), scope => { tenant => 7 } );
 }
@@ -72,8 +70,8 @@ $db->do($_) for
   'CREATE TABLE gat_orders (id integer, tenant_id integer, kind varchar(9), min_qty integer, PRIMARY KEY (tenant_id, id))',
   'CREATE TABLE gat_lines (id integer, tenant_id integer, order_id integer, kind varchar(9), qty integer, PRIMARY KEY (tenant_id, id))';
 
-my $least = { left => 'min_qty', op => 'lte', right => 'qty' };
-my $kind  = { left => 'kind',    op => 'eq',  right => 'kind' };
+my $least = [ 'gte', 'qty', [ 'this', 'min_qty' ] ];
+my $kind  = [ 'eq', 'kind', [ 'this', 'kind' ] ];
 for my $case (
     [ 'too few are refused',     'cardinality_mismatch', $least, update => 10, qty  => 3 ],
     [ 'enough are stored',       'stored',               $least, update => 10, qty  => 6 ],

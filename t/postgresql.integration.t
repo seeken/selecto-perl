@@ -247,7 +247,7 @@ my $graph_domain = Selecto::Domain->parse({
         },
     },
     writes => {
-        insert => {},
+        insert => { returning => ['id'] },
     },
 });
 my $graph_engine = Selecto::Engine->new(domain => $graph_domain, adapter => Selecto->adapter(postgresql => (dbh => $dbh)));
@@ -377,7 +377,7 @@ my $form_domain = Selecto::Domain->parse({
         },
     },
     writes => {
-        insert => {},
+        insert => { returning => ['id'] },
     },
 });
 my $form_engine = Selecto::Engine->new(domain => $form_domain, adapter => Selecto->adapter(postgresql => (dbh => $dbh)));

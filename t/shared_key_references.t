@@ -92,6 +92,7 @@ sub contract {
 sub shared {
     my ( $table, $other, %opts ) = @_;
     my $other_rel = relation( $other, [qw(id tenant_id up)], ( $opts{other_pk} ? ( primary_key => $opts{other_pk} ) : () ) );
+    delete $other_rel->{columns}{id}{write} if $opts{owned};
     my $assoc = {
         to          => 'other',
         on          => { id => 'id' },
@@ -172,6 +173,25 @@ for my $backend (@backends) {
         is $rows->(), 0, 'and stores nothing';
         $dbh->do('INSERT INTO sk_profiles (id, tenant_id, up) VALUES (2, 7, 5)');
         is code_of( sub { $engine->execute_write( $upsert->(5) ) } ), 'ok', 'an upsert that updates the own row is not';
+    };
+
+    subtest "$name: an owned peer may be absent but cannot belong to another tenant" => sub {
+        my $dbh = $connect->();
+        $dbh->do("CREATE ${temporary}TABLE $_ (id integer PRIMARY KEY, tenant_id integer, up integer, note integer)")
+          for qw(sk_users sk_profiles);
+        $dbh->do('INSERT INTO sk_users VALUES (1, 8, 0, 0), (2, 7, 0, 0)');
+        my $write = sub {
+            my ( $owned, $id ) = @_;
+            my $engine = Selecto::Engine->new( domain => shared( 'sk_profiles', 'sk_users', owned => $owned ),
+                adapter => Selecto->adapter( $name => dbh => $dbh ), scope => { tenant => 7 } );
+            return code_of( sub { $engine->execute_write( insert( 'sk_profiles', { id => $id, up => $id } ) ) } );
+        };
+        is $write->( 1, 1 ), 'cardinality_mismatch', 'an owned peer in another tenant prevents the insert';
+        is $write->( 1, 2 ), 'ok', 'an owned peer in this tenant permits it';
+        is $write->( 1, 3 ), 'ok', 'the owner can be written before its peer';
+        is $write->( 0, 4 ), 'cardinality_mismatch', 'a non-owned reference still requires an existing peer';
+        is_deeply $dbh->selectall_arrayref('SELECT id, tenant_id FROM sk_profiles ORDER BY id'),
+          [ [ 2, 7 ], [ 3, 7 ] ], 'only the two permitted rows were stored';
     };
 
     subtest "$name: a field that a graph binds" => sub {
@@ -297,7 +317,7 @@ subtest 'PostgreSQL: concurrent writes of one shared key see each other' => sub 
           qw(sk_users sk_profiles);
         my $write = sub {
             my ( $dbh, $table, $other, $tenant ) = @_;
-            return code_of( sub { Selecto::Engine->new( domain => shared( $table, $other ), scope => { tenant => $tenant },
+            return code_of( sub { Selecto::Engine->new( domain => shared( $table, $other, owned => 1 ), scope => { tenant => $tenant },
                 adapter => Selecto->adapter( postgresql => dbh => $dbh ) )
                 ->execute_write( insert( $table, { up => 0, ( $generated ? () : ( id => 1 ) ) } ) ) } );
         };

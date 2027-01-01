@@ -55,12 +55,17 @@ sub engine {
         };
     };
     my $source = $relation->($table);
+    # Each independent writer may create its own row before its peer exists.
+    # Its peer receives the key from the owner, never from caller input.
+    my $child = $relation->( $other{$table} );
+    delete $child->{columns}{id}{write};
     $source->{associations} = {
         other => {
             to          => 'other',
             on          => { id => 'id' },
             join        => 'left',
             cardinality => 'one',
+            owned       => $T,
         },
     };
     my $domain = Selecto::Domain->parse( {
@@ -68,7 +73,7 @@ sub engine {
         domain_version => '1',
         name           => $table,
         source         => $source,
-        schemas        => { other => $relation->( $other{$table} ) },
+        schemas        => { other => $child },
         writes         => { insert => {}, update => {} },
     } );
     return Selecto::Engine->new( domain => $domain, adapter => Selecto->adapter( $name => dbh => $dbh ), scope => { tenant => $tenant } );

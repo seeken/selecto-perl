@@ -6350,6 +6350,7 @@ sub _guarded_associations {
 # Direct to-one associations between the row's own primary key and the primary key
 # of another relation: two rows with one key belong together. The row may exist
 # alone, so the guard asks only that no row outside the host's limit has the key.
+# This includes a parent written before its optional, owned to-one child.
 # A key of several columns is not one of them, nor is one that the association
 # declares per tenant: its authored scope keys pair a tenant column of the root
 # with the tenant_field of the target. A pair inferred from the two tenant
@@ -6360,7 +6361,7 @@ sub _key_associations {
     return () if !defined($primary) || ref($primary);
     return grep {
              ( $_->{owner_key} // '' ) eq $primary
-          && !$_->{owned}
+          && ( !$_->{owned} || ( $_->{cardinality} // '' ) eq 'one' )
           && !$_->{through}
           && !$_->{static}
           && !$_->{derived}

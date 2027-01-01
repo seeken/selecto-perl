@@ -2025,4 +2025,10 @@ format version 3 documents. Unknown keys are refused at every depth except
 C<annotations>, every table declares C<rows> explicitly, and the normative
 fingerprint is SHA-256 of RFC 8785 JCS excluding C<annotations>.
 
+=head2 Copies of contract sections: C<writes>
+
+C<< $domain->writes >> returns a detached copy of the write policy, or an
+empty hash reference when there is no policy. Editing the copy leaves the
+domain unchanged.
+
 =cut

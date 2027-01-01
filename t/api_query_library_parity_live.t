@@ -43,7 +43,11 @@ my $domain = Selecto::Domain->parse({
     },
     required_selected => ['id'],
     query_library => {
-        projections => {identity => {fields => ['name']}, details => {projections => ['identity'], fields => ['score','name']}},
+        projections => {
+            identity => {fields => ['name']},
+            details => {projections => ['identity'], fields => ['name','score']},
+            scored => {projections => ['identity'], fields => ['score','name']},
+        },
         segments => {
             minimum => {parameters => {min => {type => 'integer', default => 20}}, filters => [['gte','score',['param','min']]]},
             alpha => {filters => [['eq','name','Alpha']]},
@@ -61,6 +65,10 @@ my $domain = Selecto::Domain->parse({
 my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto::PostgreSQL->new(temporary_relations => 1,dbh => $dbh));
 my $handler = Selecto::API::EngineHandler->new;
 for my $case (
+    # Domain v3 resolves a projection's own fields before included fields.
+    # Across requested projections, the first occurrence of a field wins.
+    [{projection => ['scored'], ordering => 'ascending'}, [[1,10,'Alpha'],[3,30,'Gamma'],[4,20,'Delta']]],
+    [{projection => ['identity','scored'], ordering => 'ascending'}, [[1,'Alpha',10],[3,'Gamma',30],[4,'Delta',20]]],
     [{view => 'directory'}, [[3,'Gamma',30],[4,'Delta',20]]],
     [{projection => ['identity','details'], segments => ['minimum'], parameters => {min => '25'}}, [[3,'Gamma',30]]],
     [{view => 'directory', segments => ['composed'], parameters => {min => 15}}, [[4,'Delta',20]]],
