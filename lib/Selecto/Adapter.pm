@@ -40,7 +40,9 @@ sub _assert_connection_usable ($self) {
 }
 
 sub new ( $class, @args ) {
-    return Selecto::DieScope::selecto(\&new, [ref($class) && exists($class->{dbh}) ? $class->{dbh} : ()], $class, @args)
+    return Selecto::DieScope::selecto( \&new,
+        [ ref($class) && exists( $class->{dbh} ) ? $class->{dbh} : () ],
+        $class, @args )
       if $SIG{__DIE__};
     my $self = $class->SUPER::new(@args);
     Selecto::Error->throw( 'invalid_adapter',
@@ -55,7 +57,8 @@ sub contract_version ($self_or_class) { return $CONTRACT_VERSION; }
 sub required_methods ($self)          { return [@REQUIRED_METHODS]; }
 
 sub assert_contract ($self) {
-    return Selecto::DieScope::selecto(\&assert_contract, [ref($self) && exists($self->{dbh}) ? $self->{dbh} : ()], $self)
+    return Selecto::DieScope::selecto( \&assert_contract,
+        [ ref($self) && exists( $self->{dbh} ) ? $self->{dbh} : () ], $self )
       if $SIG{__DIE__};
     my $class = ref($self);
     for my $method (@REQUIRED_METHODS) {
@@ -72,7 +75,8 @@ sub feature_inventory  ($self) { return []; }
 sub write_capabilities ($self) { return {}; }
 
 sub edit_transaction_identity ($self) {
-    return Selecto::DieScope::selecto(\&edit_transaction_identity, [ref($self) && exists($self->{dbh}) ? $self->{dbh} : ()], $self)
+    return Selecto::DieScope::selecto( \&edit_transaction_identity,
+        [ ref($self) && exists( $self->{dbh} ) ? $self->{dbh} : () ], $self )
       if $SIG{__DIE__};
     Selecto::Error->throw( 'write_capability_missing',
         'adapter does not support transaction-scoped editable rows' );
@@ -96,7 +100,9 @@ sub normalize_execution_result ( $self, $result ) {
 # A trusted adapter may opt into a supported native parameter representation.
 # The default contract remains scalar-only, with all ordinary budget checks.
 sub admit_parameters ( $self, $budget, $parameters, %options ) {
-    return Selecto::DieScope::selecto(\&admit_parameters, [ref($self) && exists($self->{dbh}) ? $self->{dbh} : ()], $self, $budget, $parameters, %options)
+    return Selecto::DieScope::selecto( \&admit_parameters,
+        [ ref($self) && exists( $self->{dbh} ) ? $self->{dbh} : () ],
+        $self, $budget, $parameters, %options )
       if $SIG{__DIE__};
     return $budget->consume_parameters( $parameters, %options );
 }
@@ -120,8 +126,11 @@ our %SQLSTATE_CATEGORIES = (
 # (40001) apart and decide whether to retry. Callers must normalize before
 # anything else runs on the handle (rollback, finish), which clears it.
 sub normalize_error ( $self, $error ) {
-    return Selecto::DieScope::selecto(\&normalize_error, [ref($self) && exists($self->{dbh}) ? $self->{dbh} : ()], $self, $error)
+    return Selecto::DieScope::selecto( \&normalize_error,
+        [ ref($self) && exists( $self->{dbh} ) ? $self->{dbh} : () ],
+        $self, $error )
       if $SIG{__DIE__};
+
     # External adapters can raise blessed driver failures too. Only native
     # Selecto errors pass through this default boundary; concrete DBI adapters
     # separately preserve blessed host exceptions before invoking it.
@@ -143,7 +152,8 @@ sub normalize_error ( $self, $error ) {
 # The handle's current SQLSTATE, or undef when it reports none or only a
 # generic one (00000 success, DBI's S1000 and HY000 general errors).
 sub driver_sqlstate ($self) {
-    return Selecto::DieScope::selecto(\&driver_sqlstate, [ref($self) && exists($self->{dbh}) ? $self->{dbh} : ()], $self)
+    return Selecto::DieScope::selecto( \&driver_sqlstate,
+        [ ref($self) && exists( $self->{dbh} ) ? $self->{dbh} : () ], $self )
       if $SIG{__DIE__};
     return undef unless exists $self->{dbh};
     my $dbh = $self->{dbh};

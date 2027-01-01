@@ -90,7 +90,8 @@ sub _filters {
 
 sub _tenant {
     my ( $state, $value ) = @_;
-    Selecto::Tenant::Context::undefined_tenant( 'invalid_write_context', 'tenant' )
+    Selecto::Tenant::Context::undefined_tenant( 'invalid_write_context',
+        'tenant' )
       unless defined $value;
     if ( !ref($value) ) { _identity( $state, 'tenant_id', $value ); return }
     my @entries   = _entries($value);
@@ -265,9 +266,11 @@ sub materialize {
               if $operation ne 'delete'
               && _true( $spec->{required} )
               && !$bound{$field}
-              && ( exists( $values->{$field} )
+              && (
+                exists( $values->{$field} )
                 ? !defined( $values->{$field} )
-                : $operation ne 'update' );
+                : $operation ne 'update'
+              );
             next;
         }
         next if $operation eq 'delete';
@@ -280,7 +283,7 @@ sub materialize {
             { field => $field, context_key => $key }
           )
           if exists( $values->{$field} )
-          && !( exists( $context->{$key} )
+          && !(exists( $context->{$key} )
             && exists( $filled->{$field} )
             && _same( $values->{$field}, $filled->{$field} )
             && _same( $values->{$field}, $value ) );
@@ -311,7 +314,8 @@ sub _filtered_lookup {
     my ( $conditional, $related_key, $primary_key, $tenant_field ) = @_;
     return 0 unless $conditional;
     $related_key //= '';
-    my @keys = ref($primary_key) eq 'ARRAY' ? @$primary_key : $primary_key // 'id';
+    my @keys = ref($primary_key) eq 'ARRAY' ? @$primary_key : $primary_key
+      // 'id';
     my @others = grep { $_ ne $related_key } @keys;
     return 1 if @others == @keys;
     return @others && "@others" ne ( $tenant_field // '' ) ? 1 : 0;
@@ -388,7 +392,9 @@ sub foreign_key_guards {
               || ref( $association->{conditions} ) eq 'ARRAY'
               && @{ $association->{conditions} } ? 1 : 0,
             $related,
-            ref($target) eq 'HASH' ? @{$target}{qw(primary_key tenant_field)} : ()
+            ref($target) eq 'HASH'
+            ? @{$target}{qw(primary_key tenant_field)}
+            : ()
           );
         $keys->{$field} = {
             source     => 'input',
@@ -406,7 +412,8 @@ sub foreign_key_guards {
 
     # Whether an association pairs the tenant of the root with a column of the
     # relation, which then has tenants.
-    my %tenant_columns = map { defined($_) && !ref($_) ? ( $class->identifier($_) => 1 ) : () }
+    my %tenant_columns =
+      map { defined($_) && !ref($_) ? ( $class->identifier($_) => 1 ) : () }
       $source->{tenant_field}, ref($scope) eq 'HASH' ? $scope->{field} : undef;
     my $paired = sub {
         my ($relation) = @_;
@@ -422,8 +429,10 @@ sub foreign_key_guards {
               && $schemas->{ $association->{queryable} // '' };
             ref($table) eq 'HASH'
               && Selecto::Identifier::same_table(
-                $table->{source_table} // $table->{table} // $association->{queryable},
-                $relation );
+                $table->{source_table} // $table->{table}
+                  // $association->{queryable},
+                $relation
+              );
         } values %{ $source->{associations} // {} };
     };
     for my $field ( sort keys %$keys ) {
@@ -458,28 +467,32 @@ sub foreign_key_guards {
             : $root->{tenant_field}
           ]
           if ref($root) eq 'HASH'
-          && Selecto::Identifier::same_table(
-            $root->{source_table} // $root->{table}, $relation );
+          && Selecto::Identifier::same_table( $root->{source_table}
+              // $root->{table}, $relation );
 
         for my $key ( sort keys %$schemas ) {
             $work->consume_count( 'max_expression_nodes', 1,
                 label => 'foreign-key work' );
             my $schema = $schemas->{$key};
             next unless ref($schema) eq 'HASH';
-            push @candidates, [ $schema, $schema->{tenant_field} ]
-              if Selecto::Identifier::same_table(
-                $schema->{source_table} // $schema->{table} // $key, $relation );
+            push @candidates,
+              [ $schema, $schema->{tenant_field} ]
+              if Selecto::Identifier::same_table( $schema->{source_table}
+                  // $schema->{table} // $key, $relation );
         }
         my ( $tenant_field, $shared );
         my %fields = map {
-            defined( $_->[1] ) && !ref( $_->[1] ) ? ( $class->identifier( $_->[1] ) => 1 ) : ()
+            defined( $_->[1] )
+              && !ref( $_->[1] )
+              ? ( $class->identifier( $_->[1] ) => 1 )
+              : ()
         } @candidates;
         if ( defined( my $declared = $target->{tenant_field} ) ) {
             $shared = 1
               if ref($declared) eq 'JSON::PP::Boolean' && !$$declared;
             _fail(
                 'invalid_domain',
-                'a reference calls a table shared whose tenant field is declared',
+'a reference calls a table shared whose tenant field is declared',
                 {
                     code  => 'foreign_key_tenant_field_conflict',
                     field => $field
@@ -562,7 +575,7 @@ sub foreign_key_guards {
               ? $class->identifier( $scope->{field} )
               : undef;
             my $root_field =
-              ref($root) eq 'HASH'
+                 ref($root) eq 'HASH'
               && defined( $root->{tenant_field} )
               && !ref( $root->{tenant_field} )
               ? $class->identifier( $root->{tenant_field} )
@@ -655,16 +668,22 @@ sub _scope {
         'operation snapshot and domain must be objects' )
       unless ref($snapshot) eq 'HASH' && ref( $snapshot->{domain} ) eq 'HASH';
     my $writes = $snapshot->{domain}{writes};
-    if (   defined( $snapshot->{domain}{schema_version} )
+    if (
+           defined( $snapshot->{domain}{schema_version} )
         && !ref( $snapshot->{domain}{schema_version} )
         && $snapshot->{domain}{schema_version} == 3
-        && ( !defined($writes) || ref($writes) eq 'HASH' && !defined( $writes->{scope} ) && !defined( $writes->{scopes} ) ) )
+        && (  !defined($writes)
+            || ref($writes) eq 'HASH'
+            && !defined( $writes->{scope} )
+            && !defined( $writes->{scopes} ) )
+      )
     {
-        my $all_tenants = defined( $snapshot->{domain}{tenants} )
+        my $all_tenants =
+             defined( $snapshot->{domain}{tenants} )
           && !ref( $snapshot->{domain}{tenants} )
           && $snapshot->{domain}{tenants} eq 'all';
         my $source = $snapshot->{domain}{source};
-        if (  !$all_tenants
+        if (   !$all_tenants
             && ref($source) eq 'HASH'
             && ref( $source->{rows} ) eq 'HASH'
             && defined( $source->{rows}{tenant} )
@@ -676,16 +695,16 @@ sub _scope {
                 satisfied_by => ['trusted_context'],
             };
         }
-        return undef;
+        return;
     }
-    return undef unless defined $writes;
+    return unless defined $writes;
     _fail( 'invalid_domain', 'write policy must be an object' )
       unless ref($writes) eq 'HASH';
     my $scope = $writes->{scope} // $writes->{scopes};
-    return undef unless defined $scope;
+    return unless defined $scope;
     _fail( 'invalid_domain', 'write scope must be an object' )
       unless ref($scope) eq 'HASH';
-    return undef unless defined $scope->{tenant};
+    return unless defined $scope->{tenant};
     _fail( 'invalid_domain', 'tenant scope must be an object' )
       unless ref( $scope->{tenant} ) eq 'HASH';
     return $scope->{tenant};

@@ -3,11 +3,11 @@ package Selecto::Write::Scope;
 use 5.034;
 use strict;
 use warnings;
-use JSON::PP            ();
-use Scalar::Util        qw(blessed);
-use Selecto::Error      ();
-use Selecto::Identifier ();
-use Selecto::Expression ();
+use JSON::PP                       ();
+use Scalar::Util                   qw(blessed);
+use Selecto::Error                 ();
+use Selecto::Identifier            ();
+use Selecto::Expression            ();
 use Selecto::Validation::Collector ();
 
 # Canonical write scope: writes.scope.tenant.
@@ -53,7 +53,9 @@ sub _unknown {
     my @path = ( 'writes', @$at );
     return Selecto::Error->throw(
         'unknown_domain_key',
-        join( '.', @path ) . ' contains keys that are not known: ' . join( ', ', @keys ),
+        join( '.', @path )
+          . ' contains keys that are not known: '
+          . join( ', ', @keys ),
         { path => [ @path, $keys[0] ], keys => \@keys }
     );
 }
@@ -91,9 +93,13 @@ sub parse_tenant {
     $field = "$field";
     Selecto::Error->throw(
         'invalid_tenant_field',
-        "writes.scope.tenant.field names the tenant column $field, which the table does not list."
+"writes.scope.tenant.field names the tenant column $field, which the table does not list."
           . ' Add '
-          . ( defined $args{tenant_field} ? '' : "\"tenant_field\": \"$field\" to source and " )
+          . (
+            defined $args{tenant_field}
+            ? ''
+            : "\"tenant_field\": \"$field\" to source and "
+          )
           . "the column \"$field\" to source.columns",
         { field => $field, path => [qw(writes scope tenant field)] }
     ) if ref( $args{fields} ) eq 'HASH' && !exists( $args{fields}{$field} );
@@ -172,7 +178,8 @@ sub check_shared_tables {
     my @domains = _domains($contract);
     for my $entry (@domains) {
         my ( $domain, $path ) = @$entry;
-        my ( $source, $writes ) = map { _hash( $domain->{$_} ) } qw(source writes);
+        my ( $source, $writes ) =
+          map { _hash( $domain->{$_} ) } qw(source writes);
         my $table = _name( $source->{source_table} );
         $shared{ Selecto::Identifier::bare_table($table) } //=
           [ @$path, qw(writes scope shared) ]
@@ -192,24 +199,38 @@ sub check_shared_tables {
           map { _hash( $domain->{$_} ) } qw(source schemas writes);
         my $tenant = _hash( _hash( $writes->{scope} )->{tenant} );
         my $scoped = $tenant->{field} // $tenant->{tenant_field};
-        $declared->( $source->{source_table}, $scoped, @$path, qw(writes scope tenant) );
+        $declared->(
+            $source->{source_table},
+            $scoped, @$path, qw(writes scope tenant)
+        );
         my $keys = _hash( _hash( $writes->{constraints} )->{foreign_keys} );
         for my $field ( sort keys %$keys ) {
             my $target = _hash( _hash( $keys->{$field} )->{references} );
-            $declared->( $target->{relation}, $target->{tenant_field},
-                @$path, qw(writes constraints foreign_keys), $field, qw(references tenant_field) );
+            $declared->(
+                $target->{relation}, $target->{tenant_field},
+                @$path,              qw(writes constraints foreign_keys),
+                $field,              qw(references tenant_field)
+            );
         }
-        for my $relation ( [ $source, 'source' ],
-            map { [ _hash( $schemas->{$_} ), 'schemas', $_ ] } sort keys %$schemas )
+        for my $relation (
+            [ $source, 'source' ],
+            map { [ _hash( $schemas->{$_} ), 'schemas', $_ ] }
+            sort keys %$schemas
+          )
         {
-            my ( $from, @place ) = ( $relation->[0], @$path, @{$relation}[ 1 .. $#$relation ] );
-            $declared->( $from->{source_table}, $from->{tenant_field}, @place, 'tenant_field' );
+            my ( $from, @place ) =
+              ( $relation->[0], @$path, @{$relation}[ 1 .. $#$relation ] );
+            $declared->(
+                $from->{source_table}, $from->{tenant_field}, @place,
+                'tenant_field'
+            );
 
-            # A pair of scope keys names a tenant column where its other side does.
+         # A pair of scope keys names a tenant column where its other side does.
             my $edges = _hash( $from->{associations} );
             for my $name ( sort keys %$edges ) {
                 my $edge = _hash( $edges->{$name} );
-                my $to   = _hash( $schemas->{ _name( $edge->{queryable} ) // '' } );
+                my $to =
+                  _hash( $schemas->{ _name( $edge->{queryable} ) // '' } );
                 my $over = _hash( $edge->{through} );
                 my @at   = ( @place, 'associations', $name );
                 my ( $owner, $target ) = (
@@ -221,12 +242,22 @@ sub check_shared_tables {
                   grep( { defined($owner) && defined($_) && $owner eq $_ }
                     $from->{tenant_field},
                     $relation->[1] eq 'source' ? $scoped : () )
-                  || defined($target) && $target eq ( $to->{tenant_field} // '' );
+                  || defined($target)
+                  && $target eq ( $to->{tenant_field} // '' );
                 next unless $paired;
-                my @side = $edge->{through} && !defined $edge->{source_scope_key} ? ('through') : ();
-                $declared->( $from->{source_table}, $owner, @at, @side, 'source_scope_key' );
-                $declared->( $over->{table}, $over->{through_scope_key}, @at, 'through', 'through_scope_key' );
-                $declared->( $to->{source_table}, $target, @at, @side, 'target_scope_key' );
+                my @side = $edge->{through}
+                  && !defined $edge->{source_scope_key} ? ('through') : ();
+                $declared->(
+                    $from->{source_table}, $owner, @at, @side,
+                    'source_scope_key'
+                );
+                $declared->(
+                    $over->{table}, $over->{through_scope_key},
+                    @at, 'through', 'through_scope_key'
+                );
+                $declared->(
+                    $to->{source_table}, $target, @at, @side, 'target_scope_key'
+                );
             }
         }
     }
@@ -247,68 +278,141 @@ sub check_declared_tenants {
         my ( $domain, $path ) = @$entry;
         my ( $source, $schemas, $writes ) =
           map { _hash( $domain->{$_} ) } qw(source schemas writes);
-        for my $definition ( [ $source, @$path, 'source' ],
-            map { [ $schemas->{$_}, @$path, 'schemas', $_ ] } sort keys %$schemas )
+        for my $definition (
+            [ $source, @$path, 'source' ],
+            map { [ $schemas->{$_}, @$path, 'schemas', $_ ] }
+            sort keys %$schemas
+          )
         {
             my ( $relation, @place ) = @$definition;
             next unless ref($relation) eq 'HASH';
-            push @defined, { relation => $relation, place => \@place, table => _name( $relation->{source_table} ) };
+            push @defined,
+              {
+                relation => $relation,
+                place    => \@place,
+                table    => _name( $relation->{source_table} )
+              };
             my $edges = _hash( $relation->{associations} );
-            push @bridges,
-              map { [ _name( _hash( _hash( $edges->{$_} )->{through} )->{table} ), $path, [ @place, 'associations', $_, 'through', 'table' ] ] }
+            push @bridges, map {
+                [
+                    _name( _hash( _hash( $edges->{$_} )->{through} )->{table} ),
+                    $path,
+                    [ @place, 'associations', $_, 'through', 'table' ]
+                ]
+              }
               sort keys %$edges;
         }
         for my $scope (qw(scope scopes)) {
             my $tenant = _hash( _hash( $writes->{$scope} )->{tenant} );
-            my ($key)  = grep { defined $tenant->{$_} } qw(field tenant_field) or next;
-            push @named, { column => $tenant->{$key}, tables => [ $source->{source_table} ],
-                path => [ @$path, 'writes', $scope, 'tenant', $key ], own => $source };
+            my ($key) = grep { defined $tenant->{$_} } qw(field tenant_field)
+              or next;
+            push @named,
+              {
+                column => $tenant->{$key},
+                tables => [ $source->{source_table} ],
+                path   => [ @$path, 'writes', $scope, 'tenant', $key ],
+                own    => $source
+              };
         }
         my $children = _hash( $writes->{relationships} );
         my $edges    = _hash( $source->{associations} );
         for my $setting (
-            ( map { [ $_, $children->{$_}, qw(writes relationships), $_ ] } sort keys %$children ),
-            ( map { [ $_, _hash( $edges->{$_} )->{write}, qw(source associations), $_, 'write' ] } sort keys %$edges ) )
+            (
+                map { [ $_, $children->{$_}, qw(writes relationships), $_ ] }
+                sort keys %$children
+            ),
+            (
+                map {
+                    [
+                        $_,
+                        _hash( $edges->{$_} )->{write},
+                        qw(source associations),
+                        $_, 'write'
+                    ]
+                } sort keys %$edges
+            )
+          )
         {
             my ( $name, $given, @place ) = @$setting;
             my $child  = _hash($given);
             my $nested = _hash( _hash( $child->{domain} )->{source} );
             my $edge   = _hash( $edges->{$name} );
-            my $tables = [ $nested->{source_table},
-                _hash( $schemas->{ _name( $edge->{queryable} ) // '' } )->{source_table} ];
+            my $tables = [
+                $nested->{source_table},
+                _hash( $schemas->{ _name( $edge->{queryable} ) // '' } )
+                  ->{source_table}
+            ];
             my @at = ( @$path, @place );
-            push @named, { column => $child->{tenant_field}, tables => $tables, path => [ @at, 'tenant_field' ] },
-              { column => $nested->{tenant_field}, tables => $tables, path => [ @at, qw(domain source tenant_field) ] };
+            push @named,
+              {
+                column => $child->{tenant_field},
+                tables => $tables,
+                path   => [ @at, 'tenant_field' ]
+              },
+              {
+                column => $nested->{tenant_field},
+                tables => $tables,
+                path   => [ @at, qw(domain source tenant_field) ]
+              };
         }
     }
     for my $name (@named) {
-        my $column = _name( $name->{column} ) // next;
+        my $column = _name( $name->{column} )                       // next;
         my $kept   = _name( _hash( $name->{own} )->{tenant_field} ) // $column;
-        my %tables = map { ( $_ => 1 ) } grep { defined _name($_) } @{ $name->{tables} };
-        my $of     = sub {
+        my %tables =
+          map { ( $_ => 1 ) } grep { defined _name($_) } @{ $name->{tables} };
+        my $of = sub {
             my ($table) = @_;
-            return defined($table) && grep { Selecto::Identifier::same_table( $table, $_ ) } keys %tables;
+            return defined($table)
+              && grep { Selecto::Identifier::same_table( $table, $_ ) }
+              keys %tables;
         };
-        push @missing, { path => $name->{path}, tenant_field => $column,
-            add => join( '.', @{ $name->{path} }[ 0 .. $#{ $name->{path} } - 1 ] ) . '.domain with its source, or remove the setting' }
+        push @missing,
+          {
+            path         => $name->{path},
+            tenant_field => $column,
+            add          =>
+              join( '.', @{ $name->{path} }[ 0 .. $#{ $name->{path} } - 1 ] )
+              . '.domain with its source, or remove the setting'
+          }
           unless %tables;
         for my $definition ( grep { $of->( $_->{table} ) } @defined ) {
             my $relation = $definition->{relation};
             my $declared = _name( $relation->{tenant_field} );
             my $itself   = $name->{own} && $relation == $name->{own};
-            my $second   = defined($declared) && ( $itself || $declared eq $kept && $kept ne $column );
-            my $needed   = $itself || defined($declared) && $declared eq $column ? $column : $kept;
-            push @missing, _undeclared_tenant( $name, $definition, $needed, $declared, $second );
+            my $second   = defined($declared)
+              && ( $itself || $declared eq $kept && $kept ne $column );
+            my $needed = $itself
+              || defined($declared) && $declared eq $column ? $column : $kept;
+            push @missing,
+              _undeclared_tenant( $name, $definition, $needed, $declared,
+                $second );
         }
 
         # A join table is limited by the schema that describes it.
         for my $bridge ( grep { $of->( $_->[0] ) } @bridges ) {
             my ( $table, $path, $at ) = @$bridge;
-            next if grep { my $place = $_->{place};
-                @$place == @$path + 2 && $place->[-2] eq 'schemas' && "@$place[ 0 .. $#$path ]" eq "@$path"
-                  && Selecto::Identifier::same_table( $table, $_->{table} ) } @defined;
-            push @missing, { path => $name->{path}, relation => $table, tenant_field => $kept, definition => $at,
-                add => "a schema for the join table $table with \"tenant_field\": \"$kept\"" . ( @$path ? ' to ' . join( '.', @$path, 'schemas' ) : ' to schemas' ) };
+            next if grep {
+                my $place = $_->{place};
+                     @$place == @$path + 2
+                  && $place->[-2] eq 'schemas'
+                  && "@$place[ 0 .. $#$path ]" eq "@$path"
+                  && Selecto::Identifier::same_table( $table, $_->{table} )
+            } @defined;
+            push @missing,
+              {
+                path         => $name->{path},
+                relation     => $table,
+                tenant_field => $kept,
+                definition   => $at,
+                add          =>
+"a schema for the join table $table with \"tenant_field\": \"$kept\""
+                  . (
+                    @$path
+                    ? ' to ' . join( '.', @$path, 'schemas' )
+                    : ' to schemas'
+                  )
+              };
         }
     }
     @missing = grep { !$seen{ $_->{add} }++ } @missing or return;
@@ -316,9 +420,15 @@ sub check_declared_tenants {
     Selecto::Error->throw(
         'invalid_tenant_field',
         join( '.', @{ $first->{path} } )
-          . ' names the tenant column ' . _name( $first->{column} ) . ', which the domain does not declare for the table.'
-          . ' Add ' . join( '; add ', map { $_->{add} } @missing ),
-        { %{ $missing[0] }, errors => [ map { { code => 'invalid_tenant_field', %$_ } } @missing ] }
+          . ' names the tenant column '
+          . _name( $first->{column} )
+          . ', which the domain does not declare for the table.' . ' Add '
+          . join( '; add ', map { $_->{add} } @missing ),
+        {
+            %{ $missing[0] },
+            errors =>
+              [ map { { code => 'invalid_tenant_field', %$_ } } @missing ]
+        }
     );
 }
 
@@ -326,22 +436,31 @@ sub check_declared_tenants {
 # declares it. $second: it may keep a tenant_field of its own beside the column.
 sub _undeclared_tenant {
     my ( $name, $definition, $column, $declared, $second ) = @_;
-    my ( $relation, $place ) = @{$definition}{qw(relation place)};
-    my ( $columns, $fields ) = @{$relation}{qw(columns fields)};
-    my $at     = join '.', @$place;
-    my $listed = ref($columns) eq 'HASH' ? exists $columns->{$column}
-      : ref($fields) eq 'ARRAY' ? scalar( grep { defined && !ref && $_ eq $column } @$fields )
-      :                           1;
+    my ( $relation, $place )  = @{$definition}{qw(relation place)};
+    my ( $columns,  $fields ) = @{$relation}{qw(columns fields)};
+    my $at = join '.', @$place;
+    my $listed =
+        ref($columns) eq 'HASH' ? exists $columns->{$column}
+      : ref($fields) eq 'ARRAY'
+      ? scalar( grep { defined && !ref && $_ eq $column } @$fields )
+      : 1;
     my @add;
-    push @add, "\"tenant_field\": \"$column\" to $at"
+    push @add,
+      "\"tenant_field\": \"$column\" to $at"
       . ( defined $declared ? ", which has \"$declared\"" : '' )
       unless $second || defined($declared) && $declared eq $column;
+
     # Beside a second column, another definition of the table may leave it out.
     push @add, "the column \"$column\" to $at.columns"
       unless $listed || $second && $relation != $name->{own};
     return unless @add;
-    return { path => $name->{path}, relation => $definition->{table}, tenant_field => $column,
-        definition => $place, add => join( ' and ', @add ) };
+    return {
+        path         => $name->{path},
+        relation     => $definition->{table},
+        tenant_field => $column,
+        definition   => $place,
+        add          => join( ' and ', @add )
+    };
 }
 
 # The domain and those nested in it, each with its path.
@@ -354,13 +473,24 @@ sub _domains {
         my ( $domain, $path ) = @$entry;
         my $children     = _hash( _hash( $domain->{writes} )->{relationships} );
         my $associations = _hash( _hash( $domain->{source} )->{associations} );
-        push @queue,
-          map { [ $children->{$_}{domain}, [ @$path, 'writes', 'relationships', $_, 'domain' ] ] }
+        push @queue, map {
+            [
+                $children->{$_}{domain},
+                [ @$path, 'writes', 'relationships', $_, 'domain' ]
+            ]
+          }
           grep { ref( _hash( $children->{$_} )->{domain} ) eq 'HASH' }
           sort keys %$children;
-        push @queue,
-          map { [ $associations->{$_}{write}{domain}, [ @$path, 'source', 'associations', $_, 'write', 'domain' ] ] }
-          grep { ref( _hash( _hash( $associations->{$_} )->{write} )->{domain} ) eq 'HASH' }
+        push @queue, map {
+            [
+                $associations->{$_}{write}{domain},
+                [ @$path, 'source', 'associations', $_, 'write', 'domain' ]
+            ]
+          }
+          grep {
+            ref( _hash( _hash( $associations->{$_} )->{write} )->{domain} ) eq
+              'HASH'
+          }
           sort keys %$associations;
     }
     return @domains;
@@ -371,7 +501,8 @@ sub _hash { return ref( $_[0] ) eq 'HASH' ? $_[0] : {} }
 # A name that a domain gives to a table or column; false says that there is none.
 sub _name {
     my ($name) = @_;
-    return defined($name) && !ref($name) && $name =~ /\A[A-Za-z_]/ ? "$name" : undef;
+    return
+      defined($name) && !ref($name) && $name =~ /\A[A-Za-z_]/ ? "$name" : undef;
 }
 
 sub _refuse_shared_table {

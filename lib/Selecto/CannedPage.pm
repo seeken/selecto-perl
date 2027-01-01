@@ -182,10 +182,12 @@ sub new {
           unless defined( $control->{field} )
           && !ref( $control->{field} )
           && $control->{field} =~ /\A[A-Za-z][A-Za-z0-9_.]*\z/;
-        $control = { %$control, field => $domain->full_path( $control->{field} ) };
+        $control =
+          { %$control, field => $domain->full_path( $control->{field} ) };
         $control->{label_field} = $domain->full_path( $control->{label_field} )
           if defined $control->{label_field};
         my $resolved = $domain->resolve( $control->{field} );
+
         if ( $control->{kind} eq 'facet' ) {
             _fail(
                 'only OR checkbox facets with exclude-self counts are supported'

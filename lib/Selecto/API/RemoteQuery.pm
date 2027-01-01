@@ -75,10 +75,11 @@ sub request ( $self, $engine, $request ) {
                 limits         => $self->limits->intersect( $engine->limits ),
                 publish_domain => $self->publish_domain
             );
-            # API owns a detached contract copy. Host-only write relationships are
-            # not remote read capabilities, even when full publication is enabled.
+
+          # API owns a detached contract copy. Host-only write relationships are
+          # not remote read capabilities, even when full publication is enabled.
             my $writes = $api->domain->{writes};
-            if ( ref($writes) eq 'HASH'
+            if (   ref($writes) eq 'HASH'
                 && ref( $writes->{relationships} ) eq 'HASH' )
             {
                 my $relationships = $writes->{relationships};
@@ -233,7 +234,7 @@ sub _request_schema ($self) {
         type                 => 'object',
         additionalProperties => JSON::PP::false,
         oneOf => [ map { { required => [$_] } } qw(select projection view) ],
-        not => { required => [qw(ordering order_by)] },
+        not   => { required => [qw(ordering order_by)] },
         properties => {
             select => {
                 type     => 'array',
@@ -350,9 +351,9 @@ sub _request_schema ($self) {
                 minimum => 0,
                 maximum => $self->{handler}->max_offset
             },
-            timezone => $field,
-            as_of => Selecto::API::EngineHandler->_as_of_schema,
-            row_format => { enum => [qw(arrays objects)] },
+            timezone     => $field,
+            as_of        => Selecto::API::EngineHandler->_as_of_schema,
+            row_format   => { enum => [qw(arrays objects)] },
             row_revision => { type => 'boolean' }
         }
     };
@@ -426,8 +427,9 @@ sub query ( $self, $engine, $body ) {
 
     # Work on a request-local copy; never alter the caller's envelope.
     $query = {
-        %{
-            Selecto::PathAliases->body( $engine->domain, $query, $self->limits )
+        %{ Selecto::PathAliases->body(
+                $engine->domain, $query, $self->limits
+            )
         }
     };
     my $name = sub ($value) {
@@ -480,8 +482,10 @@ sub query ( $self, $engine, $body ) {
                 _reject('invalid_query')
                   unless ref( $segment->{parameters} ) eq 'HASH';
                 my $specs = Selecto::QueryLibrary->parameter_specs(
-                    $engine->domain, segments => [ $segment->{name} ],
-                    limits => $self->limits );
+                    $engine->domain,
+                    segments => [ $segment->{name} ],
+                    limits   => $self->limits
+                );
                 for my $key ( keys %{ $segment->{parameters} } ) {
                     _reject('invalid_query') unless exists $specs->{$key};
                     _reject('invalid_query')
@@ -532,8 +536,10 @@ sub query ( $self, $engine, $body ) {
       && !ref($row_format)
       && $row_format =~ /\A(?:arrays|objects)\z/;
     my $want_row_revision = 0;
+
     if ( exists $query->{row_revision} ) {
-        _reject('invalid_query') unless JSON::PP::is_bool( $query->{row_revision} );
+        _reject('invalid_query')
+          unless JSON::PP::is_bool( $query->{row_revision} );
         $want_row_revision = $query->{row_revision} ? 1 : 0;
         delete $query->{row_revision};
     }
@@ -687,7 +693,9 @@ sub query ( $self, $engine, $body ) {
     if ($want_row_revision) {
         _reject('invalid_query') if $ids{row_revision}++;
         _reject('internal_failure')
-          if @rows && ( ref( $result->{row_revisions} ) ne 'ARRAY' || @{ $result->{row_revisions} } != @rows );
+          if @rows
+          && ( ref( $result->{row_revisions} ) ne 'ARRAY'
+            || @{ $result->{row_revisions} } != @rows );
         push @columns,
           {
             id       => 'row_revision',
@@ -855,7 +863,8 @@ sub _exceeds_js_safe_integer ($value) {
 sub _valid_gregorian_date ( $y, $m, $d ) {
     return 0 if $m < 1 || $m > 12 || $d < 1;
     my $max = $MONTH_DAYS[$m];
-    $max = 29 if $m == 2 && ( $y % 4 == 0 && ( $y % 100 != 0 || $y % 400 == 0 ) );
+    $max = 29
+      if $m == 2 && ( $y % 4 == 0 && ( $y % 100 != 0 || $y % 400 == 0 ) );
     return $d <= $max ? 1 : 0;
 }
 

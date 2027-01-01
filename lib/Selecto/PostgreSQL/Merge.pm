@@ -4,9 +4,9 @@ use strict;
 use warnings;
 
 use Cpanel::JSON::XS ();
-use Scalar::Util qw(blessed);
-use Selecto::Error ();
-use Selecto::Write ();
+use Scalar::Util     qw(blessed);
+use Selecto::Error   ();
+use Selecto::Write   ();
 
 use constant ROW_ID_COL => '__selecto_row_id';
 use constant OP_COL     => '__selecto_op';
@@ -61,13 +61,14 @@ my %CATALOG_TYPE = map { ( $_ => 1 ) } qw(
 sub server_major {
     my ( $class, $adapter ) = @_;
     return 0 unless blessed($adapter) && $adapter->name eq 'postgresql';
-    return $adapter->{pg_server_major} if defined $adapter->{pg_server_major};
+    return $adapter->{pg_server_major}  if defined $adapter->{pg_server_major};
     return $adapter->{_pg_server_major} if defined $adapter->{_pg_server_major};
     my $dbh = $adapter->{dbh};
     return 0 unless $dbh;
     my $ver;
     my $ok = eval {
-        ($ver) = $dbh->selectrow_array("SELECT current_setting('server_version_num')::int");
+        ($ver) = $dbh->selectrow_array(
+            "SELECT current_setting('server_version_num')::int");
         1;
     };
     return 0 unless $ok && defined($ver) && $ver =~ /\A\d+\z/;
@@ -85,12 +86,13 @@ sub _quote_ident {
 sub _extract_eq_preds {
     my ( $out, @exprs ) = @_;
     for my $e (@exprs) {
-        next unless defined $e;
+        next     unless defined $e;
         return 0 unless blessed($e) && $e->isa('Selecto::Expression');
         my $kind = $e->kind;
         my $args = $e->arguments;
         if ( $kind eq 'all' || $kind eq 'and' ) {
-            my @children = ( @$args == 1 && ref( $args->[0] ) eq 'ARRAY' )
+            my @children =
+              ( @$args == 1 && ref( $args->[0] ) eq 'ARRAY' )
               ? @{ $args->[0] }
               : @$args;
             return 0 unless _extract_eq_preds( $out, @children );
@@ -98,7 +100,10 @@ sub _extract_eq_preds {
         elsif ( $kind eq 'eq' ) {
             my ( $left, $right ) = @$args;
             my $field;
-            if ( blessed($left) && $left->isa('Selecto::Expression') && $left->kind eq 'field' ) {
+            if (   blessed($left)
+                && $left->isa('Selecto::Expression')
+                && $left->kind eq 'field' )
+            {
                 $field = $left->arguments->[0];
             }
             elsif ( !ref($left) ) {
@@ -107,9 +112,13 @@ sub _extract_eq_preds {
             else {
                 return 0;
             }
-            return 0 unless defined($field) && $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+            return 0
+              unless defined($field) && $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
             my $val;
-            if ( blessed($right) && $right->isa('Selecto::Expression') && $right->kind eq 'literal' ) {
+            if (   blessed($right)
+                && $right->isa('Selecto::Expression')
+                && $right->kind eq 'literal' )
+            {
                 $val = $right->arguments->[0];
             }
             elsif ( !ref($right) ) {
@@ -119,7 +128,10 @@ sub _extract_eq_preds {
                 return 0;
             }
             if ( exists $out->{$field} ) {
-                return 0 unless defined( $out->{$field} ) && defined($val) && "$out->{$field}" eq "$val";
+                return 0
+                  unless defined( $out->{$field} )
+                  && defined($val)
+                  && "$out->{$field}" eq "$val";
             }
             $out->{$field} = $val;
         }
@@ -139,9 +151,9 @@ sub _match_key {
         $value =~ s/[\s{}+-]+//g;
         $value =~ s/\A0+(?=\d)//;
         $value =~ s/(\.\d*?)0+\z/$1/ if $kinds->{$_} eq 'NUMERIC';
-        $value =~ s/\.\z//            if $kinds->{$_} eq 'NUMERIC';
+        $value =~ s/\.\z//           if $kinds->{$_} eq 'NUMERIC';
         $value;
-      } grep { $kinds->{$_} =~ /\A(?:BIGINT|NUMERIC|TEXT|UUID)\z/ }
+    } grep { $kinds->{$_} =~ /\A(?:BIGINT|NUMERIC|TEXT|UUID)\z/ }
       sort keys %$values;
 }
 
@@ -227,7 +239,7 @@ sub _table_facts {
     };
     die $adapter->normalize_error($@) unless $ok;
     delete $known->{$relation};
-    return undef unless $row;
+    return unless $row;
     my $json = Cpanel::JSON::XS->new->utf8(0);
     my ( $columns, $blank, $unique, $own ) =
       map { defined($_) ? $json->decode($_) : [] } @{$row}[ 2 .. 5 ];
@@ -267,19 +279,24 @@ sub _depends_on_order {
     # A new row may take the unique value of a deleted one. Not if it leaves a
     # part of it null, nor if the rows are matched by the whole key: then
     # _may_share_row has compared the values.
-    my @deleted = grep { $nodes->[$_]{command}->operation eq 'delete' } 0 .. $#$nodes;
-    my @new     = grep { $nodes->[$_]{command}->operation eq 'insert' } 0 .. $#$nodes;
+    my @deleted =
+      grep { $nodes->[$_]{command}->operation eq 'delete' } 0 .. $#$nodes;
+    my @new =
+      grep { $nodes->[$_]{command}->operation eq 'insert' } 0 .. $#$nodes;
     for my $n ( @deleted && @new ? 0 .. $#{ $facts->{unique} } : () ) {
         my $key = $facts->{unique}[$n];
         next unless grep { !$match_set->{$_} } @$key;
         for my $i (@new) {
             return 1
               unless $facts->{nulls}[$n]
-              && grep { $facts->{blank}{$_} && !defined $row_assigns->[$i]{$_} } @$key;
+              && grep { $facts->{blank}{$_} && !defined $row_assigns->[$i]{$_} }
+              @$key;
         }
     }
-    my @own =
-      ( @{ $metadata->{__selecto_self_references} // [] }, @{ $facts->{own} } );
+    my @own = (
+        @{ $metadata->{__selecto_self_references} // [] },
+        @{ $facts->{own} }
+    );
     for my $i ( 0 .. $#$nodes ) {
         last unless @own;
         return 1
@@ -289,37 +306,47 @@ sub _depends_on_order {
     return 0;
 }
 
+# Each public operation yields one result even in a list. A declined plan
+# or an ordered fallback must not shift the next result into its place.
+sub new_rows_first { return scalar _new_rows_first(@_); }
+sub compile_run    { return scalar _compile_run(@_); }
+sub execute_run    { return scalar _execute_run(@_); }
+
 # The new rows of a run, where they go first, in a MERGE of their own. Beside
 # changes of stored rows a MERGE inserts in the order of the planner's join, and
 # the rows would take the keys that the database generates in that order. One new
 # row, and rows that bring their keys, have no order to keep.
-sub new_rows_first {
+sub _new_rows_first {
     my ( $class, $adapter, $nodes ) = @_;
     my @new = grep { $_->{command}->operation eq 'insert' } @$nodes;
-    return undef if @new < 2 || @new == @$nodes;
+    return if @new < 2 || @new == @$nodes;
     my @generated = grep {
         my $command     = $_->{command};
         my $assignments = $command->assignments;
         my $primary     = $command->metadata->{__selecto_primary_key};
         !defined($primary)
-          || grep { !exists $assignments->{$_} } ref($primary) eq 'ARRAY' ? @$primary : $primary;
+          || grep { !exists $assignments->{$_} }
+          ref($primary) eq 'ARRAY' ? @$primary : $primary;
     } @new;
-    return undef if @generated < 2;
-    return $class->compile_run( $adapter, $nodes, independent => 1 ) ? \@new : undef;
+    return if @generated < 2;
+    return $class->compile_run( $adapter, $nodes, independent => 1 )
+      ? \@new
+      : undef;
 }
 
 # With independent it only answers whether one MERGE could take the rows, that is
 # whether none of them depends on another.
-sub compile_run {
+sub _compile_run {
     my ( $class, $adapter, $prepared_nodes, %options ) = @_;
-    return undef unless ref($prepared_nodes) eq 'ARRAY' && @$prepared_nodes >= 2;
-    return undef unless $class->server_major($adapter) >= 17;
+    return
+      unless ref($prepared_nodes) eq 'ARRAY' && @$prepared_nodes >= 2;
+    return unless $class->server_major($adapter) >= 17;
 
     my $relation = $prepared_nodes->[0]{command}->relation;
-    return undef unless defined _quote_ident($relation);
+    return unless defined _quote_ident($relation);
 
-    my ( $has_ins, $has_upd, $has_del ) = ( 0, 0, 0 );
-    my ( $match_set, $insert_set );
+    my ( $has_ins,    $has_upd, $has_del ) = ( 0, 0, 0 );
+    my ( $match_set,  $insert_set );
     my ( %update_set, %returning_set, %field_types, %expected_actions );
     my %row_returning;
     my ( @row_preds, @row_assigns, @row_checks, @row_choices );
@@ -329,22 +356,26 @@ sub compile_run {
         my $cmd   = $entry->{command};
         my $meta  = $cmd->metadata // {};
 
-        return undef if $entry->{reference_only};
-        return undef if $cmd->relation ne $relation;
-        return undef if ( $cmd->expected_count // 0 ) != 1;
-        return undef if $cmd->query_enforcement;
+        return if $entry->{reference_only};
+        return if $cmd->relation ne $relation;
+        return if ( $cmd->expected_count // 0 ) != 1;
+        return if $cmd->query_enforcement;
 
         # A reference guard is part of the row's own statement. MERGE has a form
         # for the one of a parent that a field of the row chooses, unless it may
         # be a row of the same run.
         my @guards = @{ $cmd->foreign_key_guards // [] };
-        return undef
-          if grep { !$_->{parents} || $_->{conflict} || $_->{generated} } @guards;
-        return undef
-          if grep { $_->{relation} eq $relation } map { @{ $_->{parents} } } @guards;
-        return undef if grep { $_->{above} } map { @{ $_->{parents} } } @guards;
+        return
+          if grep { !$_->{parents} || $_->{conflict} || $_->{generated} }
+          @guards;
+        return
+          if grep { $_->{relation} eq $relation }
+          map { @{ $_->{parents} } } @guards;
+        return if grep { $_->{above} } map { @{ $_->{parents} } } @guards;
         $row_choices[$i] = \@guards if @guards;
-        return undef if defined( $meta->{row_revision} ) || $meta->{__selecto_row_revision};
+        return
+          if defined( $meta->{row_revision} )
+          || $meta->{__selecto_row_revision};
 
         if ( ref( $meta->{__selecto_insert_types} ) eq 'HASH' ) {
             $field_types{$_} //= $meta->{__selecto_insert_types}{$_}
@@ -364,11 +395,11 @@ sub compile_run {
         for my $k ( keys %$assigns ) {
             my $v = $assigns->{$k};
             if ( blessed($v) && $v->isa('Selecto::Expression') ) {
-                return undef unless $v->kind eq 'literal';
+                return unless $v->kind eq 'literal';
                 $plain_assigns{$k} = $v->arguments->[0];
             }
             elsif ( ref($v) ) {
-                return undef;
+                return;
             }
             else {
                 $plain_assigns{$k} = $v;
@@ -381,55 +412,64 @@ sub compile_run {
             $has_ins = 1;
             $expected_actions{ $entry->{id} } = 'INSERT';
             my @keys = sort keys %plain_assigns;
-            return undef unless @keys;
+            return unless @keys;
             if ( !defined $insert_set ) {
                 $insert_set = { map { $_ => 1 } @keys };
             }
             else {
-                return undef unless scalar(@keys) == scalar( keys %$insert_set );
-                for my $k (@keys) { return undef unless $insert_set->{$k} }
+                return
+                  unless scalar(@keys) == scalar( keys %$insert_set );
+                for my $k (@keys) { return unless $insert_set->{$k} }
             }
 
             # An insert's own conditions must already hold for its values.
             my %conditions;
-            return undef unless _extract_eq_preds( \%conditions, $cmd->predicate, $cmd->scope_predicate );
+            return
+              unless _extract_eq_preds( \%conditions, $cmd->predicate,
+                $cmd->scope_predicate );
             for my $k ( keys %conditions ) {
-                return undef
-                  unless defined( $conditions{$k} )
+                return
+                     unless defined( $conditions{$k} )
                   && defined( $plain_assigns{$k} )
                   && "$conditions{$k}" eq "$plain_assigns{$k}";
             }
-            $row_preds[$i] = {};
+            $row_preds[$i]  = {};
             $row_checks[$i] = [ sort keys %conditions ];
         }
         elsif ( $op eq 'update' ) {
             $has_upd = 1;
             $expected_actions{ $entry->{id} } = 'UPDATE';
-            return undef unless keys %plain_assigns;
+            return unless keys %plain_assigns;
             $update_set{$_} = 1 for keys %plain_assigns;
             my %preds;
-            return undef unless _extract_eq_preds( \%preds, $cmd->predicate, $cmd->scope_predicate );
-            return undef unless keys %preds;
+            return
+              unless _extract_eq_preds( \%preds, $cmd->predicate,
+                $cmd->scope_predicate );
+            return unless keys %preds;
 
             # One source column cannot hold both the matched and the new value.
-            return undef if grep { exists $preds{$_} } keys %plain_assigns;
+            return if grep { exists $preds{$_} } keys %plain_assigns;
             if ( !defined $match_set ) {
                 $match_set = { map { $_ => 1 } keys %preds };
             }
             else {
-                return undef unless scalar( keys %preds ) == scalar( keys %$match_set );
-                for my $k ( keys %preds ) { return undef unless $match_set->{$k} }
+                return
+                  unless scalar( keys %preds ) == scalar( keys %$match_set );
+                for my $k ( keys %preds ) {
+                    return unless $match_set->{$k};
+                }
             }
             $row_preds[$i] = \%preds;
 
             # The stored row must still meet the scope of the update, whose
             # values are among those that it is matched by.
             my %scope;
-            return undef
-              unless _extract_eq_preds( \%scope, $meta->{__selecto_post_image_scope} );
+            return
+              unless _extract_eq_preds( \%scope,
+                $meta->{__selecto_post_image_scope} );
             for my $k ( keys %scope ) {
-                return undef
-                  unless defined( $scope{$k} )
+                return
+                     unless defined( $scope{$k} )
                   && defined( $preds{$k} )
                   && "$scope{$k}" eq "$preds{$k}";
             }
@@ -439,19 +479,24 @@ sub compile_run {
             $has_del = 1;
             $expected_actions{ $entry->{id} } = 'DELETE';
             my %preds;
-            return undef unless _extract_eq_preds( \%preds, $cmd->predicate, $cmd->scope_predicate );
-            return undef unless keys %preds;
+            return
+              unless _extract_eq_preds( \%preds, $cmd->predicate,
+                $cmd->scope_predicate );
+            return unless keys %preds;
             if ( !defined $match_set ) {
                 $match_set = { map { $_ => 1 } keys %preds };
             }
             else {
-                return undef unless scalar( keys %preds ) == scalar( keys %$match_set );
-                for my $k ( keys %preds ) { return undef unless $match_set->{$k} }
+                return
+                  unless scalar( keys %preds ) == scalar( keys %$match_set );
+                for my $k ( keys %preds ) {
+                    return unless $match_set->{$k};
+                }
             }
             $row_preds[$i] = \%preds;
         }
         else {
-            return undef;
+            return;
         }
     }
 
@@ -461,43 +506,53 @@ sub compile_run {
     my @returning     = sort keys %returning_set;
 
     my %data_seen;
-    my @data_fields = sort grep { !$data_seen{$_}++ } ( @match_fields, @insert_fields, @update_fields );
+    my @data_fields = sort grep { !$data_seen{$_}++ }
+      ( @match_fields, @insert_fields, @update_fields );
 
     my %kinds;
     for my $f (@data_fields) {
-        return undef unless defined _quote_ident($f);
+        return unless defined _quote_ident($f);
         $kinds{$f} = $VALUE_KINDS{ lc( $field_types{$f} // '' ) };
-        return undef unless defined $kinds{$f};
+        return unless defined $kinds{$f};
     }
-    return undef if $CATALOG_TYPE{$relation};
-    return undef
+    return if $CATALOG_TYPE{$relation};
+    return
       if _may_share_row( $prepared_nodes, \@row_preds, \@row_assigns,
         $match_set, \%kinds );
 
-    # A view, a partitioned table or one with descendants has keys that belong to
-    # another relation.
-    return undef
+   # A view, a partitioned table or one with descendants has keys that belong to
+   # another relation.
+    return
       if _depends_on_order( $prepared_nodes, \@row_assigns, $match_set,
         { unique => [], own => [] } );
     my $facts = _table_facts( $adapter, $relation, \@data_fields );
-    return undef unless $facts && $facts->{plain};
-    return undef if _depends_on_order( $prepared_nodes, \@row_assigns, $match_set, $facts );
+    return unless $facts && $facts->{plain};
+    return
+      if _depends_on_order( $prepared_nodes, \@row_assigns, $match_set,
+        $facts );
     return 1 if $options{independent};
 
     # What the database stored, after its triggers and the types of its columns,
     # is compared with the scope that the row was written under. Rows with
     # different fields to compare say which ones are theirs.
     my %checks;
-    push @{ $checks{ join ', ', map { _quote_ident($_) } @{ $row_checks[$_] // [] } } }, $_
+    push @{
+        $checks{ join ', ',
+            map { _quote_ident($_) } @{ $row_checks[$_] // [] } }
+      },
+      $_
       for 0 .. $#$prepared_nodes;
     my @checks = sort keys %checks;
     my %check_of;
-    for my $n ( 0 .. $#checks ) { $check_of{$_} = $n for @{ $checks{ $checks[$n] } } }
+    for my $n ( 0 .. $#checks ) {
+        $check_of{$_} = $n for @{ $checks{ $checks[$n] } };
+    }
     my $chooses_check = @checks > 1;
 
-    # The rows of one operation mostly have the same guards; if not, each says which.
+# The rows of one operation mostly have the same guards; if not, each says which.
     my ( @choices, %choice_of, %same );
-    my $text = sub { Cpanel::JSON::XS->new->canonical->allow_nonref->encode( $_[0] ) };
+    my $text =
+      sub { Cpanel::JSON::XS->new->canonical->allow_nonref->encode( $_[0] ) };
     for my $i ( 0 .. $#$prepared_nodes ) {
         my $guards = $row_choices[$i] // [];
         my $op     = $prepared_nodes->[$i]{command}->operation;
@@ -512,9 +567,12 @@ sub compile_run {
     my $chooses_choice = @row_choices && grep { $_ > 1 } values %choices_of_op;
 
     my @source_cols = (
-        ROW_ID_COL, OP_COL, ( $chooses_check ? CHECK_COL : () ),
+        ROW_ID_COL,
+        OP_COL,
+        ( $chooses_check  ? CHECK_COL  : () ),
         ( $chooses_choice ? CHOICE_COL : () ),
-        @data_fields, map { "__set_$_" } @update_fields
+        @data_fields,
+        map { "__set_$_" } @update_fields
     );
     my @params;
     my @tuples;
@@ -594,18 +652,15 @@ sub compile_run {
     };
 
     my $q_op = _quote_ident(OP_COL);
-    my $on   = @match_fields
-      ? join(
-        ' AND ',
+    my $on =
+      @match_fields
+      ? join( ' AND ',
         "source.$q_op <> 'insert'",
-        map {
-            $same->($_)
-        } @match_fields
-      )
+        map { $same->($_) } @match_fields )
       : 'FALSE';
 
-    # A row that does not fit its parent gets no action, and its absence from the
-    # result refuses the run, as a guard in a statement of its own.
+   # A row that does not fit its parent gets no action, and its absence from the
+   # result refuses the run, as a guard in a statement of its own.
     my $fits = sub {
         my ($op) = @_;
         return '' unless @row_choices;
@@ -616,17 +671,22 @@ sub compile_run {
             my @sql    = map {
                 $adapter->_parent_choice_sql(
                     $prepared_nodes->[ $choice->{row} ]{command},
-                    $_, $row,
+                    $_,
+                    $row,
                     ( $_->{new_key} ? 'source.' : "$row." )
                       . $adapter->_sql_name( $_->{field} ),
-                    \@params, sub { 'source.' . $adapter->_sql_name( $_[0] ) } );
+                    \@params,
+                    sub { 'source.' . $adapter->_sql_name( $_[0] ) }
+                );
             } @{ $choice->{guards} };
             $any = 1 if @sql;
             push @when, [ $n, @sql ? join( ' AND ', @sql ) : 'TRUE' ];
         }
         return '' unless $any;
         return " AND $when[0][1]" if @when == 1;
-        return ' AND CASE source.' . _quote_ident(CHOICE_COL)
+        return
+            ' AND CASE source.'
+          . _quote_ident(CHOICE_COL)
           . join( '', map { " WHEN $_->[0] THEN $_->[1]" } @when ) . ' END';
     };
 
@@ -640,28 +700,38 @@ sub compile_run {
             my $qs = _quote_ident("__set_$_");
             "$q = CASE WHEN source.$qs THEN source.$q ELSE target.$q END";
         } @update_fields;
-        push @clauses, "WHEN MATCHED AND source.$q_op = 'update'" . $fits->('update') . ' THEN UPDATE SET ' . join( ', ', @sets );
+        push @clauses,
+            "WHEN MATCHED AND source.$q_op = 'update'"
+          . $fits->('update')
+          . ' THEN UPDATE SET '
+          . join( ', ', @sets );
     }
     if ($has_ins) {
         my $cols = join( ', ', map { _quote_ident($_) } @insert_fields );
-        my $vals = join( ', ', map { 'source.' . _quote_ident($_) } @insert_fields );
-        push @clauses, "WHEN NOT MATCHED AND source.$q_op = 'insert'" . $fits->('insert') . " THEN INSERT ($cols) VALUES ($vals)";
+        my $vals =
+          join( ', ', map { 'source.' . _quote_ident($_) } @insert_fields );
+        push @clauses,
+            "WHEN NOT MATCHED AND source.$q_op = 'insert'"
+          . $fits->('insert')
+          . " THEN INSERT ($cols) VALUES ($vals)";
     }
 
     my @conditions = map {
         my $row = $checks{$_}[0];
-        join( ' AND ',
-            map { $same->($_) } @{ $row_checks[$row] // [] } )
+        join( ' AND ', map { $same->($_) } @{ $row_checks[$row] // [] } )
           || 'TRUE'
     } @checks;
     my $in_scope =
-        $chooses_check
-      ? 'CASE source.' . _quote_ident(CHECK_COL) . join( '', map { " WHEN $_ THEN $conditions[$_]" } 0 .. $#conditions ) . ' END'
+      $chooses_check
+      ? 'CASE source.'
+      . _quote_ident(CHECK_COL)
+      . join( '', map { " WHEN $_ THEN $conditions[$_]" } 0 .. $#conditions )
+      . ' END'
       : $conditions[0];
     my $checks_scope = grep { $_ ne 'TRUE' } @conditions;
-    my $q_rid = _quote_ident(ROW_ID_COL);
-    my $q_act = _quote_ident(ACTION_COL);
-    my @ret   = (
+    my $q_rid        = _quote_ident(ROW_ID_COL);
+    my $q_act        = _quote_ident(ACTION_COL);
+    my @ret          = (
         "source.$q_rid AS $q_rid",
         "merge_action() AS $q_act",
         ( $checks_scope ? "$in_scope AS " . _quote_ident(SCOPE_COL) : () ),
@@ -673,7 +743,7 @@ sub compile_run {
 
     push @params, _quote_ident($relation), $facts->{stamp};
     my $sql = sprintf(
-        'MERGE INTO %s AS target USING (SELECT * FROM (VALUES %s) AS source (%s)'
+'MERGE INTO %s AS target USING (SELECT * FROM (VALUES %s) AS source (%s)'
           . ' WHERE %s = CAST($%d AS pg_catalog.text)) AS source ON %s %s RETURNING %s',
         _quote_ident($relation),
         join( ', ', @tuples ),
@@ -681,7 +751,7 @@ sub compile_run {
         sprintf( $STAMP =~ s/\s+/ /gr, '$' . ( @params - 1 ) ),
         scalar(@params),
         $on,
-        join( ' ', @clauses ),
+        join( ' ',  @clauses ),
         join( ', ', @ret ),
     );
 
@@ -696,10 +766,11 @@ sub compile_run {
     };
 }
 
-sub execute_run {
+sub _execute_run {
     my ( $class, $adapter, $compiled, $prepared_nodes ) = @_;
     my $dbh = $adapter->{dbh};
-    Selecto::Error->throw( 'invalid_connection', 'PostgreSQL MERGE requires an active dbh' )
+    Selecto::Error->throw( 'invalid_connection',
+        'PostgreSQL MERGE requires an active dbh' )
       unless $dbh;
 
     # The rows that are checked against their parents are locked first.
@@ -714,7 +785,7 @@ sub execute_run {
     if ( !@$rows ) {
         delete( ( $dbh->{private_selecto_merge_tables} // {} )
             ->{ $compiled->{relation} } );
-        return undef;
+        return;
     }
 
     my %results;
@@ -730,10 +801,12 @@ sub execute_run {
             'PostgreSQL MERGE action did not match expected row operation',
             { row_id => $rid, expected => $want, actual => $action },
           )
-          unless defined($want) && $action eq $want && !exists( $results{$rid} );
+          unless defined($want)
+          && $action eq $want
+          && !exists( $results{$rid} );
         if ( $compiled->{checks_scope} && !$row->{ SCOPE_COL() } ) {
 
-            # A trigger that rewrote a new row is named, as by its own statement.
+           # A trigger that rewrote a new row is named, as by its own statement.
             $adapter->_insert_scope_failure( $command{$rid} )
               if $action eq 'INSERT';
             Selecto::Error->throw(

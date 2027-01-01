@@ -3,10 +3,10 @@ package Selecto::Pattern;
 use 5.034;
 use strict;
 use warnings;
-use bytes                   ();
-use Hash::Util::FieldHash   qw(fieldhash);
-use Selecto::Error          ();
-use Selecto::Limits         ();
+use bytes                 ();
+use Hash::Util::FieldHash qw(fieldhash);
+use Selecto::Error        ();
+use Selecto::Limits       ();
 
 fieldhash my %PATTERN_SOURCE;
 my %DFA_CACHE;
@@ -34,8 +34,8 @@ sub compile {
     _invalid('pattern is malformed')
       unless $self->{position} == length($pattern);
     my ( $start, $end ) = $self->_compile($ast);
-    $self->{start} = $start;
-    $self->{end}   = $end;
+    $self->{start}         = $start;
+    $self->{end}           = $end;
     $PATTERN_SOURCE{$self} = $pattern;
     delete @{$self}{qw(pattern position)};
     return $self;
@@ -265,7 +265,7 @@ sub _char_class_matches_sym {
     my ( $test, $sym ) = @_;
     my $kind = $test->[0];
     return $sym < 128 && $sym == ord( $test->[1] ) if $kind eq 'char';
-    return $sym != 10 if $kind eq 'dot';
+    return $sym != 10                              if $kind eq 'dot';
     return $sym < 128 && $sym >= $test->[1] && $sym <= $test->[2]
       if $kind eq 'range';
     if ( $kind eq 'set' ) {
@@ -280,26 +280,31 @@ sub _char_class_matches_sym {
     }
     my $c = $test->[1];
     my $m =
-        lc($c) eq 'd' ? ( $sym >= 48 && $sym <= 57 )
+      lc($c) eq 'd'   ? ( $sym >= 48 && $sym <= 57 )
       : lc($c) eq 'w' ? ( ( $sym >= 48 && $sym <= 57 )
           || ( $sym >= 65 && $sym <= 90 )
           || ( $sym >= 97 && $sym <= 122 )
           || $sym == 95 )
-      : ( $sym == 32 || $sym == 9 || $sym == 13 || $sym == 10 || $sym == 12 || $sym == 11 );
+      : (    $sym == 32
+          || $sym == 9
+          || $sym == 13
+          || $sym == 10
+          || $sym == 12
+          || $sym == 11 );
     return $c eq lc($c) ? $m : !$m;
 }
 
 sub _get_dfa {
     my ( $self, $search ) = @_;
     my $src = $PATTERN_SOURCE{$self};
-    return undef unless defined $src;
+    return unless defined $src;
     my $key = ( $search ? '1' : '0' ) . "\0" . $src;
     return $DFA_CACHE{$key} if exists $DFA_CACHE{$key};
     my $states = $self->{states};
     my $n      = scalar @$states;
     if ( $n == 0 || $n > 62 ) {
         $DFA_CACHE{$key} = undef if keys(%DFA_CACHE) < $DFA_CACHE_MAX;
-        return undef;
+        return;
     }
     my @eps;
     for my $s ( 0 .. $n - 1 ) {
@@ -320,7 +325,8 @@ sub _get_dfa {
         for my $edge ( @{ $states->[$s]{edges} } ) {
             my $tmask = $eps[ $edge->[1] ];
             for my $sym ( 0 .. 128 ) {
-                $row[$sym] |= $tmask if _char_class_matches_sym( $edge->[0], $sym );
+                $row[$sym] |= $tmask
+                  if _char_class_matches_sym( $edge->[0], $sym );
             }
         }
         $trans[$s] = \@row;
@@ -332,6 +338,7 @@ sub _get_dfa {
     my @accept     = ( ( $start_mask & $end_bit ) ? 1 : 0 );
     my @dfa;
     my $st = 0;
+
     while ( $st < @masks ) {
         my $cur = $masks[$st];
         my @active;
@@ -352,12 +359,13 @@ sub _get_dfa {
                 my $id = $mask_id{$nxt};
                 if ( !defined $id ) {
                     if ( @masks >= 256 ) {
-                        $DFA_CACHE{$key} = undef if keys(%DFA_CACHE) < $DFA_CACHE_MAX;
-                        return undef;
+                        $DFA_CACHE{$key} = undef
+                          if keys(%DFA_CACHE) < $DFA_CACHE_MAX;
+                        return;
                     }
-                    $id            = scalar @masks;
+                    $id = scalar @masks;
                     $mask_id{$nxt} = $id;
-                    push @masks,  $nxt;
+                    push @masks, $nxt;
                     push @accept, ( $nxt & $end_bit ) ? 1 : 0;
                 }
                 $drow[$sym] = $id;
@@ -384,6 +392,7 @@ sub matches {
     my $work       = $options{work_ref} // \$local_work;
     my $search     = ( $options{match} // 'full' ) eq 'search';
     my $tlen       = length($text);
+
     if (   $limit - $$work >= 50_000
         && $tlen <= 512
         && ( my $dfa = $self->_get_dfa($search) ) )
@@ -403,7 +412,7 @@ sub matches {
             return ( $accept->[$st] ? 1 : 0, undef );
         }
     }
-    my $closure    = sub {
+    my $closure = sub {
         my ($seeds) = @_;
         my ( %seen, @todo );
         @todo = @$seeds;

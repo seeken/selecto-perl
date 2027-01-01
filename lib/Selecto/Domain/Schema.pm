@@ -16,10 +16,13 @@ sub metadata_errors {
     return [
         map {
             {
-                code    => $_->{code},
-                path    => Selecto::Domain::Check::_pointer_to_path( $_->{pointer} // '' ),
+                code => $_->{code},
+                path => Selecto::Domain::Check::_pointer_to_path(
+                    $_->{pointer} // ''
+                ),
                 pointer => $_->{pointer} // '',
-                message => $_->{message} // "invalid domain declaration: $_->{code}",
+                message => $_->{message}
+                  // "invalid domain declaration: $_->{code}",
             }
         } @$errors
     ];
@@ -33,8 +36,9 @@ sub metadata_error {
 sub validate {
     my ( $class, $given ) = @_;
     require Selecto::Domain::Check;
-    my $res   = Selecto::Domain::Check->check( 'Selecto::Domain', $given );
-    my $valid = ( ref( $res->{valid} ) ? ${ $res->{valid} } : $res->{valid} ) ? 1 : 0;
+    my $res = Selecto::Domain::Check->check( 'Selecto::Domain', $given );
+    my $valid =
+      ( ref( $res->{valid} ) ? ${ $res->{valid} } : $res->{valid} ) ? 1 : 0;
     return {
         valid              => bless( \$valid, 'JSON::PP::Boolean' ),
         errors             => $res->{errors}   // [],

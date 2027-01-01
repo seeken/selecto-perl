@@ -3,10 +3,10 @@ package Selecto::TenantLimits;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util          qw(blessed);
-use Selecto::Error        ();
-use Selecto::Identifier ();
-use Selecto::Expression   ();
+use Scalar::Util             qw(blessed);
+use Selecto::Error           ();
+use Selecto::Identifier      ();
+use Selecto::Expression      ();
 use Selecto::ValueExpression ();
 
 # The tenants a query is limited to, and the one rule for what is nested in it
@@ -61,7 +61,8 @@ sub tenant_tables {
                 ref($schemas) eq 'HASH' ? values(%$schemas) : () )
             {
                 next unless ref($relation) eq 'HASH';
-                my ( $table, $field ) = @{$relation}{qw(source_table tenant_field)};
+                my ( $table, $field ) =
+                  @{$relation}{qw(source_table tenant_field)};
                 $tables{ Selecto::Identifier::bare_table($table) } = $field
                   if defined($table) && defined($field) && !ref($field);
             }
@@ -81,18 +82,21 @@ sub tenant_tables {
 # have one: the three have to agree.
 sub bridges {
     my ( $class, $root, $association, $parent ) = @_;
-    my $table  = $association->through->{table};
-    my $tables = $root->_derived( bridge_tenants => sub { _bridge_tenants($root) } );
+    my $table = $association->through->{table};
+    my $tables =
+      $root->_derived( bridge_tenants => sub { _bridge_tenants($root) } );
     my ( $found, $differ, $stored ) =
       @{ $tables->{ Selecto::Identifier::bare_table($table) } // return };
     my $family = $root->{_tenant_family};
-    my $role   = sub { $family && $_[0] eq $family->{site} ? 'site' : 'tenant' };
+    my $role = sub { $family && $_[0] eq $family->{site} ? 'site' : 'tenant' };
     my @before =
       $parent
-      ? map { [ $_, $role->($_) ] } grep { defined } $parent->target_tenant_field
+      ? map { [ $_, $role->($_) ] }
+      grep  { defined } $parent->target_tenant_field
       : _columns($root);
     my @after =
-      map { [ $_, $role->($_) ] } grep { defined } $association->target_tenant_field;
+      map { [ $_, $role->($_) ] }
+      grep { defined } $association->target_tenant_field;
     return map {
         my $field = $_;
         my ( $source, $target ) = map {
@@ -134,23 +138,28 @@ sub _bridge_tenants {
             return ref($column) eq 'HASH' ? $column->{type} : undef;
         };
         $tables{$bare}{$field} = $type->($field);
-        my @key = map { ref($_) eq 'ARRAY' ? @$_ : $_ // () } $relation->{primary_key};
+        my @key =
+          map { ref($_) eq 'ARRAY' ? @$_ : $_ // () } $relation->{primary_key};
         for my $name ( grep { $columns->{$_} } _family_names($domain) ) {
-            $stored{$bare}{$name} = $type->($name) unless @key == 1 && $key[0] eq $name;
+            $stored{$bare}{$name} = $type->($name)
+              unless @key == 1 && $key[0] eq $name;
         }
     }
-    for my $limit ( @{ $domain->{_tenant_carry} // [] },
-        _limit( $domain, [ _columns($domain) ] ) )
+    for my $limit (
+        @{ $domain->{_tenant_carry} // [] },
+        _limit( $domain, [ _columns($domain) ] )
+      )
     {
         my $field = ( $limit->{columns}[0] // next )->[0];
-        $tables{ Selecto::Identifier::bare_table( $limit->{table} ) }{$field} //=
-          $limit->{types}{$field}
+        $tables{ Selecto::Identifier::bare_table( $limit->{table} ) }{$field}
+          //= $limit->{types}{$field}
           unless $field eq $NAMELESS;
     }
     return {
         map {
             my $name = $_;
-            my %said = map { ( join( "\0", sort keys %$_ ) => 1 ) } values %{ $names{$name} };
+            my %said = map { ( join( "\0", sort keys %$_ ) => 1 ) }
+              values %{ $names{$name} };
             (
                 $name => [
                     $tables{$name},
@@ -245,8 +254,8 @@ sub _limit {
 sub _engine_limit {
     my ( $domain, $tenant ) = @_;
     my ($column) = _columns($domain);
-    my $name = $column ? $column->[0] : $NAMELESS;
-    my $field = $column ? $name : 'tenant';
+    my $name     = $column ? $column->[0] : $NAMELESS;
+    my $field    = $column ? $name        : 'tenant';
     return {
         %{ _limit( $domain, [ [ $name, 'tenant' ] ] ) },
         named   => 1,
@@ -264,7 +273,8 @@ sub _columns {
     my ($domain) = @_;
     my $tenant   = $domain->tenant_field;
     my $family   = $domain->{_tenant_family};
-    return defined($tenant)
+    return
+      defined($tenant)
       ? ( [ "$tenant", "$tenant" eq $family->{site} ? 'site' : 'tenant' ] )
       : ()
       if $family && !$family->{root};
@@ -316,17 +326,17 @@ sub _conjuncts {
 sub _ids {
     my ( $condition, $name ) = @_;
     my $kind = $condition->kind;
-    return undef unless $kind eq 'eq' || $kind eq 'in';
+    return unless $kind eq 'eq' || $kind eq 'in';
     my ( $left, $right ) = @{ $condition->arguments };
-    return undef unless _is_field( $left, $name );
+    return unless _is_field( $left, $name );
     my @ids;
     for my $value ( ref($right) eq 'ARRAY' ? @$right : $right ) {
         my $id = $value;
         if ( blessed($value) && $value->isa('Selecto::Expression') ) {
-            return undef unless $value->kind eq 'literal';
+            return unless $value->kind eq 'literal';
             $id = $value->arguments->[0];
         }
-        return undef if !defined($id) || ref($id);
+        return if !defined($id) || ref($id);
         push @ids, $id;
     }
     return \@ids;
@@ -348,14 +358,15 @@ my %SIMPLE = map { ( $_ => 1 ) }
 
 sub _simple {
     my ($condition) = @_;
-    my $kind  = $condition->kind;
-    my @parts = @{ $condition->arguments };
+    my $kind        = $condition->kind;
+    my @parts       = @{ $condition->arguments };
     return !grep { !_simple($_) } @{ $parts[0] // [] }
       if $kind eq 'and' || $kind eq 'or';
     return _simple( $parts[0] ) if $kind eq 'not';
     return 0 unless $SIMPLE{$kind} && _is_field( shift @parts );
     return !grep {
-        ref($_) && !( blessed($_)
+        ref($_)
+          && !( blessed($_)
             && $_->isa('Selecto::Expression')
             && $_->kind eq 'literal' )
     } map { ref($_) eq 'ARRAY' ? @$_ : $_ } @parts;
@@ -389,21 +400,25 @@ sub beside {
         my ($first) = _columns( $root->{domain} );
         my $limit = _limit( $root->{domain}, [$first] );
         $limit->{entries} = { $first->[0] => {} };
-        @pairs = _held( $limit, $table );
+        @pairs            = _held( $limit, $table );
         @pairs = [ $table->{columns}[0][0], $first->[0] ] unless @pairs;
     }
     return map {
         my ( $own, $outer ) = @$_;
         my ( $left, $right ) =
           ( _one( $root, $outer ), _one( $source, $own ) );
-        [ $outer, $own, defined($left) && defined($right) && _same( $left, $right ) ]
+        [
+            $outer, $own,
+            defined($left) && defined($right) && _same( $left, $right )
+        ]
     } @pairs;
 }
 
 # Whether $field is a tenant column of the domain.
 sub names {
     my ( $class, $domain, $field ) = @_;
-    return defined($field) && scalar grep { $_->[0] eq $field } _columns($domain);
+    return
+      defined($field) && scalar grep { $_->[0] eq $field } _columns($domain);
 }
 
 # Whether a read has one tenant in its column.
@@ -414,9 +429,9 @@ sub _one {
     my $table = _table( $read->{domain} );
     for my $limit ( @{ $read->{limits} } ) {
         my ($held) = grep { $_->[0] eq $column } _held( $limit, $table );
-        my $name = $held ? $held->[1] : $column;
-        my $sets = ( $limit->{entries}{$name} // next )->{sets} or next;
-        my $type = $limit->{types}{$name};
+        my $name   = $held ? $held->[1] : $column;
+        my $sets   = ( $limit->{entries}{$name} // next )->{sets} or next;
+        my $type   = $limit->{types}{$name};
         my ( $key, @more ) = keys %{ _common( $sets, $type ) };
         return [ $key, $type, $sets->[0] ] if defined($key) && !@more;
     }
@@ -435,10 +450,8 @@ sub _same {
 # it names that of a joined relation.
 sub binds {
     my ( $class, $domain ) = @_;
-    return (
-        grep { $_->{named} && ( !$_->{undeclared} || $_->{joined} ) }
-          $class->of($domain)
-    ) ? 1 : 0;
+    return ( grep { $_->{named} && ( !$_->{undeclared} || $_->{joined} ) }
+          $class->of($domain) ) ? 1 : 0;
 }
 
 # The tenant columns of a two-column domain that the host or the engine limits its
@@ -450,7 +463,9 @@ sub held_columns {
     my @limits = $class->of( $domain, @engine{qw(tenant bound)} );
     return grep {
         my $name = $_;
-        $engine{bound} && $name eq $tenant || grep { $_->{entries}{$name} } @limits
+        $engine{bound} && $name eq $tenant
+          || grep { $_->{entries}{$name} }
+          @limits
     } ( $tenant, $site );
 }
 
@@ -458,7 +473,11 @@ sub held_columns {
 # limit what it reaches and nests.
 sub carried {
     my ( $class, $domain, @engine ) = @_;
-    return [ map { { %$_, named => 1 } } $class->of( $domain, @engine ) ];
+    return [
+        map {
+            { %$_, named => 1 }
+        } $class->of( $domain, @engine )
+    ];
 }
 
 # Whether a nested query on the domain is held to the tenants around it.
@@ -470,7 +489,12 @@ sub tenanted {
 # The host limited a read to a tenant on a domain that declares no tenant field.
 sub undeclared {
     my ( $class, $domain ) = @_;
-    return { %{ _limit( $domain, [] ) }, named => 1, undeclared => 1, given => 1 };
+    return {
+        %{ _limit( $domain, [] ) },
+        named      => 1,
+        undeclared => 1,
+        given      => 1
+    };
 }
 
 # Whether a query on the domain is held to a tenant: that of the engine, or a
@@ -526,8 +550,14 @@ sub listed {
     my @entries =
       grep { defined } map { $_->{entries}{$field} } $class->of($domain);
     return if !@entries || grep { !$_->{sets} } @entries;
-    return sort keys %{ _common( [ map { @{ $_->{sets} } } @entries ],
-            $class->field_type( $domain, $field ) ) };
+    return unless wantarray;
+    my @keys = sort keys %{
+        _common(
+            [ map { @{ $_->{sets} } } @entries ],
+            $class->field_type( $domain, $field )
+        )
+    };
+    return @keys;
 }
 
 # The limited columns that a table is held to, as [its column, limited column].
@@ -568,10 +598,17 @@ sub _untold {
           && $table->{fields}{$_}
           && !$declared{$_}
           && !$paired{$_}
-          && !( @$keys == 1
+          && !(
+               @$keys == 1
             && $keys->[0] eq $_
-            && ( %declared || !Selecto::Identifier::same_table( $limit->{table}, $table->{table} ) ) )
-      } map { $_->[0] }
+            && (
+                %declared
+                || !Selecto::Identifier::same_table(
+                    $limit->{table}, $table->{table}
+                )
+            )
+          )
+    } map { $_->[0] }
       grep { !%declared || $_->[1] eq 'tenant' } @{ $limit->{columns} };
     return $name;
 }
@@ -618,7 +655,8 @@ sub _refuse_untold {
 # a predicate, which that would drop.
 sub _replaced {
     my ($domain) = @_;
-    return defined( $domain->required_predicate )
+    return
+      defined( $domain->required_predicate )
       ? ', which replaces its present predicate: pass all(that one, the new one)'
       : '';
 }
@@ -629,16 +667,19 @@ sub _partner {
         next unless $column->[0] eq $name;
         return $name
           unless $limit->{paired} && $table->{paired} && $role ne $column->[1];
-        _refuse( 'missing_tenant_scope',
+        _refuse(
+            'missing_tenant_scope',
             "the domain $limit->{domain} and the query it is compared with both"
               . " have the tenant column $name, one as its tenant_field and the"
               . ' other as its writes.scope.tenant field: declare it the same way'
               . ' in both',
-            $limit->{domain}, $name );
+            $limit->{domain},
+            $name
+        );
     }
-    return undef if $table->{own} && $limit->{paired};
+    return if $table->{own} && $limit->{paired};
     my ($partner) = grep { $_->[1] eq $role } @{ $limit->{columns} };
-    return undef
+    return
       if !$partner || grep { $_ eq $partner->[0] } @{ $table->{names} };
     return $partner->[0];
 }
@@ -740,13 +781,10 @@ sub bind_source {
               && $table->{paired}
               && ( $options{own}
                 || _by_pair( $limit, $table ) );
-            $class->refuse_unpaired(
-                $limit,
-                $table->{columns}[0][0],
+            $class->refuse_unpaired( $limit, $table->{columns}[0][0],
                 $options{target}
                 ? "$label reads a tenant-scoped relation"
-                : "$label reads the tenant-scoped domain " . $source->name
-            );
+                : "$label reads the tenant-scoped domain " . $source->name );
         }
         if ( $options{inline} ) {
             _judge( $limit, $source, $label, @$_ ) for @held;
@@ -773,7 +811,7 @@ sub bind_source {
     return $source unless @conditions;
     unshift @conditions, $existing if defined $existing;
     return $source->with_required_predicate(
-        @conditions == 1
+          @conditions == 1
         ? $conditions[0]
         : Selecto::Expression->all(@conditions)
     );
@@ -787,26 +825,30 @@ sub _judge {
     my $type = __PACKAGE__->field_type( $source, $column );
     my ($own) =
       grep { $_ } map { $_->{entries}{$column} } __PACKAGE__->of($source);
-    _refuse( 'missing_tenant_scope',
+    _refuse(
+        'missing_tenant_scope',
         "$label: the query on the domain $name is not limited on its tenant"
           . " field $column, and a query around it or elsewhere in the statement"
           . " is limited to a tenant. Limit it on $column: "
           . (
-            defined( $source->tenant_field ) && $column eq $source->tenant_field
+            defined( $source->tenant_field )
+              && $column eq $source->tenant_field
             ? 'take it from an engine with that tenant, or pass'
             : 'pass'
           )
           . " the domain with_required_predicate on $column"
           . _replaced($source),
-        $name, $column )
-      unless $own;
+        $name, $column
+    ) unless $own;
     my $sets = $limit->{entries}{$limited}{sets}
       // _refuse_undecidable( $limit, $limited, $label );
-    _refuse( 'missing_tenant_scope',
+    _refuse(
+        'missing_tenant_scope',
         "$label: the tenants that the query on the domain $name reads cannot be"
           . " told from its conditions on $column: limit $column with eq or in",
-        $name, $column )
-      unless $own->{sets};
+        $name,
+        $column
+    ) unless $own->{sets};
     my $outer_type = $limit->{types}{$limited} // $type;
     $type = $outer_type = undef
       if _category($type) ne _category($outer_type);
@@ -823,7 +865,8 @@ sub _judge {
         : "$label: the query on the domain $name is limited on $column, and the"
           . " query on $limit->{domain} around it or elsewhere in the statement on"
           . " $limited, but not to the same tenants",
-        $name, $column
+        $name,
+        $column
     );
 }
 
@@ -831,13 +874,14 @@ sub _judge {
 # tenants of the limit on the column of that name.
 sub _within {
     my ( $limit, $source, $name ) = @_;
-    my $type  = __PACKAGE__->field_type( $source, $name );
-    my $sets  = $limit->{entries}{$name}{sets} // return 0;
-    my $entry = _entry( $name, $type,
-        _conjuncts( $source->required_predicate // () ) );
+    my $type = __PACKAGE__->field_type( $source, $name );
+    my $sets = $limit->{entries}{$name}{sets} // return 0;
+    my $entry =
+      _entry( $name, $type, _conjuncts( $source->required_predicate // () ) );
     return 0 unless $entry && $entry->{sets};
     my $admitted = _common( $sets, $type );
-    return !grep { !$admitted->{$_} } keys %{ _common( $entry->{sets}, $type ) };
+    return !grep { !$admitted->{$_} }
+      keys %{ _common( $entry->{sets}, $type ) };
 }
 
 # The tenants that the eq and in conditions of a predicate on a column have in
@@ -867,7 +911,7 @@ sub common {
 }
 
 sub _common {
-    my ( $sets, $type ) = @_;
+    my ( $sets,  $type ) = @_;
     my ( $first, @more ) = map {
         my $ids = $_;
         +{ map { ( __PACKAGE__->tenant_key( $_, $type ) => 1 ) } @$ids }
@@ -888,13 +932,19 @@ sub assert_both_arms {
         next if grep { $_->{entries}{$name} } @limits;
         my $type = $class->field_type( $domain, $name );
         my %said = map {
-            my $entry = _entry( $name, $type, _conjuncts( $_->predicate // () ) );
+            my $entry =
+              _entry( $name, $type, _conjuncts( $_->predicate // () ) );
             my $told =
-                !$entry        ? 'nothing'
-              : $entry->{sets} ? join( "\0", 'ids', sort keys %{ _common( $entry->{sets}, $type ) } )
-              : join( "\0", 'conditions', map {
+              !$entry          ? 'nothing'
+              : $entry->{sets} ? join( "\0",
+                'ids', sort keys %{ _common( $entry->{sets}, $type ) } )
+              : join(
+                "\0",
+                'conditions',
+                map {
                     Selecto::QueryEnforcement::predicate_fingerprint_value($_)
-                } @{ $entry->{conditions} } );
+                } @{ $entry->{conditions} }
+              );
             ( $told => 1 );
         } @queries;
         _refuse(
@@ -902,7 +952,8 @@ sub assert_both_arms {
             "$label limits its base and its step to different tenants, or only"
               . " one of them to a tenant: write the same condition on $name in"
               . ' both, or in neither and give the engine the tenant',
-            $domain->name, $name
+            $domain->name,
+            $name
         ) if keys(%said) > 1;
     }
     return;
@@ -926,7 +977,7 @@ sub on_relation {
 
     my ( @conditions, %seen, $refused, $source );
     my $add = sub {
-        my ( $limit, $pair ) = @_;
+        my ( $limit,  $pair )    = @_;
         my ( $column, $limited ) = @$pair;
         my $entry = $limit->{entries}{$limited};
         _refuse_undecidable( $limit, $limited, $label )
@@ -951,7 +1002,8 @@ sub on_relation {
                 $source //= $held->[1] unless $held->[1] eq $NAMELESS;
                 $add->( $limit, $held, $options{preserved} );
             }
-            elsif ( !defined( $root->{_read_prefix} ) || !$limit->{undeclared} ) {
+            elsif ( !defined( $root->{_read_prefix} ) || !$limit->{undeclared} )
+            {
                 $refused //= $limit;
             }
         }
@@ -971,7 +1023,7 @@ sub on_relation {
             } $source, $field;
             _refuse(
                 'missing_tenant_scope',
-                "$label on $field, but is reached from the tenant column $source,"
+"$label on $field, but is reached from the tenant column $source,"
                   . " and the query on $limit->{domain} around it limits these"
                   . ' apart: join the relation in a query of its own that is'
                   . " limited on $field",
@@ -982,8 +1034,8 @@ sub on_relation {
 
             # The pair carries the limit on that column, if the query around has
             # such a column at all.
-            $carried =
-              !$free && ( !defined($to)
+            $carried = !$free
+              && ( !defined($to)
                 || $limit->{entries}{$to}
                 || _by_pair( $limit, $table ) );
         }
@@ -1018,7 +1070,8 @@ sub assert_admitted {
         my $type     = $limit->{types}{$limited_on};
         my $admitted = _common( $sets, $type );
         next
-          if @own && !grep { !$admitted->{$_} } keys %{ _common( \@own, $type ) };
+          if @own && !grep { !$admitted->{$_} }
+          keys %{ _common( \@own, $type ) };
         _refuse(
             'missing_tenant_scope',
             "$label on $field, and is not limited to the tenants that another"
@@ -1086,11 +1139,14 @@ sub refuse_unpaired {
 
 sub _refuse_undecidable {
     my ( $limit, $column, $label ) = @_;
-    _refuse( 'missing_tenant_scope',
+    _refuse(
+        'missing_tenant_scope',
         "$label, and the tenants that $limit->{domain} is limited to cannot be"
           . " told from its conditions on $column: limit $column with eq or in,"
           . ' apart from other conditions',
-        $limit->{domain}, $column );
+        $limit->{domain},
+        $column
+    );
 }
 
 sub _refuse {
@@ -1117,7 +1173,8 @@ sub _on {
     return Selecto::Expression->new(
         $kind,
         map {
-                blessed($_) ? _on( $_, $name )
+                blessed($_)
+              ? _on( $_, $name )
               : ref($_) eq 'ARRAY'
               ? [ map { blessed($_) ? _on( $_, $name ) : $_ } @$_ ]
               : $_

@@ -155,8 +155,8 @@ sub _eligible ( $self, $domain, $path, $child ) {
     return 0 unless $domain->field_is_public($path);
     my $m = $domain->field_metadata($path);
     return 0 unless Selecto::API::ColumnLimits::selectable($m);
-    return $child || !grep { exists( $m->{$_} ) && !$m->{$_} }
-      qw(filterable sortable);
+    return $child
+      || !grep { exists( $m->{$_} ) && !$m->{$_} } qw(filterable sortable);
 }
 
 sub _field ( $self, $domain, $path, $child ) {
@@ -197,8 +197,7 @@ sub _field ( $self, $domain, $path, $child ) {
             : (
                 operators => [
                     grep { Selecto::API::ColumnLimits::comparable( $m, $_ ) }
-                      $type eq 'boolean'
-                    ? qw(eq ne is_null is_not_null)
+                      $type eq 'boolean' ? qw(eq ne is_null is_not_null)
                     : @OPS
                 ]
             )
@@ -350,7 +349,7 @@ sub _nested_query ( $self, $engine, $request, $header, $admitted ) {
     _reject('stale_nested_detail_context')
       if grep { $ctx->{$_} ne $current->{$_} } keys %$current;
     $$admitted = $current;
-    $engine = $engine->assert_tenant_boundary( access => 'read' );
+    $engine    = $engine->assert_tenant_boundary( access => 'read' );
     my $contract = $engine->domain->contract // {};
     _reject('operation_unsupported')
       if grep { @{ $contract->{$_} // [] } }

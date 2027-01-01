@@ -75,7 +75,9 @@ sub _definition {
     $record{canonical_schemas} = _relations( $record{canonical_schemas} );
     if ( ref( $record{contract} ) eq 'HASH' ) {
         my %contract = %{ $record{contract} };
-        delete @contract{qw(domain_version domain_fingerprint annotations label description synonyms)};
+        delete @contract{
+            qw(domain_version domain_fingerprint annotations label description synonyms)
+        };
         $contract{source}  = _relation( $contract{source} );
         $contract{schemas} = _relations( $contract{schemas} );
         $record{contract}  = \%contract;

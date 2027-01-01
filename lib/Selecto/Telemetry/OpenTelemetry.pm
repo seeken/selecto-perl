@@ -17,11 +17,11 @@ sub new {
     my ( $class, %o ) = @_;
     my $provider = $o{provider} // OpenTelemetry->tracer_provider;
     return bless {
-        tracer => $provider->tracer( name => 'selecto.telemetry.v1' ),
-        metric => $o{metric},
-        spans  => {},
-        contexts => {},
-        attributes => {},
+        tracer       => $provider->tracer( name => 'selecto.telemetry.v1' ),
+        metric       => $o{metric},
+        spans        => {},
+        contexts     => {},
+        attributes   => {},
         root_context => OpenTelemetry::Context->new
     }, $class;
 }
@@ -49,27 +49,34 @@ sub _context {
 sub observe {
     my ( $self, $r ) = @_;
     if ( $r->record_type eq 'metric' ) {
-        Selecto::DieScope::host($self->{metric}, $r) if $self->{metric};
+        Selecto::DieScope::host( $self->{metric}, $r ) if $self->{metric};
         return;
     }
     return unless $r->record_type eq 'span';
     $r = $r->to_hash;
+
     # SDK 0.102 rejects referenced attribute values, including JSON booleans.
     # Logical coercion preserves a native Perl boolean without a reference.
     my $attributes = $r->{attributes};
-    $attributes->{'selecto.budget.exhausted'} = !!$attributes->{'selecto.budget.exhausted'}
-      if ref($attributes->{'selecto.budget.exhausted'});
+    $attributes->{'selecto.budget.exhausted'} =
+      !!$attributes->{'selecto.budget.exhausted'}
+      if ref( $attributes->{'selecto.budget.exhausted'} );
     my $id   = $r->{span_id};
     my $span = $self->{spans}{$id};
     unless ($span) {
         local $RECORD = $r;
         my $parent_id = $r->{parent_span_id};
-        my $parent = !defined($parent_id) ? $self->{root_context}
-          : $self->{spans}{$parent_id}
-          ? ($self->{contexts}{$parent_id} //= OpenTelemetry::Trace->context_with_span(
-                $self->{spans}{$parent_id}, $self->{root_context}))
+        my $parent =
+          !defined($parent_id)         ? $self->{root_context}
+          : $self->{spans}{$parent_id} ? (
+            $self->{contexts}{$parent_id} //=
+              OpenTelemetry::Trace->context_with_span(
+                $self->{spans}{$parent_id},
+                $self->{root_context}
+              )
+          )
           : _context( $r->{trace_id}, $parent_id );
-        my %k      = (
+        my %k = (
             INTERNAL => SPAN_KIND_INTERNAL,
             CLIENT   => SPAN_KIND_CLIENT,
             SERVER   => SPAN_KIND_SERVER
@@ -95,10 +102,14 @@ sub observe {
         $self->{attributes}{$id} = $r->{attributes};
     }
     return if $r->{state} eq 'open';
-    my $before = $self->{attributes}{$id};
-    my $after = $r->{attributes};
-    my @changed = map { exists($before->{$_}) && "$before->{$_}" eq "$after->{$_}"
-      ? () : ($_, $after->{$_}) } keys %$after;
+    my $before  = $self->{attributes}{$id};
+    my $after   = $r->{attributes};
+    my @changed = map {
+        exists( $before->{$_} )
+          && "$before->{$_}" eq "$after->{$_}"
+          ? ()
+          : ( $_, $after->{$_} )
+    } keys %$after;
     $span->set_attribute(@changed) if @changed;
     for my $event ( @{ $r->{events} } ) {
         $span->add_event(

@@ -47,7 +47,8 @@ sub validate {
     my $check = sub {
         my ( $holds, $message, @member ) = @_;
         Selecto::Error->throw(
-            'invalid_domain', $message,
+            'invalid_domain',
+            $message,
             {
                 reason => 'invalid_action_confirmation',
                 path   => [ 'actions', $id, 'confirmation', @member ],
@@ -77,7 +78,8 @@ sub validate {
         $check->(
             ref($show) eq 'ARRAY'
               && @$show
-              && !( grep { !_confirmable( $domain, $_ ) || $seen{$_}++ } @$show ),
+              && !( grep { !_confirmable( $domain, $_ ) || $seen{$_}++ }
+                @$show ),
             "action $id confirmation show takes stored fields of the domain's"
               . ' own table that it does not hide, each once',
             'show'
@@ -95,7 +97,8 @@ sub required {
 # An option of the other phase is a mistake of the host, never ignored.
 sub check_options {
     my ( $class, $phase, $plan, $options ) = @_;
-    _refuse( 'invalid_action_confirmation', 'a preview is not confirmed', $plan )
+    _refuse( 'invalid_action_confirmation', 'a preview is not confirmed',
+        $plan )
       if $phase eq 'preview' && defined $options->{confirmed};
     _refuse( 'invalid_action_confirmation', 'a review belongs to a preview',
         $plan )
@@ -116,15 +119,18 @@ sub reviewed {
         $plan
       )
       if $plan->operation eq 'upsert'
-      || ( ref($patches) eq 'HASH'  ? %$patches
+      || (
+          ref($patches) eq 'HASH'  ? %$patches
         : ref($patches) eq 'ARRAY' ? @$patches
-        :                            0 );
+        : 0
+      );
     my $reviewed = {
         action   => $plan->action,
         list     => ( $plan->scope // '' ) eq 'bulk' ? 1 : 0,
         count    => 0 + $plan->expected_cardinality->[1],
         identity => [
-            'action_confirmation', $domain->table,
+            'action_confirmation',
+            $domain->table,
             defined( $engine->scope->{tenant} )
             ? '' . $engine->scope->{tenant}
             : undef,
@@ -138,21 +144,27 @@ sub reviewed {
         { missing => ['row_revision'] }
     ) unless $COMPARES{ $engine->adapter->name };
     my $show = _declaration( $domain, $plan )->{show};
+
     if ($show) {
         $reviewed->{fields} = [ sort @$show ];
     }
     else {
         my $caps_ref =
-          ref( $engine->{capabilities} ) eq 'ARRAY'
-          ? $engine->{capabilities}
-          : ( ref( $domain->{caller_capabilities} ) eq 'ARRAY' ? $domain->{caller_capabilities} : [] );
+          ref( $engine->{capabilities} ) eq 'ARRAY' ? $engine->{capabilities}
+          : (
+            ref( $domain->{caller_capabilities} ) eq 'ARRAY'
+            ? $domain->{caller_capabilities}
+            : []
+          );
         my %has_cap = map { ( $_ => 1 ) } @$caps_ref;
         $reviewed->{fields} = [
             sort grep {
                 if ( _confirmable( $domain, $_ ) ) {
                     my $m = $domain->_field_metadata_view($_) // {};
-                    my $sel_ok = !exists( $m->{selectable} ) || $m->{selectable};
-                    my $cap_ok = !defined( $m->{capability} ) || $has_cap{ $m->{capability} };
+                    my $sel_ok =
+                      !exists( $m->{selectable} ) || $m->{selectable};
+                    my $cap_ok = !defined( $m->{capability} )
+                      || $has_cap{ $m->{capability} };
                     $sel_ok && $cap_ok;
                 }
                 else { 0 }
@@ -197,7 +209,8 @@ sub rows {
             Selecto::Expression->new( 'row_revision_value', $stored[$_] )
               ->as("__selecto_confirmed_$_")
         } 0 .. $#stored
-    )->where( Selecto::WriteRules::_predicate($command) )
+      )
+      ->where( Selecto::WriteRules::_predicate($command) )
       ->limit( $reviewed->{count} + 1 );
 
     # Two sessions that lock some of the same rows wait for each other in turn.
@@ -223,8 +236,10 @@ sub rows {
                 shown  => { map { ( $_ => $row->[ $at{$_} ] ) } @fields },
                 digest => Selecto::RowRevision->token(
                     { columns => \@stored },
-                    [ map { $row->[ $at{"__selecto_confirmed_$_"} ] }
-                          0 .. $#stored ],
+                    [
+                        map { $row->[ $at{"__selecto_confirmed_$_"} ] }
+                          0 .. $#stored
+                    ],
                     \@types
                 ),
             }
@@ -237,8 +252,8 @@ sub review {
     my ( $class, $engine, $plan, $command ) = @_;
     my $reviewed = $class->reviewed( $engine, $plan );
     return { token => $class->token($reviewed) } unless $reviewed->{fields};
-    my $rows = $class->rows( $engine, $engine->governed_write($command),
-        $reviewed );
+    my $rows =
+      $class->rows( $engine, $engine->governed_write($command), $reviewed );
     _refuse(
         'cardinality_mismatch',
         'the action does not apply to every row that it names',

@@ -27,7 +27,8 @@ sub prepare {
         }
         if ( $kind eq 'not' ) { push @pending, $args->[0]; next; }
         _unsupported()
-          unless $kind =~ /\A(?:eq|ne|gt|gte|lt|lte|in|not_in|is_null|not_null)\z/;
+          unless $kind =~
+          /\A(?:eq|ne|gt|gte|lt|lte|in|not_in|is_null|not_null)\z/;
         my $operand = $args->[0];
         _unsupported() unless blessed($operand) && $operand->kind eq 'field';
         my $field = $operand->arguments->[0];
@@ -99,11 +100,13 @@ sub check_assigned {
         my $kind = $value->kind;
         $class->check_assigned( $type, $_, $field )
           for $kind eq 'literal' ? @{ $value->arguments }
-          : $kind eq 'coalesce' ? @{ $value->arguments->[0] }
-          :                       ();
+          : $kind eq 'coalesce'  ? @{ $value->arguments->[0] }
+          :                        ();
         return;
     }
-    return if !defined($value) || blessed($value) && $value->isa('Selecto::Expression');
+    return
+      if !defined($value)
+      || blessed($value) && $value->isa('Selecto::Expression');
     $type = lc( $type // '' );
     $type = 'string'  if $type eq 'text' || $type eq 'citext';
     $type = 'integer' if $type eq 'bigint';
@@ -137,7 +140,10 @@ sub _holds_moment {
         $days[1] = 29
           if $year % 4 == 0 && ( $year % 100 != 0 || $year % 400 == 0 );
         return 0
-          if $month < 1 || $month > 12 || $day < 1 || $day > $days[ $month - 1 ];
+          if $month < 1
+          || $month > 12
+          || $day < 1
+          || $day > $days[ $month - 1 ];
     }
     my ( $hour, $minute, $second ) = map { $_ // 0 } @clock[ 0 .. 2 ];
     return $hour <= 24 && $minute <= 59 && $second <= 60 ? 1 : 0;
@@ -155,7 +161,7 @@ sub _holds {
     my $text  = "$value";
     my $based = qr/0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+/i;
     if ( $type eq 'integer' ) {
-        return 1 if $text =~ /\A\s*[+-]?$based\s*\z/;
+        return 1 if $text     =~ /\A\s*[+-]?$based\s*\z/;
         return 0 unless $text =~ /\A\s*([+-]?)([0-9]+)\s*\z/;
         my ( $sign, $digits ) = ( $1, $2 );
         $digits =~ s/\A0+(?=[0-9])//;
@@ -166,11 +172,12 @@ sub _holds {
     }
     if ( $type eq 'decimal' ) {
         my $plain = qr/(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?[0-9]+)?/i;
-        return $text =~
-          /\A\s*[+-]?(?:$plain|$based|inf(?:inity)?|nan)\s*\z/i ? 1 : 0;
+        return $text =~ /\A\s*[+-]?(?:$plain|$based|inf(?:inity)?|nan)\s*\z/i
+          ? 1
+          : 0;
     }
     return $text =~ /\A(?:[01]|true|false)\z/i ? 1 : 0 if $type eq 'boolean';
-    return _uuid_text($text) if $type eq 'uuid';
+    return _uuid_text($text)                           if $type eq 'uuid';
     return 1;
 }
 

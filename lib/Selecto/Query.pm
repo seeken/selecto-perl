@@ -63,8 +63,8 @@ sub _build {
           unless ref($order) eq 'ARRAY' && @$order == 2;
         my $direction = defined( $order->[1] ) ? lc("$order->[1]") : 'asc';
         Selecto::Error->throw( 'invalid_query',
-            'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
-          unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
+'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last'
+        ) unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
     }
     my $grouping_mode = $args{grouping_mode} // 'plain';
     Selecto::Error->throw( 'invalid_query',
@@ -153,13 +153,14 @@ sub _build {
             $plans = Selecto::Domain::QueryContract->copy_declaration(
                 { plans => $plans } )->{plans};
         }
-        $extra{$key} = @$plans ? [ map { _clone_source_plan($_) } @$plans ] : [];
+        $extra{$key} =
+          @$plans ? [ map { _clone_source_plan($_) } @$plans ] : [];
     }
 
     # Only a query that has them carries these two, so that every other query
     # keeps its size under the limits of nodes and bytes.
     $extra{joined} = [ @{ $args{joined} } ] if @{ $args{joined} // [] };
-    $extra{counts} = $args{counts} if defined $args{counts};
+    $extra{counts} = $args{counts}          if defined $args{counts};
     return bless {
         %extra,
         selections    => [ @{ $args{selections} // [] } ],
@@ -175,9 +176,8 @@ sub _build {
         ? _nonnegative( $args{offset_value}, 'offset' )
         : undef,
         set_operations => [
-            map {
-                $CHECKED_OPERATION{$_} ? $_ : _checked_operation($_)
-            } @$set_operations
+            map { $CHECKED_OPERATION{$_} ? $_ : _checked_operation($_) }
+              @$set_operations
         ],
         ctes          => [ map { _clone_cte_spec($_) } @$ctes ],
         lateral_joins => [ map { _clone_lateral_spec($_) } @$lateral_joins ],
@@ -210,7 +210,8 @@ sub _build {
 # An expression as given, with its callbacks called, or the field of that name.
 sub _expression {
     my ( $self, $value ) = @_;
-    return blessed($value) && $value->isa('Selecto::Expression')
+    return blessed($value)
+      && $value->isa('Selecto::Expression')
       ? Selecto::Expression->_with_called_sources( $value, $self )
       : Selecto::Expression->field($value);
 }
@@ -322,9 +323,7 @@ sub group_by {
     $self->_ensure_pre_set_mutation('group_by');
     @fields = @{ $fields[0] } if @fields == 1 && ref( $fields[0] ) eq 'ARRAY';
     return $self->_copy(
-        groups => [
-            map { $self->_expression($_) } @fields
-        ],
+        groups        => [ map { $self->_expression($_) } @fields ],
         grouping_mode => 'plain',
         grouping_sets => undef
     );
@@ -338,9 +337,7 @@ sub group_by_rollup {
         'rollup requires at least one grouping expression' )
       unless @fields;
     return $self->_copy(
-        groups => [
-            map { $self->_expression($_) } @fields
-        ],
+        groups        => [ map { $self->_expression($_) } @fields ],
         grouping_mode => 'rollup',
         grouping_sets => undef
     );
@@ -354,9 +351,7 @@ sub group_by_cube {
         'cube requires at least one grouping expression' )
       unless @fields;
     return $self->_copy(
-        groups => [
-            map { $self->_expression($_) } @fields
-        ],
+        groups        => [ map { $self->_expression($_) } @fields ],
         grouping_mode => 'cube',
         grouping_sets => undef
     );
@@ -377,7 +372,7 @@ sub group_by_grouping_sets {
         my ( @members, %in_set );
         for my $field (@$set) {
             my $expression = $self->_expression($field);
-            my $key = Selecto::SQL::_expression_key($expression);
+            my $key        = Selecto::SQL::_expression_key($expression);
             if ( !exists $position{$key} ) {
                 $position{$key} = @groups;
                 push @groups, $expression;
@@ -478,8 +473,8 @@ sub order_by {
     my ( $self, $field, $direction ) = @_;
     $direction = defined($direction) ? lc("$direction") : 'asc';
     Selecto::Error->throw( 'invalid_query',
-        'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
-      unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
+'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last'
+    ) unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
     my $expression = $self->_expression($field);
     return $self->_copy(
         orders => [ @{ $self->{orders} }, [ $expression, $direction ] ] );
@@ -606,10 +601,8 @@ sub except {
 sub _set_operation {
     my ( $self, $operation, @operand ) = @_;
     my ( $domain, $query, %opts );
-    if (
-        ref( $operand[0] ) eq 'CODE'
-        || ( blessed( $operand[0] ) && $operand[0]->isa('Selecto::Domain') )
-      )
+    if ( ref( $operand[0] ) eq 'CODE'
+        || ( blessed( $operand[0] ) && $operand[0]->isa('Selecto::Domain') ) )
     {
         Selecto::QueryBinding->guard_source( $self, 'ad_hoc_source_forbidden' );
         ( $domain, $query, %opts ) =
@@ -664,19 +657,20 @@ sub _operand_source {
     else { $query = shift @source }
     $query = _domain_query( $domain, $query, $label );
     Selecto::QueryBinding->guard_source( $query, 'ad_hoc_source_forbidden' );
-    $domain = Selecto::QueryBinding->source_domain( $left, $domain, $query,
-        $label );
+    $domain =
+      Selecto::QueryBinding->source_domain( $left, $domain, $query, $label );
     return ( $domain, $query, @source );
 }
 
 # Calls back for a configured query and returns its read domain and the query.
 sub _callback_source {
     my ( $label, $left, $callback ) = @_;
-    my $owner =
-      defined($left) ? Selecto::QueryBinding->owner($left) : undef;
+    my $owner = defined($left) ? Selecto::QueryBinding->owner($left) : undef;
     $owner->assert_domain_identity if $owner;
-    my $query       = Selecto::DieScope::host( $callback, $owner );
-    my $child_owner = blessed($query) && UNIVERSAL::isa( $query, __PACKAGE__ )
+    my $query = Selecto::DieScope::host( $callback, $owner );
+    my $child_owner =
+         blessed($query)
+      && UNIVERSAL::isa( $query, __PACKAGE__ )
       ? Selecto::QueryBinding->owner($query)
       : undef;
     Selecto::Error->throw( 'invalid_query',
@@ -698,7 +692,7 @@ sub with_cte {
       if ref($domain) eq 'CODE';
     _known_options( \%opts, [qw(columns join depends_on)], 'CTE' );
     _source_name( $name, 'CTE' );
-    $query = _domain_query( $domain, $query, 'CTE' );
+    $query  = _domain_query( $domain, $query, 'CTE' );
     $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
         "with_cte $name" );
     if ( defined( $opts{join} ) ) { _unique_source_name( $self, $name ) }
@@ -753,11 +747,11 @@ sub with_recursive_cte {
       if defined($max_depth)
       && ( ref($max_depth) || "$max_depth" !~ /\A[1-9][0-9]*\z/ );
     _source_name( $name, 'recursive CTE' );
-    $anchor = _domain_query( $domain, $anchor, 'recursive CTE anchor' );
-    $recursive =
-      _domain_query( $domain, $recursive, 'recursive CTE member' );
+    $anchor    = _domain_query( $domain, $anchor,    'recursive CTE anchor' );
+    $recursive = _domain_query( $domain, $recursive, 'recursive CTE member' );
     Selecto::QueryBinding->guard_nested( $self,
-        map { [ $domain, $_, "with_recursive_cte $name" ] } $anchor, $recursive );
+        map { [ $domain, $_, "with_recursive_cte $name" ] } $anchor,
+        $recursive );
     $domain =
       Selecto::QueryBinding->recursive_domain( $self, $domain, $anchor,
         $recursive, "with_recursive_cte $name" );
@@ -828,7 +822,7 @@ sub lateral_join {
     Selecto::QueryBinding->guard_source( $self, 'ad_hoc_source_forbidden' );
     _known_options( \%opts, [qw(columns correlations type)], 'lateral join' );
     _source_name( $name, 'lateral alias' );
-    $query = _domain_query( $domain, $query, 'lateral query' );
+    $query  = _domain_query( $domain, $query, 'lateral query' );
     $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
         "lateral_join $name" );
     _unique_source_name( $self, $name );
@@ -1006,7 +1000,7 @@ sub subquery_join {
     _known_options( \%options, [qw(columns on type)], 'subquery join' );
     _source_name( $name, 'subquery alias' );
     _unique_source_name( $self, $name );
-    $query = _domain_query( $domain, $query, 'subquery' );
+    $query  = _domain_query( $domain, $query, 'subquery' );
     $domain = Selecto::QueryBinding->source_domain( $self, $domain, $query,
         "subquery_join $name" );
     my $columns = $options{columns} // _query_columns($query);
@@ -1292,11 +1286,7 @@ sub count_query {
           // ( @{ $self->{selections} } ? 'rows' : 'defaults' ),
     );
     if (@values) {
-        $changes{selections} = [
-            map {
-                $self->_expression($_)
-            } @values
-        ];
+        $changes{selections} = [ map { $self->_expression($_) } @values ];
     }
     return $self->_copy(%changes);
 }
@@ -1399,20 +1389,25 @@ sub _copy {
                 Selecto::Error->throw( 'invalid_query',
                     'order entries must contain a field and direction' )
                   unless ref($order) eq 'ARRAY' && @$order == 2;
-                my $direction = defined( $order->[1] ) ? lc("$order->[1]") : 'asc';
+                my $direction =
+                  defined( $order->[1] ) ? lc("$order->[1]") : 'asc';
                 Selecto::Error->throw( 'invalid_query',
-                    'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
-                  unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
+'order direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last'
+                  )
+                  unless $direction =~
+                  /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
             }
             $next{orders} = [ map { [@$_] } @$orders ];
         }
         if ( exists $changes{limit_value} ) {
-            $next{limit_value} = defined( $changes{limit_value} )
+            $next{limit_value} =
+              defined( $changes{limit_value} )
               ? _nonnegative( $changes{limit_value}, 'limit' )
               : undef;
         }
         if ( exists $changes{offset_value} ) {
-            $next{offset_value} = defined( $changes{offset_value} )
+            $next{offset_value} =
+              defined( $changes{offset_value} )
               ? _nonnegative( $changes{offset_value}, 'offset' )
               : undef;
         }
@@ -1568,8 +1563,9 @@ sub _validate_source_plans {
     return 1;
 }
 
-sub selections    { return [ @{ $_[0]->{selections} } ]; }
-sub predicate     { return $_[0]->{predicate}; }
+sub selections { return [ @{ $_[0]->{selections} } ]; }
+sub predicate  { return $_[0]->{predicate}; }
+
 # Expressions whose associations are joined although the query neither selects nor
 # groups them. An inner join decides which rows there are, so a query for a total
 # has to keep the joins of the rows that it totals.

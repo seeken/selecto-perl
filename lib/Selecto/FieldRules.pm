@@ -136,8 +136,8 @@ sub test {
                   unless defined($n)
                   && $n->is_int
                   && !$n->is_neg
-                  && $n->bcmp( Selecto::ExactMath->rational('9007199254740991') )
-                  <= 0;
+                  && $n->bcmp(
+                    Selecto::ExactMath->rational('9007199254740991') ) <= 0;
                 $test->{$key} = 0 + $n->bstr;
             }
         }
@@ -328,7 +328,11 @@ sub lower {
         _fail(
 'unenforced writes constraint; use field rules or constraints.foreign_keys/optimistic_lock'
           )
-          if grep { $_ ne 'foreign_keys' && $_ ne 'composite_keys' && $_ ne 'optimistic_lock' }
+          if grep {
+                 $_ ne 'foreign_keys'
+              && $_ ne 'composite_keys'
+              && $_ ne 'optimistic_lock'
+          }
           keys %{ $writes->{constraints} };
     }
     if ( ref( $writes->{constraints} ) eq 'HASH'
@@ -363,7 +367,7 @@ sub lower {
     my $rules_invalid =
       exists( $raw->{rules} ) && ref( $raw->{rules} ) ne 'HASH';
     my $rules =
-      !$rules_invalid && defined( $raw->{rules} )
+       !$rules_invalid && defined( $raw->{rules} )
       ? $raw->{rules}
       : {
         schema      => 'selecto.data_rules.v1',
@@ -388,9 +392,11 @@ sub lower {
     for my $action ( sort keys %$actions ) {
         _validation_entry(
             sub {
-                Selecto::Error->throw( 'invalid_domain',
-                    'action declaration must be an object', { path => [] } )
-                  unless ref( $actions->{$action} ) eq 'HASH';
+                Selecto::Error->throw(
+                    'invalid_domain',
+                    'action declaration must be an object',
+                    { path => [] }
+                ) unless ref( $actions->{$action} ) eq 'HASH';
                 my $inputs = $actions->{$action}{inputs} // {};
                 _object( $inputs, 'action inputs' );
                 push @locations, map {
@@ -401,9 +407,12 @@ sub lower {
                     ]
                 } sort keys %$inputs;
                 if ( ref( $actions->{$action}{groups} ) eq 'HASH' ) {
-                    for my $gname ( sort keys %{ $actions->{$action}{groups} } ) {
+                    for my $gname ( sort keys %{ $actions->{$action}{groups} } )
+                    {
                         my $g = $actions->{$action}{groups}{$gname};
-                        next unless ref($g) eq 'HASH' && ref( $g->{inputs} ) eq 'HASH';
+                        next
+                          unless ref($g) eq 'HASH'
+                          && ref( $g->{inputs} ) eq 'HASH';
                         push @locations, map {
                             [
                                 "$action.$gname.$_", $g->{inputs}{$_},
@@ -616,11 +625,18 @@ sub lower {
 
                             if ( defined $action ) {
                                 my $act = $actions->{$action};
-                                my ($operation) = grep { exists $act->{$_} } qw(insert update upsert delete host events);
-                                if ( !defined($operation) && ref( $act->{cases} ) eq 'ARRAY' && @{ $act->{cases} } ) {
-                                    ($operation) = grep { exists $act->{cases}[0]{$_} } qw(insert update upsert delete host events);
+                                my ($operation) = grep { exists $act->{$_} }
+                                  qw(insert update upsert delete host events);
+                                if (  !defined($operation)
+                                    && ref( $act->{cases} ) eq 'ARRAY'
+                                    && @{ $act->{cases} } )
+                                {
+                                    ($operation) =
+                                      grep { exists $act->{cases}[0]{$_} }
+                                      qw(insert update upsert delete host events);
                                 }
-                                $operation //= ref( $act->{execution} ) eq 'HASH'
+                                $operation //=
+                                  ref( $act->{execution} ) eq 'HASH'
                                   ? $act->{execution}{operation}
                                   : undef;
                                 _fail(
@@ -629,7 +645,7 @@ sub lower {
                                   unless defined($operation)
                                   && !ref($operation)
                                   && $operation =~
-                                  /\A(?:insert|update|upsert|delete|host|events)\z/;
+/\A(?:insert|update|upsert|delete|host|events)\z/;
                                 Selecto::Error->throw( 'rule_never_applies',
 "action $action input rule excludes operation $operation"
                                   )
@@ -708,17 +724,20 @@ sub lower {
       if !$rules_invalid && ( $changed || exists $raw->{rules} );
     if ( $changed || exists $raw->{rules} ) {
         my $candidate = $rules_invalid ? $raw->{rules} : $rules;
-        my $parsed    = _validation_entry(
-            sub { Selecto::DataRules->parse($candidate) },
+        my $parsed =
+          _validation_entry( sub { Selecto::DataRules->parse($candidate) },
             ['rules'] );
         $raw->{rules} = $parsed->{raw} if $parsed;
     }
+
     # Lower owned child domains recursively as well.
     if ( ref( $writes->{relationships} ) eq 'HASH' ) {
         for my $rel ( sort keys %{ $writes->{relationships} } ) {
             my $rspec = $writes->{relationships}{$rel};
-            next unless ref($rspec) eq 'HASH' && ref( $rspec->{domain} ) eq 'HASH';
-            my ($child_lowered) = $class->lower( $rspec->{domain}, shared => 1 );
+            next
+              unless ref($rspec) eq 'HASH' && ref( $rspec->{domain} ) eq 'HASH';
+            my ($child_lowered) =
+              $class->lower( $rspec->{domain}, shared => 1 );
             $rspec->{domain} = $child_lowered;
         }
     }

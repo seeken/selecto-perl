@@ -26,7 +26,7 @@ sub checked {
 # orders as one table.
 sub _table_words {
     my ($name) = @_;
-    my @words = map { lc( s/\A["`]|["`]\z//gr ) } split /\./, $name // '';
+    my @words  = map { lc(s/\A["`]|["`]\z//gr) } split /\./, $name // '';
     return ( join( '.', @words[ 0 .. $#words - 1 ] ), $words[-1] // '' );
 }
 
@@ -37,7 +37,8 @@ sub bare_table { return ( _table_words( $_[0] ) )[1] }
 # bare name, so orders may be public.orders; sales.orders is not.
 sub same_table {
     my ( $left, $right ) = @_;
-    return 0 unless defined($left) && defined($right) && !ref($left) && !ref($right);
+    return 0
+      unless defined($left) && defined($right) && !ref($left) && !ref($right);
     return 1 if $left eq $right;
     my ( $of, $one ) = _table_words($left);
     my ( $in, $two ) = _table_words($right);

@@ -6,8 +6,8 @@ use warnings;
 no overloading;
 use Scalar::Util                   qw(blessed reftype);
 use JSON::PP                       ();
-use Math::BigRat ();
-use Selecto::ExactMath ();
+use Math::BigRat                   ();
+use Selecto::ExactMath             ();
 use Selecto::Error                 ();
 use Selecto::Domain::QueryContract ();
 use Selecto::Expression            ();
@@ -121,7 +121,7 @@ sub resolve_returning {
         'write operation policy and field registry must be objects' )
       unless ref($spec) eq 'HASH' && ref($fields) eq 'HASH';
     my %caps_set = map { $_ => 1 } @{ $options{capabilities} // [] };
-    my $ceiling = $class->normalize_returning( $spec->{returning} );
+    my $ceiling  = $class->normalize_returning( $spec->{returning} );
     $ceiling = 'all'
       if ref($requested) eq 'ARRAY' && !exists( $spec->{returning} );
     my $value =
@@ -144,14 +144,20 @@ sub resolve_returning {
             && ref( $fields->{ $_[0] }{computed} ) eq 'HASH' );
     };
     my $lacks_cap = sub {
-        my $meta = ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
-        return undef unless defined( $meta->{capability} ) && !ref( $meta->{capability} ) && length( $meta->{capability} );
+        my $meta =
+          ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
+        return
+             unless defined( $meta->{capability} )
+          && !ref( $meta->{capability} )
+          && length( $meta->{capability} );
         return $caps_set{ $meta->{capability} } ? undef : "$meta->{capability}";
     };
     my $readable = sub {
-        my $meta = ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
+        my $meta =
+          ref( $fields->{ $_[0] } ) eq 'HASH' ? $fields->{ $_[0] } : {};
         return 0 if _true( $meta->{hidden} ) || _true( $meta->{write_only} );
-        return 0 if exists( $meta->{selectable} ) && !_true( $meta->{selectable} );
+        return 0
+          if exists( $meta->{selectable} ) && !_true( $meta->{selectable} );
         return 0 if defined $lacks_cap->( $_[0] );
         return 1;
     };
@@ -180,11 +186,12 @@ sub resolve_returning {
             field => $field
         ) unless $stored->($field);
         Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
-          if ref( $fields->{$field} ) eq 'HASH' && _true( $fields->{$field}{write_only} );
+          if ref( $fields->{$field} ) eq 'HASH'
+          && _true( $fields->{$field}{write_only} );
         my $cap = $lacks_cap->($field);
         _fail(
             'hidden_field',
-            "write returning cannot expose field $field without capability $cap",
+"write returning cannot expose field $field without capability $cap",
             field      => $field,
             capability => $cap,
         ) if defined $cap;
@@ -216,17 +223,23 @@ sub _has_write_once_guard {
 }
 
 sub required_for {
-    my ($class, $spec, $operation) = @_;
+    my ( $class, $spec, $operation ) = @_;
     return 0 if $operation eq 'delete';
-    return 1 if ($operation eq 'insert' || $operation eq 'upsert') && _true($spec->{required});
-    return scalar grep { $_ eq $operation || $operation eq 'upsert' && ($_ eq 'insert' || $_ eq 'update') }
-        @{ $spec->{required_on} // [] };
+    return 1
+      if ( $operation eq 'insert' || $operation eq 'upsert' )
+      && _true( $spec->{required} );
+    return scalar grep {
+             $_ eq $operation
+          || $operation eq 'upsert' && ( $_ eq 'insert' || $_ eq 'update' )
+    } @{ $spec->{required_on} // [] };
 }
 
 sub forbidden_for {
-    my ($class, $spec, $operation) = @_;
-    return scalar grep { $_ eq $operation || $operation eq 'upsert' && $_ eq 'insert' }
-        @{ $spec->{forbidden_on} // [] };
+    my ( $class, $spec, $operation ) = @_;
+    return
+      scalar
+      grep { $_ eq $operation || $operation eq 'upsert' && $_ eq 'insert' }
+      @{ $spec->{forbidden_on} // [] };
 }
 
 # Whether a relationship needs a row: `required` stands beside its `write` or in
@@ -249,52 +262,89 @@ sub relationship_required {
 }
 
 sub has_collection_flags {
-    my ($class, $relationships) = @_;
+    my ( $class, $relationships ) = @_;
     return scalar grep {
         my $s = $relationships->{$_};
-        ref($s) eq 'HASH' && !_true($s->{host_persisted}) && ((_relationship_required($s) // 1) || grep { exists $s->{$_} || exists(($s->{write} // {})->{$_}) } qw(min_items max_items unique_by))
+        ref($s) eq 'HASH'
+          && !_true( $s->{host_persisted} )
+          && ( ( _relationship_required($s) // 1 )
+            || grep { exists $s->{$_} || exists( ( $s->{write} // {} )->{$_} ) }
+            qw(min_items max_items unique_by) )
     } keys %{ $relationships // {} };
 }
 
 sub flat_relationships {
-    my ($class, $writes, $operation) = @_;
+    my ( $class, $writes, $operation ) = @_;
     return unless $operation eq 'insert' || $operation eq 'upsert';
-    for my $spec (values %{ $writes->{relationships} // {} }) {
+    for my $spec ( values %{ $writes->{relationships} // {} } ) {
         next unless ref($spec) eq 'HASH';
-        next if _true($spec->{host_persisted});
+        next if _true( $spec->{host_persisted} );
         Selecto::Write::Limits->refuse_unreadable_bounds($spec);
-        _fail('invalid_graph', 'creation requires its declared child collection')
-            if $class->relationship_required($spec) || ((($spec->{write} // {})->{min_items} // $spec->{min_items} // 0) > 0);
+        _fail( 'invalid_graph',
+            'creation requires its declared child collection' )
+          if $class->relationship_required($spec)
+          || (
+            (
+                ( $spec->{write} // {} )->{min_items} // $spec->{min_items} // 0
+            ) > 0
+          );
     }
 }
 
 sub collection {
-    my ($class, $spec, $rows, $domain) = @_;
+    my ( $class, $spec, $rows, $domain ) = @_;
     Selecto::Write::Limits->refuse_unreadable_bounds($spec);
-    my $min = ($spec->{write} // {})->{min_items} // $spec->{min_items} // 0;
+    my $min = ( $spec->{write} // {} )->{min_items} // $spec->{min_items} // 0;
     $min = 1 if $class->relationship_required($spec) && $min < 1;
-    my $max = ($spec->{write} // {})->{max_items} // $spec->{max_items};
-    _fail('invalid_graph', 'final collection violates its item bounds')
-        if @$rows < $min || defined($max) && @$rows > $max;
-    for my $group (@{ ($spec->{write} // {})->{unique_by} // $spec->{unique_by} // [] }) {
+    my $max = ( $spec->{write} // {} )->{max_items} // $spec->{max_items};
+    _fail( 'invalid_graph', 'final collection violates its item bounds' )
+      if @$rows < $min || defined($max) && @$rows > $max;
+    for my $group (
+        @{ ( $spec->{write} // {} )->{unique_by} // $spec->{unique_by} // [] } )
+    {
         my %seen;
         for my $row (@$rows) {
-            _fail('required_data_rule_pending', 'unique collection fields must be known')
-                if grep { !exists $row->{$_} || ref($row->{$_}) && !JSON::PP::is_bool($row->{$_}) } @$group;
-            my $key = JSON::PP->new->canonical->encode([map {
-                my $type = $domain->fields->{$_} // 'string';
-                my $value = $row->{$_};
-                if (defined($value) && $type =~ /\A(?:integer|decimal|number|float)\z/) {
-                    _fail('required_data_rule_pending', 'unique numeric value must be exact')
-                        if ref($value) || length("$value") > 4096 || "$value" !~ /\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?\z/;
-                    $value = Selecto::ExactMath->rational($value)->bstr;
-                } elsif (defined($value) && $type eq 'boolean') {
-                    $value = JSON::PP::is_bool($value) ? ($$value ? '1' : '0') : "$value";
-                    _fail('required_data_rule_pending', 'unique boolean value must be known') unless $value =~ /\A[01]\z/;
-                }
-                defined($value) ? [$type, "$value"] : ['null']
-            } @$group]);
-            _fail('invalid_graph', 'final collection violates unique_by') if $seen{$key}++;
+            _fail( 'required_data_rule_pending',
+                'unique collection fields must be known' )
+              if grep {
+                    !exists $row->{$_}
+                  || ref( $row->{$_} )
+                  && !JSON::PP::is_bool( $row->{$_} )
+              } @$group;
+            my $key = JSON::PP->new->canonical->encode(
+                [
+                    map {
+                        my $type  = $domain->fields->{$_} // 'string';
+                        my $value = $row->{$_};
+                        if ( defined($value)
+                            && $type =~ /\A(?:integer|decimal|number|float)\z/ )
+                        {
+                            _fail(
+                                'required_data_rule_pending',
+                                'unique numeric value must be exact'
+                              )
+                              if ref($value)
+                              || length("$value") > 4096
+                              || "$value" !~
+/\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?\z/;
+                            $value = Selecto::ExactMath->rational($value)->bstr;
+                        }
+                        elsif ( defined($value) && $type eq 'boolean' ) {
+                            $value =
+                              JSON::PP::is_bool($value)
+                              ? ( $$value ? '1' : '0' )
+                              : "$value";
+                            _fail(
+                                'required_data_rule_pending',
+                                'unique boolean value must be known'
+                            ) unless $value =~ /\A[01]\z/;
+                        }
+                        defined($value) ? [ $type, "$value" ] : ['null']
+                    } @$group
+                ]
+            );
+            _fail( 'invalid_graph', 'final collection violates unique_by' )
+              if $seen{$key}++;
         }
     }
 }
@@ -341,6 +391,7 @@ sub _apply {
       ref( $writes->{operations} ) eq 'HASH'
       ? $writes->{operations}{$operation}
       : undef;
+
     # Missing operation grants are diagnosed by governance; field constraints
     # still apply to children whose operation grant comes from their edge.
     $spec = {} unless ref($spec) eq 'HASH';
@@ -391,8 +442,9 @@ sub _apply {
             :                                                 undef
         );
     }
-    # A limit that nobody declares is one row, and any number with bulk. The rows
-    # that a complete set leaves out are not counted.
+
+   # A limit that nobody declares is one row, and any number with bulk. The rows
+   # that a complete set leaves out are not counted.
     elsif ( $operation =~ /\A(?:update|delete)\z/
         && !$options{any_count}
         && !_true( $spec->{bulk} ) )
@@ -405,15 +457,15 @@ sub _apply {
             requested_expected_cardinality => $count // 'many'
         ) unless defined($count) && !ref($count) && "$count" =~ /\A0*[01]\z/;
     }
-    if ( !$options{reference_only} && ( exists $spec->{returning} || defined $metadata->{returning} ) ) {
+    if ( !$options{reference_only}
+        && ( exists $spec->{returning} || defined $metadata->{returning} ) )
+    {
         my $had_request = defined $metadata->{returning};
         my $requested   = $metadata->{returning};
         $requested = 'none'
           if !defined($requested) || ref($requested) eq 'ARRAY' && !@$requested;
-        my $resolved = $class->resolve_returning(
-            $spec, $requested, $fields,
-            capabilities => $options{capabilities},
-        );
+        my $resolved = $class->resolve_returning( $spec, $requested, $fields,
+            capabilities => $options{capabilities}, );
         if ( $had_request || @$resolved ) {
             $metadata->{returning} = $resolved;
         }
@@ -425,29 +477,42 @@ sub _apply {
     my $field_specs =
       ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
     my $updates = [];
-    if ($operation eq 'upsert') {
-        $updates = _plain($metadata->{upsert_update_fields} // []);
-        _fail('invalid_write', 'upsert update fields must be an array of field identifiers')
-            unless ref($updates) eq 'ARRAY'
-            && !grep { !defined($_) || ref($_) || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ } @$updates;
+    if ( $operation eq 'upsert' ) {
+        $updates = _plain( $metadata->{upsert_update_fields} // [] );
+        _fail( 'invalid_write',
+            'upsert update fields must be an array of field identifiers' )
+          unless ref($updates) eq 'ARRAY'
+          && !grep { !defined($_) || ref($_) || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ }
+          @$updates;
     }
     my %updates = map { $_ => 1 } @$updates;
     if ( $operation ne 'delete' && !$options{reference_only} ) {
         my @missing = sort grep {
             my $field_spec = $field_specs->{$_};
-            my $required = ref($field_spec) eq 'HASH' && $class->required_for($field_spec, $operation);
+            my $required   = ref($field_spec) eq 'HASH'
+              && $class->required_for( $field_spec, $operation );
             my $field = $_;
             my $update_emptied =
-              $operation eq 'update'
+                 $operation eq 'update'
               && ref($field_spec) eq 'HASH'
               && _true( $field_spec->{required} )
               && exists( $assignments->{$field} )
               && _is_null_assignment( $assignments->{$field} );
             $update_emptied
-              || $required && ($operation eq 'upsert' && grep({ $_ eq 'update' } @{ $field_spec->{required_on} // [] }) && !$updates{$field}
-                || !grep({ $_ eq $field } @{ $options{bound_fields} // [] }) && _missing( $assignments, $field,
-                scalar grep { $_ eq $field }
-                  _trusted_fields( $options{trusted_field} ) ));
+              || $required
+              && (
+                $operation eq 'upsert'
+                && grep( { $_ eq 'update' }
+                    @{ $field_spec->{required_on} // [] } )
+                && !$updates{$field}
+                || !grep( { $_ eq $field } @{ $options{bound_fields} // [] } )
+                && _missing(
+                    $assignments,
+                    $field,
+                    scalar grep { $_ eq $field }
+                      _trusted_fields( $options{trusted_field} )
+                )
+              );
         } keys %$field_specs;
         _fail(
             'missing_required_write_fields',
@@ -461,7 +526,8 @@ sub _apply {
             next unless ref($field_spec) eq 'HASH';
             my ($reason) = grep { _true( $field_spec->{$_} ) }
               qw(immutable write_once server_managed);
-            $reason //= 'forbidden_on' if $class->forbidden_for($field_spec, 'update');
+            $reason //= 'forbidden_on'
+              if $class->forbidden_for( $field_spec, 'update' );
             _fail(
                 'write_field_not_writable',
                 'upsert conflict branch cannot rewrite a protected field',
@@ -477,9 +543,12 @@ sub _apply {
             next
               if grep { $field eq $_ }
               _trusted_fields( $options{trusted_field} );
-            _fail('write_field_not_writable', 'field is forbidden for this operation',
-                field => $field, reason => 'forbidden_on')
-                if $class->forbidden_for($field_spec, $operation);
+            _fail(
+                'write_field_not_writable',
+                'field is forbidden for this operation',
+                field  => $field,
+                reason => 'forbidden_on'
+            ) if $class->forbidden_for( $field_spec, $operation );
             _fail(
                 'write_field_not_writable',
                 'server-managed fields cannot be assigned',
@@ -525,7 +594,9 @@ sub _caller_filtered {
     return 1 if Selecto::QueryEnforcement::_conjuncts( $command->predicate );
     my $guard = $command->query_enforcement // return 0;
     my %host =
-      map { ( Selecto::QueryEnforcement::predicate_fingerprint_value($_) => 1 ) }
+      map {
+        ( Selecto::QueryEnforcement::predicate_fingerprint_value($_) => 1 )
+      }
       map { Selecto::QueryEnforcement::_conjuncts($_) } @{ $guard->{required} };
     return scalar grep {
         !$host{ Selecto::QueryEnforcement::predicate_fingerprint_value($_) }

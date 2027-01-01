@@ -30,7 +30,8 @@ sub run {
                   if $ran++;
                 $session->{active} = 1;
                 my ( $value, $error );
-                my $ok = eval { $value = Selecto::DieScope::host($work, $tx); 1 };
+                my $ok =
+                  eval { $value = Selecto::DieScope::host( $work, $tx ); 1 };
                 $error = $@ unless $ok;
                 if ( $ok && exists( $session->{failure} ) ) {
                     $ok    = 0;

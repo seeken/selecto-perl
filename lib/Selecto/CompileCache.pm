@@ -31,7 +31,7 @@ sub render {
       unless ref($adapter) eq 'Selecto::PostgreSQL'
       || ref($adapter) eq 'Selecto::SQLite';
     return unless $adapter->{_selecto_cache_top};
-    return if $adapter->{_selecto_in_write};    # compares tenants in its own way
+    return if $adapter->{_selecto_in_write};   # compares tenants in its own way
     return if defined( $adapter->{_selecto_as_of} );
     return
       if $adapter->{canonical_sql}
@@ -77,7 +77,7 @@ sub render {
         return if !$ADAPTER_KEYS{$k} && index( $k, '_selecto_' ) != 0;
     }
     return
-      if ref( $adapter->{canonical_values} )
+         if ref( $adapter->{canonical_values} )
       || ref( $adapter->{canonical_sql} )
       || ref( $adapter->{rollup_sort_fix} )
       || ref( $adapter->{temporary_relations} )
@@ -117,7 +117,13 @@ sub render {
 
         # A read without a tenant is refused where one with a tenant is not.
         $adapter->_unbounded_read ? 1 : 0,
-        join( ',', sort @{ $adapter->{_selecto_caller_capabilities} // $domain->caller_capabilities // [] } ),
+        join(
+            ',',
+            sort @{
+                $adapter->{_selecto_caller_capabilities}
+                  // $domain->caller_capabilities // []
+            }
+        ),
         $Selecto::VERSION // 'unloaded',
         $adapter->contract_version,
         (
@@ -189,7 +195,7 @@ sub render {
             clock_used       => $clock_probe->{used} ? 1 : 0,
 
             # Values that the adapter brings into the form of a stored instant.
-            instants         => $clock_probe->{instants} // {}
+            instants => $clock_probe->{instants} // {}
         };
         my $identity_slots = 1;
         my $slot_i         = 0;
@@ -203,10 +209,11 @@ sub render {
               && !ref($slot)
               && $slot =~ /\A\0selecto bind:([0-9]+)\0\z/
               && $1 < @values;
-            $slot = 0 + $1;
+            $slot           = 0 + $1;
             $identity_slots = 0 if $slot != $slot_i++;
         }
-        $identity_slots = 0 if $slot_i != scalar(@values) || %{ $entry->{instants} };
+        $identity_slots = 0
+          if $slot_i != scalar(@values) || %{ $entry->{instants} };
         $entry->{identity_slots} = $identity_slots;
         $cache->{entries}{$key} = $entry;
     }
@@ -248,8 +255,7 @@ sub render {
     my $out_params =
       $entry->{identity_slots}
       ? \@values
-      : %{ $entry->{instants} }
-      ? [
+      : %{ $entry->{instants} } ? [
         map {
             my $instant = $entry->{instants}{$_};
             $instant
@@ -346,16 +352,18 @@ sub _shape {
     return unless $depth <= 100 && ref($node) eq 'Selecto::Expression';
     my $nkeys = scalar keys %$node;
     return
-      unless exists( $node->{kind} )
+         unless exists( $node->{kind} )
       && exists( $node->{arguments} )
       && exists( $node->{alias_name} )
-      && ( $nkeys == 3 || ( $nkeys == 4 && exists $node->{_query_filter_list} ) );
+      && ( $nkeys == 3
+        || ( $nkeys == 4 && exists $node->{_query_filter_list} ) );
     my ( $kind, $args, $alias ) = @{$node}{qw(kind arguments alias_name)};
     return
       if !defined($kind) || ref($kind) || ref($alias) || ref($args) ne 'ARRAY';
     push @$shape, _scalar($kind), _scalar($alias),
       $node->{_query_filter_list} ? 1 : 0;
     return if $kind eq 'exists';    # Correlated scopes use normal compilation.
+
     if ( $kind eq 'field' ) {
         return
           unless @$args == 1 && defined( $args->[0] ) && !ref( $args->[0] );
@@ -374,7 +382,8 @@ sub _shape {
         push @$values, $args->[0];
     }
     elsif ( $kind eq 'in' ) {
-        return unless @$args == 2 && ref( $args->[1] ) eq 'ARRAY' && @{ $args->[1] };
+        return
+          unless @$args == 2 && ref( $args->[1] ) eq 'ARRAY' && @{ $args->[1] };
         my $list = $args->[1];
         for my $v (@$list) {
             return if !defined($v) || ref($v);

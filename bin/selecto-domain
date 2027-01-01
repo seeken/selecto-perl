@@ -42,7 +42,7 @@ sub display_path {
 sub printable {
     my ($text) = @_;
     $text =~
-      s/([\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\p{Cf}])/sprintf('\\u%04x', ord($1))/ge;
+s/([\x00-\x1f\x7f-\x9f\x{2028}\x{2029}\p{Cf}])/sprintf('\\u%04x', ord($1))/ge;
     return $text;
 }
 
@@ -70,8 +70,10 @@ if ( defined $adapter_file ) {
     my $findings = Selecto::Domain::Check->adapter_findings($text);
     if (@$findings) {
         for my $finding (@$findings) {
-            my $diagnostic = Selecto::Domain::Check->diagnostic( $finding, 'error' );
-            print STDERR 'Adapter configuration ', printable( display_path($adapter_file) ),
+            my $diagnostic =
+              Selecto::Domain::Check->diagnostic( $finding, 'error' );
+            print STDERR 'Adapter configuration ',
+              printable( display_path($adapter_file) ),
               " [$diagnostic->{code}] $diagnostic->{message}\n";
         }
         exit 2;
@@ -97,17 +99,20 @@ for my $path (@args) {
       if $status < 2
       && ( !$result->{valid} || ( $strict && @{ $result->{warnings} } ) );
     if ( $format eq 'text' ) {
-        print printable($label), ': ', $result->{valid} ? 'valid' : 'invalid', "\n";
+        print printable($label), ': ', $result->{valid} ? 'valid' : 'invalid',
+          "\n";
         for my $kind (qw(errors warnings)) {
             for my $finding ( @{ $result->{$kind} } ) {
                 print uc( $finding->{severity} ), ' ',
                   printable( $finding->{pointer} ),
-                  " [$finding->{code}] ", printable( $finding->{message} ), "\n  ",
+                  " [$finding->{code}] ", printable( $finding->{message} ),
+                  "\n  ",
                   printable( $finding->{suggestion} ), "\n";
             }
         }
     }
 }
-print JSON::PP->new->canonical->encode( @args == 1 ? $results[0] : \@results ), "\n"
+print JSON::PP->new->canonical->encode( @args == 1 ? $results[0] : \@results ),
+  "\n"
   if $format eq 'json';
 exit $status;

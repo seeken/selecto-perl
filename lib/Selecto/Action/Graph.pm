@@ -2,14 +2,14 @@ package Selecto::Action::Graph;
 use 5.034;
 use strict;
 use warnings;
-use Storable                 qw(dclone);
-use Scalar::Util             qw(blessed);
-use Selecto::Domain          ();
-use Selecto::Expression      ();
-use Selecto::InsertAdmission ();
-use Selecto::Error           ();
-use Selecto::SQL             ();
-use Selecto::Write           ();
+use Storable                     qw(dclone);
+use Scalar::Util                 qw(blessed);
+use Selecto::Domain              ();
+use Selecto::Expression          ();
+use Selecto::InsertAdmission     ();
+use Selecto::Error               ();
+use Selecto::SQL                 ();
+use Selecto::Write               ();
 use Selecto::Write::ParentTenant ();
 
 sub build {
@@ -36,9 +36,12 @@ sub build {
         my $patch  = $plan->collection_patches->{$patch_id};
         my $target = $patch->{target};
         my $name =
-            ref($target) eq 'ARRAY' && @$target == 2 && ( $target->[0] // '' ) eq 'relationship'
+          ref($target) eq 'ARRAY'
+          && @$target == 2 && ( $target->[0] // '' ) eq 'relationship'
           ? $target->[1]
-          : ( defined($target) && !ref($target) && length($target) ? "$target" : undef );
+          : (    defined($target)
+              && !ref($target)
+              && length($target) ? "$target" : undef );
         Selecto::Error->throw( 'unsupported_action_collection_patch',
             'collection action requires a declared relationship target' )
           unless defined $name;
@@ -184,15 +187,19 @@ sub build {
 sub preview {
     my ( $class, $engine, $graph ) = @_;
     my ( $prepared, $contexts ) = $engine->_prepared_graph($graph);
-    if ($prepared->{_requires_rules}) {
+    if ( $prepared->{_requires_rules} ) {
         my $authority = grep {
-            my $rules=$contexts->{$_->{id}}{domain}->rules;
+            my $rules = $contexts->{ $_->{id} }{domain}->rules;
             $_->{command}->operation ne 'insert'
-                || $rules && grep { @{$rules->applicable_paths($_, 'insert')} } qw(transaction evidence)
-        } @{$prepared->nodes};
-        Selecto::Error->throw('required_data_rule_pending',
-            'graph preview cannot establish protected stored rule authority') if $authority;
-        $prepared=Selecto::WriteRules->admit_graph($engine,$prepared,$contexts);
+              || $rules
+              && grep { @{ $rules->applicable_paths( $_, 'insert' ) } }
+              qw(transaction evidence)
+        } @{ $prepared->nodes };
+        Selecto::Error->throw( 'required_data_rule_pending',
+            'graph preview cannot establish protected stored rule authority' )
+          if $authority;
+        $prepared =
+          Selecto::WriteRules->admit_graph( $engine, $prepared, $contexts );
     }
     $engine->adapter->_admit_plan_storage(
         [
@@ -210,8 +217,9 @@ sub preview {
                 $command = $command->with_scope_predicate(
                     Selecto::QueryEnforcement::combine(
                         $command->scope_predicate,
-                        Selecto::SQL::_key_comparison( $binding->{field},
-                            $owner )
+                        Selecto::SQL::_key_comparison(
+                            $binding->{field}, $owner
+                        )
                     )
                 );
             }
@@ -232,7 +240,9 @@ sub preview {
                 $command = $command->with_scope_predicate(
                     Selecto::QueryEnforcement::combine(
                         $command->scope_predicate,
-                        Selecto::SQL::_graph_comparison( $comparison, $owner->{ $comparison->{key} } )
+                        Selecto::SQL::_graph_comparison(
+                            $comparison, $owner->{ $comparison->{key} }
+                        )
                     )
                 );
             }
@@ -241,16 +251,23 @@ sub preview {
         for my $tenant ( Selecto::Write::ParentTenant->of($command) ) {
             my $owner = $owners{ $tenant->{from} };
             if ( defined $owner->{ $tenant->{key} } ) {
-                Selecto::Write::ParentTenant->check( $command, [$tenant], $owner );
+                Selecto::Write::ParentTenant->check( $command, [$tenant],
+                    $owner );
                 $command = $command->with_scope_predicate(
                     Selecto::QueryEnforcement::combine(
                         $command->scope_predicate,
-                        Selecto::Write::ParentTenant->scope( [$tenant], $owner )
+                        Selecto::Write::ParentTenant->scope(
+                            [$tenant], $owner
+                        )
                     )
                 ) if $stored;
             }
             else {
-                push @bindings, { node => $node->{id}, map { ( $_ => $tenant->{$_} ) } qw(from key field) };
+                push @bindings,
+                  {
+                    node => $node->{id},
+                    map { ( $_ => $tenant->{$_} ) } qw(from key field)
+                  };
             }
         }
         my $child =
@@ -278,20 +295,26 @@ sub preview {
               };
         }
         else {
-            push @statements, {
-                _node_id       => $node->{id},
-                _command       => $command,
-                _field_types   => { map { $_ => $child->domain->fields->{$_} } keys %{ $child->domain->fields } },
-                _preview       => $engine->adapter->preview_write(
-                    Selecto::SQL::_with_bound_guards( $command, preview => 1 ) ),
-            };
+            push @statements,
+              {
+                _node_id     => $node->{id},
+                _command     => $command,
+                _field_types => {
+                    map { $_ => $child->domain->fields->{$_} }
+                      keys %{ $child->domain->fields }
+                },
+                _preview => $engine->adapter->preview_write(
+                    Selecto::SQL::_with_bound_guards( $command, preview => 1 )
+                ),
+              };
         }
     }
     my @final_statements;
     my $pg_merge_major = 0;
     if ( $engine->adapter->name eq 'postgresql' ) {
         require Selecto::PostgreSQL::Merge;
-        $pg_merge_major = Selecto::PostgreSQL::Merge->server_major( $engine->adapter );
+        $pg_merge_major =
+          Selecto::PostgreSQL::Merge->server_major( $engine->adapter );
     }
     my $si = 0;
     while ( $si <= $#statements ) {
@@ -319,17 +342,26 @@ sub preview {
                         reference_only => 0,
                     }
                 } ( $si .. $end );
-                my $first = Selecto::PostgreSQL::Merge->new_rows_first( $engine->adapter, \@batch );
-                if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $engine->adapter, $first // \@batch ) ) {
-                    push @final_statements, {
+                my $first =
+                  Selecto::PostgreSQL::Merge->new_rows_first( $engine->adapter,
+                    \@batch );
+                if (
+                    my $merged = Selecto::PostgreSQL::Merge->compile_run(
+                        $engine->adapter, $first // \@batch
+                    )
+                  )
+                {
+                    push @final_statements,
+                      {
                         sql      => $merged->{sql},
                         params   => $merged->{params},
                         strategy => 'merge',
-                    };
+                      };
                     if ($first) {
                         my %sent = map { ( $_->{id} => 1 ) } @$first;
                         splice @statements, $si, $end - $si + 1,
-                          grep { !$sent{ $_->{_node_id} } } @statements[ $si .. $end ];
+                          grep { !$sent{ $_->{_node_id} } }
+                          @statements[ $si .. $end ];
                         next;
                     }
                     $si = $end + 1;
@@ -340,7 +372,10 @@ sub preview {
         push @final_statements, $item->{_preview};
         $si++;
     }
-    return { statements => \@final_statements, generated_bindings => \@bindings };
+    return {
+        statements         => \@final_statements,
+        generated_bindings => \@bindings
+    };
 }
 
 sub result {

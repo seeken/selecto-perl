@@ -231,8 +231,10 @@ sub _plan {
 
     require Selecto::Action::V3;
     if ( Selecto::Action::V3->is_v3_action($action) ) {
-        my $v3_input = blessed($input) && $input->isa('Selecto::Domain') ? $input : $contract;
-        return Selecto::Action::V3->plan( $v3_input, $action_id, $action, $intent, %options );
+        my $v3_input = blessed($input)
+          && $input->isa('Selecto::Domain') ? $input : $contract;
+        return Selecto::Action::V3->plan( $v3_input, $action_id, $action,
+            $intent, %options );
     }
 
     _check_target_limit( $action, $intent->{target}, $limits );
@@ -488,7 +490,11 @@ sub validate_plan_limits {
       && $kind eq 'exactly'
       && defined($count)
       && !ref($count)
-      && ( $allow_zero ? "$count" =~ /\A(?:0|[1-9][0-9]*)\z/ : "$count" =~ /\A[1-9][0-9]*\z/ );
+      && (
+        $allow_zero
+        ? "$count" =~ /\A(?:0|[1-9][0-9]*)\z/
+        : "$count" =~ /\A[1-9][0-9]*\z/
+      );
     Selecto::Error->throw(
         'action_cardinality_mismatch',
         'action exceeds its target limit',
@@ -526,19 +532,22 @@ sub prerequisites {
     my ( $class, $contract, $action ) = @_;
     _object( $contract, 'domain contract' );
     _object( $action,   'domain action' );
-    if ( ref( $action->{if} ) eq 'ARRAY' && !defined( $action->{preconditions} ) ) {
+    if ( ref( $action->{if} ) eq 'ARRAY'
+        && !defined( $action->{preconditions} ) )
+    {
         my @guards;
         for my $cond ( @{ $action->{if} } ) {
             next unless ref($cond) eq 'ARRAY' && @$cond >= 2;
-            my $op = $cond->[0];
+            my $op  = $cond->[0];
             my $col = $cond->[1];
             next if ref($col);
-            push @guards, {
+            push @guards,
+              {
                 type       => 'field_equals',
                 field      => $col,
                 comparator => ( $op eq 'ne' ? 'neq' : $op ),
                 ( @$cond >= 3 ? ( value => $cond->[2] ) : () ),
-            };
+              };
         }
         return \@guards;
     }
@@ -742,7 +751,10 @@ sub _select_execution_case {
         'action execution cases must be a non-empty list' )
       unless ref($cases) eq 'ARRAY' && @$cases;
 
-    my @matches = grep { !exists($_->{when}) || _condition_matches( $_->{when}, $inputs ) } @$cases;
+    my @matches = grep {
+        !exists( $_->{when} )
+          || _condition_matches( $_->{when}, $inputs )
+    } @$cases;
     Selecto::Error->throw( 'action_execution_case_not_found',
         'normalized action inputs do not select an execution case' )
       unless @matches;
@@ -1179,6 +1191,7 @@ sub _integer_target {
             $value->isa('Math::BigFloat')
           ? $SAFE_INTEGER
           : '9223372036854775808';
+
         # The limit is objectified by Math::BigInt, so the host's rounding
         # settings would otherwise round it (and admit a larger value).
         $text = Selecto::ExactMath::run(

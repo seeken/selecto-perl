@@ -26,7 +26,7 @@ fieldhash my %FAMILY;
 fieldhash my %ORIGIN;
 
 my $SCOPED_SOURCE =
-    'the engine of the outer query has a read context or required filters, which'
+  'the engine of the outer query has a read context or required filters, which'
   . ' a nested query of no engine does not have: build the nested query with'
   . ' an engine that has the same tenant as its scope'
   . ' (scope => {tenant => ...}) and the same other filters';
@@ -79,8 +79,7 @@ sub _identity {
             {},
             [
                 $engine->scope, $engine->tenant_context,
-                $engine->required_filters,
-                ( @caps ? ( \@caps ) : () ),
+                $engine->required_filters, ( @caps ? ( \@caps ) : () ),
             ]
         ),
     };
@@ -146,7 +145,8 @@ sub _compatible_source {
       || length( $a->{tenants} ) && $a->{tenants} eq $b->{tenants};
     _refuse_scopes()
       unless $a->{attached} eq $b->{attached}
-      && ( $common || $a->{tenants} eq $b->{tenants} && $a->{domain} eq $b->{domain} );
+      && ( $common
+        || $a->{tenants} eq $b->{tenants} && $a->{domain} eq $b->{domain} );
     return 1;
 }
 
@@ -155,10 +155,10 @@ sub _compatible_source {
 sub _source_scope {
     my ($engine) = @_;
     $engine->assert_domain_identity;
-    my $domain  = $engine->domain;
-    my $scope   = $engine->scope;
-    my $context = $engine->tenant_context;
-    my $field   = $context->{tenant_field} // $domain->tenant_field;
+    my $domain   = $engine->domain;
+    my $scope    = $engine->scope;
+    my $context  = $engine->tenant_context;
+    my $field    = $context->{tenant_field} // $domain->tenant_field;
     my @attached = @{ $engine->{tenant_required_filters} // [] };
     my $type =
       defined($field)
@@ -187,11 +187,12 @@ sub _source_scope {
     delete @{$context}{qw(tenant_field required)};
     $context->{required_filters} =
       $other_filters->( $context->{required_filters} // [] );
-    delete $context->{required_filters} unless @{ $context->{required_filters} };
+    delete $context->{required_filters}
+      unless @{ $context->{required_filters} };
     my $attached = $other_filters->( \@attached );
     my $filters  = $other_filters->( $engine->required_filters );
-    my %keys     = map { ( Selecto::TenantLimits->tenant_key( $_, $type ) => 1 ) }
-      @tenants;
+    my %keys =
+      map { ( Selecto::TenantLimits->tenant_key( $_, $type ) => 1 ) } @tenants;
 
     # A tenant named in another way: with in, or with more conditions.
     if ( !%keys && defined( $domain->tenant_field ) ) {
@@ -241,8 +242,7 @@ sub source_domain {
           || _same_domain( $domain, $b->read_domain );
         return $b->read_domain;
     }
-    Selecto::Error->throw( 'mixed_tenant_scopes',
-        $SCOPED_SOURCE )
+    Selecto::Error->throw( 'mixed_tenant_scopes', $SCOPED_SOURCE )
       if $a
       && $a->_has_read_tenant_policy
       && !( $proved && _tenant_is_whole_policy($a) );
@@ -255,7 +255,8 @@ sub recursive_domain {
     my ( $a, $b ) = @OWNER{ $anchor, $step };
     $class->compatible( $a, $b ) if $a && $b;
     my @read =
-      map { $class->source_domain( $left, $domain, $_, $label ) } $anchor, $step;
+      map { $class->source_domain( $left, $domain, $_, $label ) } $anchor,
+      $step;
     return $a ? $read[0] : $read[1];
 }
 
@@ -474,9 +475,8 @@ sub validate {
       for $query->_quantified_sources;
     for my $entry (
         (
-            map {
-                [ $_->{recursive} ? 'with_recursive_cte' : 'with_cte', $_ ]
-            } @{ $query->ctes }
+            map { [ $_->{recursive} ? 'with_recursive_cte' : 'with_cte', $_ ] }
+            @{ $query->ctes }
         ),
         ( map { [ 'lateral_join',  $_ ] } @{ $query->lateral_joins } ),
         ( map { [ 'subquery_join', $_ ] } @{ $query->subqueries } )
@@ -572,8 +572,7 @@ sub _validate_source {
     elsif ( $engine->_has_read_tenant_policy
         && !( $proved && _tenant_is_whole_policy($engine) ) )
     {
-        Selecto::Error->throw( 'mixed_tenant_scopes',
-            $SCOPED_SOURCE );
+        Selecto::Error->throw( 'mixed_tenant_scopes', $SCOPED_SOURCE );
     }
     return;
 }
@@ -600,7 +599,7 @@ sub builder {
         'portable callback markers require an explicit host member builder',
         { member => $name, group => $group }
     ) unless $builder;
-    my $query = Selecto::ReadScope::host($builder, $engine);
+    my $query = Selecto::ReadScope::host( $builder, $engine );
     Selecto::Error->throw( 'invalid_query_members',
         'host member builder must return a configured Selecto query' )
       unless blessed($query)

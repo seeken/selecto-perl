@@ -10,7 +10,7 @@ use Digest::SHA                   qw(sha256_hex);
 use JSON::PP                      ();
 use List::Util                    qw(max);
 use Math::BigFloat                ();
-use Selecto::API::ColumnLimits   ();
+use Selecto::API::ColumnLimits    ();
 use Selecto::ExactMath            ();
 use Scalar::Util                  qw(blessed);
 use Selecto::API                  ();
@@ -214,9 +214,8 @@ sub new ( $class, @args ) {
         elsif ( $name eq 'as_of_tokens' ) {
             my %seen;
             _host_error('supports.as_of_tokens must list supported tokens')
-              unless ref($value) eq 'ARRAY' && !grep {
-                !Selecto::AsOf->is_token($_) || $seen{$_}++
-              } @$value;
+              unless ref($value) eq 'ARRAY'
+              && !grep { !Selecto::AsOf->is_token($_) || $seen{$_}++ } @$value;
         }
         else {
             _host_error("unknown supports flag $name")
@@ -266,17 +265,41 @@ sub new ( $class, @args ) {
 # {method, path, content_type, accept, body (decoded JSON)} =>
 # {status, content_type, headers, body (bytes)}.
 sub request ( $self, $engine, $request ) {
-    my $t = $self->telemetry // (blessed($engine) ? $engine->{telemetry} : undef) // Selecto::Telemetry->current_telemetry;
-    return $self->_request_unobserved($engine, $request) unless $t && ref($request) eq 'HASH';
+    my $t = $self->telemetry
+      // ( blessed($engine) ? $engine->{telemetry} : undef )
+      // Selecto::Telemetry->current_telemetry;
+    return $self->_request_unobserved( $engine, $request )
+      unless $t && ref($request) eq 'HASH';
     require Selecto::Telemetry::HTTP;
-    my $path = $request->{path} // '';
-    my $base = $self->base_path;
-    my $template = (grep { $path eq $_ } ($base, "$base/", map {"$base/$_"} qw(explorer-features openapi.json explorer-query)))[0];
-    return Selecto::Telemetry::HTTP->request($t, {surface=>'explorer', method=>$request->{method},
-        scheme=>$request->{scheme}, route=>$template, headers=>$request->{headers}, server_span=>$request->{telemetry_server_span},
-        ($path eq "$base/explorer-query" ? (operation_kind=>'execute') : ())},
-        sub { $self->_request_unobserved($engine, $request) });
+    my $path     = $request->{path} // '';
+    my $base     = $self->base_path;
+    my $template = (
+        grep { $path eq $_ } (
+            $base,
+            "$base/",
+            map { "$base/$_" }
+              qw(explorer-features openapi.json explorer-query)
+        )
+    )[0];
+    return Selecto::Telemetry::HTTP->request(
+        $t,
+        {
+            surface     => 'explorer',
+            method      => $request->{method},
+            scheme      => $request->{scheme},
+            route       => $template,
+            headers     => $request->{headers},
+            server_span => $request->{telemetry_server_span},
+            (
+                $path eq "$base/explorer-query"
+                ? ( operation_kind => 'execute' )
+                : ()
+            )
+        },
+        sub { $self->_request_unobserved( $engine, $request ) }
+    );
 }
+
 sub _request_unobserved ( $self, $engine, $request ) {
     my $base = $self->base_path;
     my ( $method, $path ) =
@@ -387,8 +410,8 @@ sub _openapi_response ( $self, $engine, $request ) {
         ( map { ( $_ => { type => 'boolean' } ) } qw(rollup cube complete) ),
         grouping_sets =>
           $list->( $list->( { type => 'integer', minimum => 0 } ) ),
-        export => { type => [ 'object', 'null' ] },
-        as_of => $self->_as_of_schema($supports),
+        export   => { type => [ 'object', 'null' ] },
+        as_of    => $self->_as_of_schema($supports),
         retarget => {
             type => 'string',
             enum => [
@@ -531,11 +554,16 @@ sub _openapi_response ( $self, $engine, $request ) {
 
 sub validate_explorer_settings ( $self, $domain ) {
     require Selecto::Domain::V3::Check;
-    my $errors = Selecto::Domain::V3::Check->check_explorer( $domain->as_document );
+    my $errors =
+      Selecto::Domain::V3::Check->check_explorer( $domain->as_document );
     Selecto::Error->throw(
         'invalid_domain',
-        "explorer settings invalid: $errors->[0]{code} at $errors->[0]{pointer}",
-        { reason => $errors->[0]{code}, pointer => $errors->[0]{pointer}, errors => $errors }
+"explorer settings invalid: $errors->[0]{code} at $errors->[0]{pointer}",
+        {
+            reason  => $errors->[0]{code},
+            pointer => $errors->[0]{pointer},
+            errors  => $errors
+        }
     ) if @$errors;
     return 1;
 }
@@ -547,7 +575,10 @@ sub _lookup_response ( $self, $engine, $request ) {
             415,
             {
                 ok    => JSON::PP::false,
-                error => { code => 'unsupported_media_type', message => 'Content-Type must be application/json' },
+                error => {
+                    code    => 'unsupported_media_type',
+                    message => 'Content-Type must be application/json'
+                },
             }
         );
     }
@@ -559,13 +590,17 @@ sub _lookup_response ( $self, $engine, $request ) {
                 400,
                 {
                     ok    => JSON::PP::false,
-                    error => { code => 'malformed_request', message => 'malformed JSON body' },
+                    error => {
+                        code    => 'malformed_request',
+                        message => 'malformed JSON body'
+                    },
                 }
             );
         }
     }
     require Selecto::Lookup;
-    my %caller_opts = ref( $request->{caller} ) eq 'HASH' ? %{ $request->{caller} } : ();
+    my %caller_opts =
+      ref( $request->{caller} ) eq 'HASH' ? %{ $request->{caller} } : ();
     if ( !exists $caller_opts{domains} ) {
         if ( defined $request->{domains} ) {
             $caller_opts{domains} = $request->{domains};
@@ -574,10 +609,12 @@ sub _lookup_response ( $self, $engine, $request ) {
             $caller_opts{domains} = $self->{domains};
         }
     }
-    my $data = eval { Selecto::Lookup->execute( $engine, $body, %caller_opts ) };
+    my $data =
+      eval { Selecto::Lookup->execute( $engine, $body, %caller_opts ) };
     if ( my $err = $@ ) {
         if ( blessed($err) && $err->isa('Selecto::Error') ) {
-            my $status  = $err->details->{status} // $ERROR_STATUS{ $err->code } // 400;
+            my $status = $err->details->{status} // $ERROR_STATUS{ $err->code }
+              // 400;
             my %details = %{ $err->details // {} };
             delete @details{qw(status http_status code)};
             return _json_response(
@@ -602,7 +639,8 @@ sub manifest_response ( $self, $engine ) {
           ->request( $engine, { method => 'GET', path => $self->base_path } ) );
     return $response unless $response->{status} == 200;
     my $manifest = $JSON->decode( $response->{body} );
-    $manifest->{profiles} = [ @{ $manifest->{profiles} // [] }, $PROFILE, 'remote_lookup.v1' ];
+    $manifest->{profiles} =
+      [ @{ $manifest->{profiles} // [] }, $PROFILE, 'remote_lookup.v1' ];
     my $base = $self->base_path;
     push @{ $manifest->{routes} },
       {
@@ -633,10 +671,18 @@ sub features ( $self, $engine ) {
     delete $limits{max_count_rows} unless $supports->{count_exact};
     my $library =
       eval { Selecto::QueryLibrary->definitions( $domain, 'segments' ) } // {};
-    $library = {map {$_ => $library->{$_}}
-        grep {!Selecto::API::SharedPaths->segment_leaves($domain,$_)} keys %$library};
-    if (defined $self->field_policy) {
-        $library = {map {$_ => $library->{$_}} grep {$self->_public_segment($domain,$library,$_)} keys %$library};
+    $library = {
+        map  { $_ => $library->{$_} }
+        grep { !Selecto::API::SharedPaths->segment_leaves( $domain, $_ ) }
+          keys %$library
+    };
+
+    if ( defined $self->field_policy ) {
+        $library = {
+            map  { $_ => $library->{$_} }
+            grep { $self->_public_segment( $domain, $library, $_ ) }
+              keys %$library
+        };
     }
     my @segments = map {
         my $parameters =
@@ -706,22 +752,35 @@ sub features ( $self, $engine ) {
     };
     $document->{retargets} =
       $supports->{retarget} ? $self->_retargets( $domain, $supports ) : [];
-    if ( $domain->can('as_document') && ref( $domain->as_document ) eq 'HASH' ) {
+    if ( $domain->can('as_document') && ref( $domain->as_document ) eq 'HASH' )
+    {
         my $v3_doc = $domain->as_document;
         require Selecto::Domain::V3::Check;
         my $v3_state = Selecto::Domain::V3::Check->_new_state($v3_doc);
         $v3_state->_read();
-        my $caps = $engine->can('capabilities') ? $engine->capabilities : [];
+        my $caps    = $engine->can('capabilities') ? $engine->capabilities : [];
         my %has_cap = map { $_ => 1 } @$caps;
         my @req_orders;
-        for my $entry ( @{ ref( $v3_doc->{required_order_by} ) eq 'ARRAY' ? $v3_doc->{required_order_by} : [] } ) {
-            next unless ref($entry) eq 'ARRAY' && @$entry == 2 && !ref( $entry->[0] ) && !ref( $entry->[1] );
+        for my $entry (
+            @{
+                ref( $v3_doc->{required_order_by} ) eq 'ARRAY'
+                ? $v3_doc->{required_order_by}
+                : []
+            }
+          )
+        {
+            next
+              unless ref($entry) eq 'ARRAY'
+              && @$entry == 2
+              && !ref( $entry->[0] )
+              && !ref( $entry->[1] );
             my ( $field, $raw_dir ) = @$entry;
             my $pub = $catalogue->{by_path}{$field};
             next unless $pub && ( $pub->{kind} // '' ) ne 'many';
             my $col = $v3_state->_resolve( 'source', $field );
             next if !$col || Selecto::Domain::V3::Check::_unread($col);
-            if ( defined $col->{capability} && !$has_cap{ $col->{capability} } ) {
+            if ( defined $col->{capability} && !$has_cap{ $col->{capability} } )
+            {
                 next;
             }
             my $dir = lc($raw_dir) =~ /\Adesc/ ? 'desc' : 'asc';
@@ -735,30 +794,40 @@ sub features ( $self, $engine ) {
 
 # A caller-filtered publication must not reveal segment names/parameters that
 # refer to withheld fields. Inspect authored data only; never execute a segment.
-sub _public_segment ($self, $domain, $library, $name, $seen = undef) {
+sub _public_segment ( $self, $domain, $library, $name, $seen = undef ) {
     $seen //= {};
     return 0 if $seen->{$name}++ || !exists $library->{$name};
     my $visit;
     $visit = sub ($node) {
         return 1 unless ref($node);
-        if (ref($node) eq 'ARRAY') {
-            if (@$node > 1 && !ref($node->[0]) && !ref($node->[1]) && defined($node->[1])) {
+        if ( ref($node) eq 'ARRAY' ) {
+            if (   @$node > 1
+                && !ref( $node->[0] )
+                && !ref( $node->[1] )
+                && defined( $node->[1] ) )
+            {
                 my $field = $node->[1];
-                if (eval {$domain->resolve($field); 1}) {
-                    return 0 unless $domain->field_is_public($field) && exists $self->field_policy->{$field};
+                if ( eval { $domain->resolve($field); 1 } ) {
+                    return 0
+                      unless $domain->field_is_public($field)
+                      && exists $self->field_policy->{$field};
                 }
             }
-            return !(grep {!$visit->($_)} @$node);
+            return !( grep { !$visit->($_) } @$node );
         }
-        return !(grep {!$visit->($_)} values %$node) if ref($node) eq 'HASH';
+        return !( grep { !$visit->($_) } values %$node )
+          if ref($node) eq 'HASH';
         return 1;
     };
     my $spec = $library->{$name};
     return 0 unless $visit->($spec);
-    my @children = (@{$spec->{segments} // []},
-        map {@{$_->{segments} // []}} @{$spec->{segment_groups} // []});
+    my @children = (
+        @{ $spec->{segments} // [] },
+        map { @{ $_->{segments} // [] } } @{ $spec->{segment_groups} // [] }
+    );
     for my $child (@children) {
-        return 0 unless $self->_public_segment($domain,$library,$child,{%$seen});
+        return 0
+          unless $self->_public_segment( $domain, $library, $child, {%$seen} );
     }
     return 1;
 }
@@ -767,7 +836,7 @@ sub _as_of_schema ( $self, $supports ) {
     my $schema = Selecto::API::EngineHandler->_as_of_schema;
     my $tokens = $supports->{as_of_tokens} // [];
     if (@$tokens) { $schema->{anyOf}[1]{enum} = [@$tokens] }
-    else { pop @{$schema->{anyOf}} }
+    else          { pop @{ $schema->{anyOf} } }
     return $schema;
 }
 
@@ -776,8 +845,7 @@ sub _supports ( $self, $engine ) {
     $supports{count_exact} = $self->count_exact ? 1 : 0;
 
     # Only adapters that convert instants to any zone advertise iana.
-    $supports{timezones} =
-      $engine->adapter->read_timezones;
+    $supports{timezones} = $engine->adapter->read_timezones;
     my $formats = Selecto::API::ResultFormatter->capabilities;
     $supports{export} = [ grep { $formats->{$_} } @EXPORT_FORMATS ];
     my $overrides = $self->supports;
@@ -797,11 +865,15 @@ sub _supports ( $self, $engine ) {
             $supports{$name} = $overrides->{$name} ? 1 : 0;
         }
     }
-    $supports{as_of_tokens} = [grep {
-        my $token = $_;
-        !exists($overrides->{as_of_tokens})
-          || grep { $_ eq $token } @{$overrides->{as_of_tokens}}
-    } @{Selecto::AsOf->tokens}] if $supports{as_of};
+    $supports{as_of_tokens} = [
+        grep {
+            my $token = $_;
+            !exists( $overrides->{as_of_tokens} )
+              || grep { $_ eq $token }
+              @{ $overrides->{as_of_tokens} }
+        } @{ Selecto::AsOf->tokens }
+      ]
+      if $supports{as_of};
     return \%supports;
 }
 
@@ -820,10 +892,13 @@ sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
     for my $candidate (@candidates) {
         my ( $path, $kind, $association, $declared ) = @$candidate;
         next if $by_path{$path};
-        next if $domain->_field_metadata_view($path)->{computed}
+        next
+          if $domain->_field_metadata_view($path)->{computed}
           && Selecto::API::SharedPaths->leaves( $domain, $path );
         next unless $domain->field_is_public($path);
-        next if defined($self->field_policy) && !exists($self->field_policy->{$path});
+        next
+          if defined( $self->field_policy )
+          && !exists( $self->field_policy->{$path} );
         my $type = _canonical_type($declared);
         next unless defined $type;
         my $metadata = $domain->field_metadata($path);
@@ -832,9 +907,11 @@ sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
             my ($key) = grep { exists $metadata->{$_} } ( $flag, "$flag?" );
             ( $flag => defined($key) ? ( $metadata->{$key} ? 1 : 0 ) : 1 );
         } qw(selectable sortable filterable groupable);
-        $role{selectable} = Selecto::API::ColumnLimits::selectable($metadata) ? 1 : 0;
-        if (my $policy = ($self->field_policy // {})->{$path}) {
-            $role{$_} &&= $policy->{$_} for grep { exists $policy->{$_} } keys %role;
+        $role{selectable} =
+          Selecto::API::ColumnLimits::selectable($metadata) ? 1 : 0;
+        if ( my $policy = ( $self->field_policy // {} )->{$path} ) {
+            $role{$_} &&= $policy->{$_}
+              for grep { exists $policy->{$_} } keys %role;
         }
         if ( $kind eq 'many' ) {
 
@@ -886,18 +963,18 @@ sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
           ]
           : [qw(count count_distinct min max)];
         $entry->{metadata} = $metadata;
-        $entry->{operators} = [
-            grep { Selecto::API::ColumnLimits::comparable( $metadata, $_ ) }
-              @{ $entry->{operators} }
-        ];
-        $entry->{aggregates} = [
-            grep { Selecto::API::ColumnLimits::aggregatable( $metadata, $_ ) }
-              @{ $entry->{aggregates} }
-        ];
-        if (my $policy = ($self->field_policy // {})->{$path}) {
-            if (exists $policy->{aggregates}) {
-                my %allowed = map {$_=>1} @{$policy->{aggregates}};
-                $entry->{aggregates} = [grep {$allowed{$_}} @{$entry->{aggregates}}];
+        $entry->{operators} =
+          [ grep { Selecto::API::ColumnLimits::comparable( $metadata, $_ ) }
+              @{ $entry->{operators} } ];
+        $entry->{aggregates} =
+          [ grep { Selecto::API::ColumnLimits::aggregatable( $metadata, $_ ) }
+              @{ $entry->{aggregates} } ];
+
+        if ( my $policy = ( $self->field_policy // {} )->{$path} ) {
+            if ( exists $policy->{aggregates} ) {
+                my %allowed = map { $_ => 1 } @{ $policy->{aggregates} };
+                $entry->{aggregates} =
+                  [ grep { $allowed{$_} } @{ $entry->{aggregates} } ];
             }
         }
         my $grouping = $role{groupable} && $kind ne 'many';
@@ -911,7 +988,7 @@ sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
           : $TEMPORAL{$type} ? [qw(year elapsed_days relative_days)]
           :                    [];
         $entry->{date_shortcuts} =
-          $TEMPORAL{$type}
+             $TEMPORAL{$type}
           && $supports->{date_shortcuts}
           && Selecto::API::ColumnLimits::comparable( $metadata,
             'date_shortcut' )
@@ -934,8 +1011,8 @@ sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
           };
     }
     return {
-        list    => [ @root, @one, @many ],
-        by_path => \%by_path,
+        list        => [ @root, @one, @many ],
+        by_path     => \%by_path,
         collections => \@collections
     };
 }
@@ -945,15 +1022,20 @@ sub _catalogue ( $self, $domain, $supports, $target = undef, $only = undef ) {
 # more than one association are listed while the list has no more than $LISTED; a query
 # may name the others too.
 sub _reached ( $domain, $start ) {
-    return if $start ne '' && Selecto::API::SharedPaths->relation_leaves( $domain, $start );
+    return
+      if $start ne ''
+      && Selecto::API::SharedPaths->relation_leaves( $domain, $start );
     my $schemas = ( $domain->contract_view // {} )->{schemas} // {};
     my $origin =
-      $start eq '' ? $domain : $domain->resolve_association($start)->{association};
+        $start eq ''
+      ? $domain
+      : $domain->resolve_association($start)->{association};
     my $prefix = $start eq '' ? '' : "$start.";
     my $fields = sub ( $relation, $kind, $association ) {
         my $types  = $relation->fields;
         my $prefix = defined $association ? "$association." : '';
-        return map { [ "$prefix$_", $kind, $association, $types->{$_} ] } sort keys %$types;
+        return map { [ "$prefix$_", $kind, $association, $types->{$_} ] }
+          sort keys %$types;
     };
     my @listed = $fields->( $origin, 'root', $start eq '' ? undef : $start );
     my @near   = ( [ $prefix, $origin ] );
@@ -961,24 +1043,35 @@ sub _reached ( $domain, $start ) {
         my @far;
         for my $from (@near) {
             my ( $prefix, $relation ) = @$from;
-            my $schema = $relation == $domain ? undef
+            my $schema =
+              $relation == $domain
+              ? undef
               : $schemas->{ $relation->queryable // '' };
-            for my $name ( sort keys
-                %{ ( $schema // { associations => $relation->associations } )->{associations} // {} } )
+            for my $name (
+                sort keys %{
+                    ( $schema // { associations => $relation->associations } )
+                    ->{associations} // {}
+                }
+              )
             {
                 # An association that the resolver refuses is not listed.
-                my $association =
-                  eval { $domain->resolve_association("$prefix$name")->{association} }
+                my $association = eval {
+                    $domain->resolve_association("$prefix$name")->{association};
+                }
                   or next;
                 next if $association->hidden;
                 my $many = $association->cardinality eq 'many';
                 next if $many && ( $depth > 1 || $start ne '' );
-                next if Selecto::API::SharedPaths->relation_leaves( $domain, "$prefix$name" );
-                my @fields =
-                  $fields->( $association, $many ? 'many' : 'one', "$prefix$name" );
+                next
+                  if Selecto::API::SharedPaths->relation_leaves( $domain,
+                    "$prefix$name" );
+                my @fields = $fields->(
+                    $association, $many ? 'many' : 'one',
+                    "$prefix$name"
+                );
                 return @listed if $depth > 1 && @listed + @fields > $LISTED;
                 push @listed, @fields;
-                push @far, [ "$prefix$name.", $association ] unless $many;
+                push @far,    [ "$prefix$name.", $association ] unless $many;
             }
         }
         @near = @far;
@@ -998,11 +1091,17 @@ sub _reach ( $domain, $path, $target ) {
     return if @steps > $DEPTH || $many && ( $inside || @steps > 1 );
     return
       if @{ $resolved->{associations} }
-      && ( $domain->association_is_hidden( $resolved->{association_path} )
-        || Selecto::API::SharedPaths->relation_leaves( $domain, $resolved->{association_path} ) );
+      && (
+        $domain->association_is_hidden( $resolved->{association_path} )
+        || Selecto::API::SharedPaths->relation_leaves(
+            $domain, $resolved->{association_path}
+        )
+      );
     return [
-        $path, $many ? 'many' : @steps ? 'one' : 'root',
-        $resolved->{association_path}, $resolved->{type}
+        $path,
+        $many ? 'many' : @steps ? 'one' : 'root',
+        $resolved->{association_path},
+        $resolved->{type}
     ];
 }
 
@@ -1012,8 +1111,8 @@ sub _retargets ( $self, $domain, $supports ) {
     my $config  = $domain->retarget_config // {};
     my $targets = $config->{targets}       // {};
     return [
-        grep { @{$_->{fields}} } map {
-            my $path      = $_;
+        grep { @{ $_->{fields} } } map {
+            my $path = $_;
             $domain->association_is_hidden($path) ? () : do {
                 my $catalogue = $self->_catalogue( $domain, $supports, $path );
                 {
@@ -1059,37 +1158,58 @@ sub _public_field ($entry) {
 # Transport-neutral admission and planning. No SQL is executed here. The
 # prepared value is request-local and contains the trusted engine; never cache it.
 sub prepare ( $self, $engine, $body ) {
+
     # Admission is connection-free. Resolve the execution clock only when the
     # host enters its read transaction (which may install db_context first).
-    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
+    local $Selecto::ReadScope::READ =
+      Selecto::ReadScope::frame( $engine->adapter );
     local $engine->adapter->{_selecto_clock_preflight} = 1;
-    my $prepared = $self->_prepare($engine, {body => $body, content_type => 'application/json', accept => 'application/json'});
+    my $prepared = $self->_prepare(
+        $engine,
+        {
+            body         => $body,
+            content_type => 'application/json',
+            accept       => 'application/json'
+        }
+    );
+
     # A validation clock is not a connection-default zone. Preserve omission
     # so a client cannot turn that placeholder into an explicit UTC request.
     delete $prepared->{normalized_request}{query}{timezone}
       if $prepared->{context}{supports}{timezones} eq 'iana'
-      && !defined($body->{query}{timezone} // $self->default_timezone
-        // $engine->adapter->default_timezone);
+      && !
+      defined( $body->{query}{timezone} // $self->default_timezone
+          // $engine->adapter->default_timezone );
     $prepared->{clock_deferred} = 1;
-    $prepared->{clock_host} = bless {%$self}, ref($self);
+    $prepared->{clock_host}     = bless {%$self}, ref($self);
     return $prepared;
 }
 
 sub _query_response ( $self, $engine, $request, $deferred = 0 ) {
-    if ($engine->adapter->can('_bounded_clock_scope_needed')
-        && $engine->adapter->_bounded_clock_scope_needed) {
+    if (   $engine->adapter->can('_bounded_clock_scope_needed')
+        && $engine->adapter->_bounded_clock_scope_needed )
+    {
         {
-            local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
+            local $Selecto::ReadScope::READ =
+              Selecto::ReadScope::frame( $engine->adapter );
             local $engine->adapter->{_selecto_clock_preflight} = 1;
-            $self->_prepare($engine, $request);
+            $self->_prepare( $engine, $request );
         }
         return $engine->adapter->_guarded_read(
-            Selecto::Statement->new(sql => 'SELECT 1', params => [], columns => [], adapter_name => $engine->adapter->name),
-            sub { $self->_query_response($engine, $request, $deferred) });
+            Selecto::Statement->new(
+                sql          => 'SELECT 1',
+                params       => [],
+                columns      => [],
+                adapter_name => $engine->adapter->name
+            ),
+            sub { $self->_query_response( $engine, $request, $deferred ) }
+        );
     }
 
-    my $prepared = $self->_prepare($engine, $request);
-    return $deferred ? $self->_execute_prepared($prepared) : $self->execute_prepared($prepared);
+    my $prepared = $self->_prepare( $engine, $request );
+    return $deferred
+      ? $self->_execute_prepared($prepared)
+      : $self->execute_prepared($prepared);
 }
 
 sub _prepare ( $self, $engine, $request ) {
@@ -1178,9 +1298,13 @@ sub _prepare ( $self, $engine, $request ) {
     }
     $self->_field_prepass( $context, $query );
     $self->_check_conversions( $context, $query );
-    if (defined($self->field_policy) && ref($query->{segments}) eq 'ARRAY') {
-        my %public = map {$_->{name}=>1} @{$features->{query_library}{segments}};
-        _reject('invalid_query') if grep {!$public{$_}} @{$query->{segments}};
+    if ( defined( $self->field_policy )
+        && ref( $query->{segments} ) eq 'ARRAY' )
+    {
+        my %public =
+          map { $_->{name} => 1 } @{ $features->{query_library}{segments} };
+        _reject('invalid_query')
+          if grep { !$public{$_} } @{ $query->{segments} };
     }
     my $plan = $self->_plan( $context, $query );
     $self->_assert_segments( $engine->domain, $plan );
@@ -1194,25 +1318,33 @@ sub _prepare ( $self, $engine, $request ) {
         _reject('operation_unsupported')
           unless grep { $_ eq $format } @{ $context->{supports}{export} };
     }
+
     # Resolve parameterized segments now, including unknown names and required
     # parameter errors. Applying a segment constructs intent and performs no IO.
-    my $segmented = Selecto::QueryLibrary->apply_segments($engine->domain,
-        $engine->query, $plan->{segments}, $plan->{parameters});
+    my $segmented = Selecto::QueryLibrary->apply_segments(
+        $engine->domain,   $engine->query,
+        $plan->{segments}, $plan->{parameters}
+    );
     $self->_assert_reach( $engine, $plan );
-    my $normalized = $JSON->decode($JSON->encode($body));
-    my $q = $normalized->{query};
-    $q->{$_} = $plan->{$_} for qw(limit offset row_format count);
+    my $normalized = $JSON->decode( $JSON->encode($body) );
+    my $q          = $normalized->{query};
+    $q->{$_}       = $plan->{$_} for qw(limit offset row_format count);
     $q->{timezone} = $plan->{zone};
-    $q->{$_} = _bool($plan->{$_}) for qw(rollup cube complete);
-    $q->{filters} //= [];
-    $q->{order_by} //= [];
-    $q->{segments} //= [];
+    $q->{$_}       = _bool( $plan->{$_} ) for qw(rollup cube complete);
+    $q->{filters}    //= [];
+    $q->{order_by}   //= [];
+    $q->{segments}   //= [];
     $q->{parameters} //= {};
-    $q->{export} //= undef;
-    $normalized->{domain} = {fingerprint => _fingerprint($engine)};
-    $normalized->{features} = {revision => $features->{revision}};
-    return {context => $context, plan => $plan, format => $format,
-        request => $request, normalized_request => $normalized};
+    $q->{export}     //= undef;
+    $normalized->{domain}   = { fingerprint => _fingerprint($engine) };
+    $normalized->{features} = { revision    => $features->{revision} };
+    return {
+        context            => $context,
+        plan               => $plan,
+        format             => $format,
+        request            => $request,
+        normalized_request => $normalized
+    };
 }
 
 # No segment leads from a table that all tenants share to a tenant's, nor does the
@@ -1220,11 +1352,15 @@ sub _prepare ( $self, $engine, $request ) {
 sub _assert_segments ( $self, $domain, $plan ) {
     my $library  = Selecto::QueryLibrary->definitions( $domain, 'segments' );
     my $resolved = eval {
-        Selecto::QueryLibrary->resolve_segment_choices( $domain, $plan->{segments}, {},
+        Selecto::QueryLibrary->resolve_segment_choices( $domain,
+            $plan->{segments}, {},
             $plan->{mode} eq 'detail' ? 'detail' : 'aggregate' )->{segments};
     } // $plan->{segments};
     _reject('hidden_field')
-      if grep { $library->{$_} && Selecto::API::SharedPaths->segment_leaves( $domain, $_ ) } @$resolved;
+      if grep {
+        $library->{$_}
+          && Selecto::API::SharedPaths->segment_leaves( $domain, $_ )
+      } @$resolved;
     return;
 }
 
@@ -1255,16 +1391,18 @@ sub _assert_reach ( $self, $engine, $plan ) {
 # Rebind a deferred clock inside execution; response bytes match HTTP. The
 # trusted handler configuration is the snapshot admitted by prepare.
 sub execute_prepared ( $self, $prepared ) {
-    return $prepared->{clock_host}->_query_response($prepared->{context}{engine}, $prepared->{request}, 1)
+    return $prepared->{clock_host}
+      ->_query_response( $prepared->{context}{engine}, $prepared->{request}, 1 )
       if $prepared->{clock_deferred};
     return $self->_execute_prepared($prepared);
 }
 
 sub _execute_prepared ( $self, $prepared ) {
-    my ($context, $plan, $format, $request) = @{$prepared}{qw(context plan format request)};
-    my $engine = $context->{engine};
+    my ( $context, $plan, $format, $request ) =
+      @{$prepared}{qw(context plan format request)};
+    my $engine   = $context->{engine};
     my $features = $context->{features};
-    my $body = $request->{body};
+    my $body     = $request->{body};
     return $self->_guarded_export( $context, $plan, $format, $request )
       if $plan->{export} && $self->export_guard;
     my $result = $self->_execute( $context, $plan );
@@ -1275,11 +1413,10 @@ sub _execute_prepared ( $self, $prepared ) {
     $meta->{timezone}   = $plan->{zone};
     $meta->{as_of}      = $plan->{as_of}      if exists $plan->{as_of};
     $meta->{as_of_date} = $plan->{as_of_date} if exists $plan->{as_of_date};
-    return $self->_export_response(
-        $plan, $result, $format,
+    return $self->_export_response( $plan, $result, $format,
         $self->engine_limits->intersect( $engine->limits ),
-        $context, $request
-    ) if $plan->{export};
+        $context, $request )
+      if $plan->{export};
     my $data = {
         format         => 'selecto.explorer-query-result',
         format_version => 1,
@@ -1323,8 +1460,8 @@ sub _check_supports ( $self, $context, $query ) {
       for grep { exists $query->{$_} }
       qw(as_of retarget pivot subtotal_position);
     _invalid()
-      if Selecto::AsOf->is_token($query->{as_of})
-      && !grep { $_ eq $query->{as_of} } @{$supports->{as_of_tokens} // []};
+      if Selecto::AsOf->is_token( $query->{as_of} )
+      && !grep { $_ eq $query->{as_of} } @{ $supports->{as_of_tokens} // [] };
     $unsupported->('count_exact')
       if _string( $query->{count} ) && $query->{count} eq 'exact';
     $unsupported->('rollup')
@@ -1387,11 +1524,13 @@ sub _field_prepass ( $self, $context, $query ) {
         return unless _string($path);
         return
           if $catalogue->{by_path}{$path} //=
-          $self->_catalogue( $domain, $context->{supports}, $context->{retarget},
-            [$path] )->{by_path}{$path};
+          $self->_catalogue( $domain, $context->{supports},
+            $context->{retarget}, [$path] )->{by_path}{$path};
         my $exists = eval { $domain->resolve($path); 1 };
         _reject(
-            $exists && (!$domain->field_is_public($path) || defined($self->field_policy) && !exists($self->field_policy->{$path}))
+            $exists && ( !$domain->field_is_public($path)
+                || defined( $self->field_policy )
+                && !exists( $self->field_policy->{$path} ) )
             ? 'hidden_field'
             : 'invalid_field'
         );
@@ -1534,8 +1673,9 @@ sub _plan ( $self, $context, $query ) {
         timezone  => $zone,
         timezones => $context->{supports}{timezones},
         today     => DateTime->from_epoch(
-            epoch     => $context->{engine}->adapter->{_selecto_clock_preflight}
-              ? 946684800 : _instant_epoch( $self->clock ),
+            epoch => $context->{engine}->adapter->{_selecto_clock_preflight}
+            ? 946684800
+            : _instant_epoch( $self->clock ),
             time_zone => 'UTC'
           )->iso8601
           . 'Z'
@@ -1547,9 +1687,10 @@ sub _plan ( $self, $context, $query ) {
     if ( exists $query->{as_of} ) {
         my $valid = eval { Selecto::AsOf->validate( $query->{as_of} ); 1 };
         _invalid() unless $valid;
+
         # Reuse the local day derived by the host's trusted instant parser.
-        $resolved_as_of = Selecto::AsOf->resolve(
-            $query->{as_of}, $zone, $today );
+        $resolved_as_of =
+          Selecto::AsOf->resolve( $query->{as_of}, $zone, $today );
         $today = Selecto::AsOf->date( $resolved_as_of, $zone );
     }
     my $plan = {
@@ -1560,11 +1701,13 @@ sub _plan ( $self, $context, $query ) {
         groups     => [],
         utc_host   => $context->{supports}{timezones} eq 'utc',
         ( exists( $query->{as_of} ) ? ( as_of => $query->{as_of} ) : () ),
-        ( Selecto::AsOf->is_token( $query->{as_of} )
-            ? ( as_of_date => $resolved_as_of ) : () ),
         (
-            exists( $query->{retarget} )
-            ? ( retarget => $query->{retarget} )
+            Selecto::AsOf->is_token( $query->{as_of} )
+            ? ( as_of_date => $resolved_as_of )
+            : ()
+        ),
+        (
+            exists( $query->{retarget} ) ? ( retarget => $query->{retarget} )
             : ()
         )
     };
@@ -2125,7 +2268,8 @@ sub _axis_plan ( $plan, $kept ) {
 
 sub _pivot_value_key ( $axis, $value ) {
     return 'null' unless defined $value;
-    return Selecto::ExactMath->decimal_text($value) if $NUMERIC{ $axis->{type} };
+    return Selecto::ExactMath->decimal_text($value)
+      if $NUMERIC{ $axis->{type} };
 
     # SQL bindings and grouped wire values can spell the same timestamp
     # differently. Compare typed wire identity without changing either output.
@@ -2265,9 +2409,9 @@ sub _execute_pivot ( $self, $handler, $engine, $plan ) {
       if @{ $page->{rows} } * @columns > $self->limits->{max_result_cells};
     my @lookups = map { {} } 0 .. @values - 1 + $pivot->{other};
 
-    # One query for each set gives the cells of all columns: the database decides
-    # which column a row belongs to, the first that has its value. It reads the
-    # same rows as the page, so its groups have the same names.
+   # One query for each set gives the cells of all columns: the database decides
+   # which column a row belongs to, the first that has its value. It reads the
+   # same rows as the page, so its groups have the same names.
     if ( @values && @measures && @{ $page->{merged} } ) {
         my $cell_plan = {
             %$row_plan,
@@ -2583,7 +2727,7 @@ sub _instant_use ( $self, $plan, $field ) {
 
 sub _filter_node ( $self, $context, $plan, $node, $depth, $leaves ) {
     _invalid() unless ref($node) eq 'HASH';
-    _invalid() if ($node->{op} // '') eq 'exists';
+    _invalid() if ( $node->{op} // '' ) eq 'exists';
     if ( _is_group($node) ) {
         _invalid() if keys(%$node) != 1;
         my ($conjunction) = keys %$node;
@@ -2605,6 +2749,7 @@ sub _filter_node ( $self, $context, $plan, $node, $depth, $leaves ) {
     my $op = $node->{op};
     _invalid()
       unless Selecto::API::ColumnLimits::comparable( $field->{metadata}, $op );
+
     if ( exists $node->{format} ) {
         _invalid() if grep { !/\A(?:field|format|op|value)\z/ } keys %$node;
         _invalid()
@@ -2746,8 +2891,10 @@ sub _base_body ( $self, $plan, $extra_filters = [] ) {
         timezone => $plan->{zone},
         (
             exists( $plan->{as_of} )
-            ? ( as_of => $plan->{as_of_date} // $plan->{as_of},
-                timezone => $plan->{zone} )
+            ? (
+                as_of    => $plan->{as_of_date} // $plan->{as_of},
+                timezone => $plan->{zone}
+              )
             : ()
         ),
         ( @filters               ? ( filters  => \@filters )         : () ),
@@ -2762,8 +2909,9 @@ sub _base_body ( $self, $plan, $extra_filters = [] ) {
 
 sub _execute ( $self, $context, $plan ) {
     local $Selecto::Telemetry::SCOPE = $Selecto::Telemetry::SCOPE;
-    if ($plan->{pivot} && Selecto::Telemetry->current_span) {
-        $Selecto::Telemetry::SCOPE = {%{$Selecto::Telemetry::SCOPE // {}}, shape_override=>'pivot'};
+    if ( $plan->{pivot} && Selecto::Telemetry->current_span ) {
+        $Selecto::Telemetry::SCOPE =
+          { %{ $Selecto::Telemetry::SCOPE // {} }, shape_override => 'pivot' };
         Selecto::Telemetry->validated_shape('pivot');
     }
     my $handler = $self->_handler($plan);
@@ -2784,10 +2932,19 @@ sub _execute_detail ( $self, $handler, $engine, $plan ) {
         $index++;
         if ( $selection->{kind} eq 'collection' ) {
             my $child = 0;
-            push @select,
-              [ map { { field => $_->{path}, alias => 'k' . $child++,
-                    ($_->{type} eq 'utc_datetime' ? (format => 'iso8601') : ()) } }
-                  @{ $selection->{children} } ];
+            push @select, [
+                map {
+                    {
+                        field => $_->{path},
+                        alias => 'k' . $child++,
+                        (
+                            $_->{type} eq 'utc_datetime'
+                            ? ( format => 'iso8601' )
+                            : ()
+                        )
+                    }
+                } @{ $selection->{children} }
+            ];
         }
         else {
             push @select,
@@ -2797,7 +2954,7 @@ sub _execute_detail ( $self, $handler, $engine, $plan ) {
                 (
                     defined( $selection->{format} )
                     ? ( format => $selection->{format} )
-                    : $plan->{columns}[$index - 1]{type} eq 'utc_datetime'
+                    : $plan->{columns}[ $index - 1 ]{type} eq 'utc_datetime'
                     ? ( format => 'iso8601' )
                     : ()
                 )
@@ -2820,8 +2977,9 @@ sub _execute_detail ( $self, $handler, $engine, $plan ) {
                 $self->_base_body($plan), limit => $budget + 1
             },
             _joined => [
-                map { $_->{path} }
-                  ( grep { $_->{kind} ne 'collection' } @{ $plan->{selections} } ),
+                map { $_->{path} } (
+                    grep { $_->{kind} ne 'collection' } @{ $plan->{selections} }
+                ),
                 @{ $plan->{orders} }
             ]
         );
@@ -3020,8 +3178,13 @@ sub _resolve_instant_steps ( $self, $handler, $engine, $plan ) {
 }
 
 sub _group_entry ($group) {
-    return $group->{path} if $group->{kind} eq 'plain' && $group->{type} ne 'utc_datetime';
-    return {field => $group->{path}, alias => 'g' . $group->{index}, format => 'iso8601'}
+    return $group->{path}
+      if $group->{kind} eq 'plain' && $group->{type} ne 'utc_datetime';
+    return {
+        field  => $group->{path},
+        alias  => 'g' . $group->{index},
+        format => 'iso8601'
+      }
       if $group->{kind} eq 'plain';
     return {
         field  => $group->{path},
@@ -3048,25 +3211,25 @@ sub _group_entry ($group) {
 }
 
 sub _execute_grouped ( $self, $handler, $engine, $plan ) {
-    my @groups     = @{ $plan->{groups} };
-    my $entries    = $self->_aggregate_entries($plan);
-    my $columns    = $plan->{cells};
+    my @groups  = @{ $plan->{groups} };
+    my $entries = $self->_aggregate_entries($plan);
+    my $columns = $plan->{cells};
 
     # A pivot counts the groups of each of its columns, and of the other rows.
     my $max_groups = $self->limits->{max_groups} *
       ( $columns ? @{ $columns->{values} } + 1 : 1 );
 
-    # One plain grouped query per grouping set, merged here, so every adapter
-    # answers rollups, cubes and named sets alike.
-    # Every set totals the same rows, so each query keeps the joins of all groups,
-    # also of those that a pivot has set aside.
+  # One plain grouped query per grouping set, merged here, so every adapter
+  # answers rollups, cubes and named sets alike.
+  # Every set totals the same rows, so each query keeps the joins of all groups,
+  # also of those that a pivot has set aside.
     my @joined =
       map { $_->{path} } @{ $plan->{joined_groups} // $plan->{groups} };
     my @sets = $plan->{sets} ? @{ $plan->{sets} } : ( [ 0 .. $#groups ] );
 
-    # A column's collation may take several spellings of a text as equal, and a
-    # query shows any of them. Here a group shows the least one, by its bytes, in
-    # each query, and groups are matched by it. Pages need it for their order.
+   # A column's collation may take several spellings of a text as equal, and a
+   # query shows any of them. Here a group shows the least one, by its bytes, in
+   # each query, and groups are matched by it. Pages need it for their order.
     my $identified = $plan->{identified} || $plan->{paged} || @sets > 1;
     my $padded     = $engine->adapter->name eq 'postgresql';
     my @merged;
@@ -3079,7 +3242,7 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
               && $groups[$_]{kind} eq 'plain'
               && $groups[$_]{type} eq 'string'
         } @$set;
-        my @select   = (
+        my @select = (
             (
                 map {
                     $_->{kind} eq 'plain' && $_->{type} ne 'utc_datetime'
@@ -3124,7 +3287,7 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
                 ( $entries->[$_][0]{id} =>
                       _wire( $raw->[ $level + $_ ], $entries->[$_][0]{type} ) )
             } 0 .. $#$entries;
-            my @names = @$raw[ $level + @$entries .. $#$raw ];
+            my @names    = @$raw[ $level + @$entries .. $#$raw ];
             my @identity = @keys[@$set];
             for my $i ( 0 .. $#spelled ) {
                 my $at = $spelled[$i];
@@ -3173,7 +3336,8 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
             for my $order ( @{ $plan->{orders} } ) {
                 if ( my $group = $order->{group} ) {
                     my $i = $group->{index};
-                    $c = _compare_group( $group, $a->{keys}[$i], $b->{keys}[$i], $order->{direction} );
+                    $c = _compare_group( $group, $a->{keys}[$i], $b->{keys}[$i],
+                        $order->{direction} );
                     return $c if $c;
                     next;
                 }
@@ -3181,7 +3345,7 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
                     $a->{aggregates}{ $order->{column}{id} },
                     $b->{aggregates}{ $order->{column}{id} },
                     $order->{column}{type}
-                  );
+                );
                 if ($c) { $c = -$c if $order->{direction} eq 'desc'; return $c }
             }
         }
@@ -3198,7 +3362,10 @@ sub _execute_grouped ( $self, $handler, $engine, $plan ) {
               )
               || (
                 $ra ? 0
-                : _compare_group( $group, $a->{keys}[$i], $b->{keys}[$i], $group->{required_direction} // 'asc' )
+                : _compare_group(
+                    $group,         $a->{keys}[$i],
+                    $b->{keys}[$i], $group->{required_direction} // 'asc'
+                )
               );
             return $c if $c;
         }
@@ -3300,7 +3467,9 @@ sub _row_meta ( $plan, $item ) {
 }
 
 sub _compare_group ( $group, $x, $y, $direction ) {
-    if ( ( !defined($x) || !defined($y) ) && $direction =~ /_nulls_(first|last)\z/ ) {
+    if ( ( !defined($x) || !defined($y) )
+        && $direction =~ /_nulls_(first|last)\z/ )
+    {
         my $c = defined($x) <=> defined($y);
         return $1 eq 'first' ? $c : -$c;
     }
@@ -3395,10 +3564,15 @@ sub _guarded_export ( $self, $context, $plan, $format, $request ) {
     return $response;
 }
 
-sub _export_response ( $self, $plan, $result, $format, $limits = undef,
-    $context = undef, $request = undef )
+sub _export_response (
+    $self, $plan, $result, $format,
+    $limits  = undef,
+    $context = undef,
+    $request = undef
+  )
 {
-    $limits = $self->engine_limits->intersect( $limits // $self->engine_limits );
+    $limits =
+      $self->engine_limits->intersect( $limits // $self->engine_limits );
     my ( %meta, %publication );
     my $base_nodes = 3;
     if ( $format eq 'json' ) {
@@ -3418,27 +3592,22 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef,
             format_version => 1,
             (
                 ref($context) eq 'HASH' && blessed( $context->{engine} )
-                ? (
-                    domain =>
-                      { fingerprint => _fingerprint( $context->{engine} ) }
-                  )
+                ? ( domain =>
+                      { fingerprint => _fingerprint( $context->{engine} ) } )
                 : ()
             ),
             (
                 ref($context) eq 'HASH' && ref( $context->{features} ) eq 'HASH'
-                ? (
-                    features => { revision => $context->{features}{revision} }
-                  )
+                ? ( features => { revision => $context->{features}{revision} } )
                 : ()
             ),
         );
 
-        # Root, ok, data, columns, rows, format and format_version (7), plus
-        # domain/{fingerprint} (+2), features/{revision} (+2) and meta (+1+keys).
+       # Root, ok, data, columns, rows, format and format_version (7), plus
+       # domain/{fingerprint} (+2), features/{revision} (+2) and meta (+1+keys).
         $base_nodes =
-          7 +
-          ( exists $publication{domain}   ? 2                       : 0 ) +
-          ( exists $publication{features} ? 2                       : 0 ) +
+          7 + ( exists $publication{domain} ? 2 : 0 ) +
+          ( exists $publication{features} ? 2                        : 0 ) +
           ( keys(%meta)                   ? 1 + scalar( keys %meta ) : 0 );
     }
     my ( $columns, $rows ) =
@@ -3451,7 +3620,8 @@ sub _export_response ( $self, $plan, $result, $format, $limits = undef,
         $self->_admit_export_dimensions( scalar(@$rows), scalar(@$columns),
             $limits, $format, 0, $base_nodes );
         $rows =
-          [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ } @$rows ];
+          [ map { ref($_) eq 'HASH' ? [ my @r = @$_{@$columns} ] : $_ }
+              @$rows ];
     }
     my $specification = Selecto::API::ResultFormatter->specification($format);
     my $body;
@@ -3533,19 +3703,15 @@ sub _grid ( $self, $plan, $result, $limits, $format, $base_nodes = undef ) {
 
         # Distinct counts only grow. Refuse before building the rest of the
         # sparse map, sorting keys, or allocating the dense matrix.
-        $self->_admit_export_dimensions(
-            scalar(@firsts), scalar(@seconds) + 1,
-            $limits,         $format, 1, $base_nodes
-        );
+        $self->_admit_export_dimensions( scalar(@firsts), scalar(@seconds) + 1,
+            $limits, $format, 1, $base_nodes );
         $cells{ $text->($x) . ( defined($x) ? 'v' : 'n' ) }
           { $text->($y) . ( defined($y)     ? 'v' : 'n' ) } =
           $item->{aggregates}{ $measure->{id} };
     }
 
-    $self->_admit_export_dimensions(
-        scalar(@firsts), scalar(@seconds) + 1,
-        $limits,         $format, 1, $base_nodes
-    );
+    $self->_admit_export_dimensions( scalar(@firsts), scalar(@seconds) + 1,
+        $limits, $format, 1, $base_nodes );
     @seconds = sort { _compare_key( $second, $a, $b ) } @seconds;
     my @columns = ( $first->{id}, map { $text->($_) } @seconds );
     my @rows    = map {
@@ -3673,7 +3839,7 @@ sub _copy_scalar ( $value, $type ) {
 # ---- envelopes and errors ----
 
 sub error_response ( $self, $error, $body = undef ) {
-    return $self->_error_response($error, {body => $body});
+    return $self->_error_response( $error, { body => $body } );
 }
 
 sub _error_response ( $self, $error, $request ) {
@@ -3698,8 +3864,11 @@ sub _error_response ( $self, $error, $request ) {
             details => {}
         }
     };
-    if (blessed($error) && $error->isa('Selecto::Error')
-        && defined($error->details->{path}) && !ref($error->details->{path})) {
+    if (   blessed($error)
+        && $error->isa('Selecto::Error')
+        && defined( $error->details->{path} )
+        && !ref( $error->details->{path} ) )
+    {
         $body->{error}{details}{path} = $error->details->{path};
     }
     my $id =

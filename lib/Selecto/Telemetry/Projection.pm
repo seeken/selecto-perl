@@ -39,6 +39,7 @@ sub sanitize {
 
 sub shape {
     my ( $class, $q ) = @_;
+
     # The common detail projection has only public field expressions. Avoid
     # allocating two recursive walkers for nodes which cannot contain either
     # aggregates, windows or related collections. Other expressions retain
@@ -54,8 +55,9 @@ sub shape {
         }
     }
     if ($fields_only) {
-        return 'grouping_sets' if ($q->{grouping_mode} // 'plain') ne 'plain';
-        return 'nested' if @{ $q->{members} // [] } || @{ $q->{subqueries} // [] };
+        return 'grouping_sets' if ( $q->{grouping_mode} // 'plain' ) ne 'plain';
+        return 'nested'
+          if @{ $q->{members} // [] } || @{ $q->{subqueries} // [] };
         return 'set_operation' if @{ $q->{set_operations} // [] };
         return @{ $q->{groups} // [] } ? 'aggregate' : 'detail';
     }
@@ -91,7 +93,7 @@ sub shape {
 sub query {
     my ( $class, $domain, $q ) = @_;
     my $shape = $class->shape($q);
-    my $p = {
+    my $p     = {
         profile    => 'selecto.query.v1',
         operation  => 'read',
         shape      => $shape,

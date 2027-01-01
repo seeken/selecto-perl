@@ -4,12 +4,12 @@ use 5.034;
 use strict;
 use warnings;
 use Selecto::Validation::Collector ();
-use Scalar::Util        ();
-use Storable            qw(dclone);
-use Selecto::Error      ();
-use Selecto::Expression ();
-use Selecto::Domain::Loaded ();
-use Selecto::TenantLimits ();
+use Scalar::Util                   ();
+use Storable                       qw(dclone);
+use Selecto::Error                 ();
+use Selecto::Expression            ();
+use Selecto::Domain::Loaded        ();
+use Selecto::TenantLimits          ();
 
 # Named query members declared as data in a domain's query_members section.
 #

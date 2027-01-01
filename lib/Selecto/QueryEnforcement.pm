@@ -24,8 +24,8 @@ sub new {
         predicate             => $args{predicate},
         unplaced_tenant       => $args{unplaced_tenant},
         query_predicate       => $args{query_predicate} // $args{predicate},
-        read_limits           => [ @{ $args{read_limits} // [] } ],
-        required              => [ @{ $args{required}    // [] } ],
+        read_limits           => [ @{ $args{read_limits}         // [] } ],
+        required              => [ @{ $args{required}            // [] } ],
         applied_definitions   => [ @{ $args{applied_definitions} // [] } ],
         predicate_fingerprint =>
           predicate_fingerprint_value( $args{predicate} ),
@@ -56,6 +56,7 @@ sub capture {
     $limits   = \@read;
     my $predicate = combine(@terms);
     my $read      = stored_fields( $domain, $query, $predicate, @$limits );
+
     for my $field ( sort keys %$read ) {
         require_definition( $field, $read->{$field},
             $domain->_field_metadata_view($field) );
@@ -146,7 +147,7 @@ sub _as_read_in {
 # object, by which a write knows a predicate that it holds already.
 sub map_instants {
     my ( $expression, $read ) = @_;
-    my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
+    my ( $kind, $arguments )  = ( $expression->kind, $expression->arguments );
     my $again = sub { return ref($expression)->new( $kind, @_ ) };
     if ( $kind eq 'and' || $kind eq 'or' || $kind eq 'not' ) {
         my @nodes = $kind eq 'not' ? $arguments->[0] : @{ $arguments->[0] };
@@ -175,7 +176,8 @@ sub map_instants {
     my @instant = $instant // ();
     return $again->( $field, @instant ) if $null;
     return $again->( $field, $values, @instant ) if $kind eq 'in';
-    return $again->( $field, ref($value)->new( 'literal', @$values, @instant ) );
+    return $again->( $field,
+        ref($value)->new( 'literal', @$values, @instant ) );
 }
 
 # How the comparison or null test $expression reads its instant, if it says so.
@@ -200,7 +202,7 @@ sub _read_limits {
     my ( $domain, $query ) = @_;
     require Selecto::QueryBinding;
     my $owner = Selecto::QueryBinding->owner($query) or return [];
-    my $read = $owner->read_domain;
+    my $read  = $owner->read_domain;
     Selecto::Error->throw( 'query_source_mismatch',
         'query and write source identities differ' )
       if $read->table ne $domain->table
@@ -268,10 +270,11 @@ sub and_also {
 
     my ( $tenant, $another ) =
       grep { defined } map { $_->{unplaced_tenant} } $self, $other;
-    Selecto::Error->throw( 'tenant_mismatch',
+    Selecto::Error->throw(
+        'tenant_mismatch',
         'two queries that guard one write belong to different tenants',
-        { relation => $self->{root_relation} } )
-      if defined($another) && "$tenant" ne "$another";
+        { relation => $self->{root_relation} }
+    ) if defined($another) && "$tenant" ne "$another";
 
     # One filter may be the host's in one of them, and then compares exactly.
     my ( $mine, $theirs ) =
@@ -283,16 +286,20 @@ sub and_also {
     return ref($self)->new(
         %$self,
         unplaced_tenant => $tenant,
-        ( map { ( $_ => combine( $self->{$_}, $other->{$_} ) ) }
-              qw(predicate query_predicate) ),
-        ( map { ( $_ => [ @{ $self->{$_} }, @{ $other->{$_} } ] ) }
-              qw(read_limits required applied_definitions) ),
+        (
+            map { ( $_ => combine( $self->{$_}, $other->{$_} ) ) }
+              qw(predicate query_predicate)
+        ),
+        (
+            map { ( $_ => [ @{ $self->{$_} }, @{ $other->{$_} } ] ) }
+              qw(read_limits required applied_definitions)
+        ),
     );
 }
 
 sub _conjuncts {
     my ($predicate) = @_;
-    return () unless $predicate;
+    return ()         unless $predicate;
     return $predicate unless $predicate->kind eq 'and';
     return map { _conjuncts($_) } @{ $predicate->arguments->[0] };
 }
@@ -302,8 +309,10 @@ sub _conjuncts {
 sub limited_for {
     my ( $self, $field, $tenant ) = @_;
     my $bound =
-      defined($field) && defined($tenant)
-      ? predicate_fingerprint_value( Selecto::Expression->eq( $field, $tenant ) )
+         defined($field)
+      && defined($tenant)
+      ? predicate_fingerprint_value(
+        Selecto::Expression->eq( $field, $tenant ) )
       : '';
     my @limits = grep { predicate_fingerprint_value($_) ne $bound }
       @{ $self->{read_limits} };
@@ -342,27 +351,41 @@ sub require_predicate_rows {
     _refuse_part('grouping')
       if !$rows && ( @{ $query->groups } || $query->grouping_mode ne 'plain' );
     _refuse_part('aggregate')
-      if !$rows && grep { _aggregates($_) }
-      @{ $query->selections }, map { $_->[0] } @{ $query->orders };
+      if !$rows && grep { _aggregates($_) } @{ $query->selections },
+      map { $_->[0] } @{ $query->orders };
     if ( @{ $query->members } ) {
         require Selecto::QueryMember;
         $query = Selecto::QueryMember->expand( $domain, $query, $owner );
     }
     my @sources = (
-        ( map { [ 'CTE', $_->{name}, $_->{join}{type} ] }
-              grep { defined $_->{join} } @{ $query->ctes } ),
-        ( map { [ 'values source', $_->{name}, $_->{join}{type} ] }
-              grep { defined $_->{join} } @{ $query->values_sources } ),
-        ( map { [ 'subquery join', @$_{qw(name type)} ] }
-              @{ $query->subqueries } ),
-        ( map { [ 'lateral join', @$_{qw(name type)} ] }
-              @{ $query->lateral_joins } ),
-        ( map { [ 'table function', @$_{qw(name type)} ] }
-              @{ $query->function_laterals } ),
-        ( map { [ 'JSON rowset', @$_{qw(name type)} ] }
-              @{ $query->json_rowsets } ),
-        ( map { [ 'array rowset', @$_{qw(name type)} ] }
-              @{ $query->array_rowsets } ),
+        (
+            map  { [ 'CTE', $_->{name}, $_->{join}{type} ] }
+            grep { defined $_->{join} } @{ $query->ctes }
+        ),
+        (
+            map  { [ 'values source', $_->{name}, $_->{join}{type} ] }
+            grep { defined $_->{join} } @{ $query->values_sources }
+        ),
+        (
+            map { [ 'subquery join', @$_{qw(name type)} ] }
+              @{ $query->subqueries }
+        ),
+        (
+            map { [ 'lateral join', @$_{qw(name type)} ] }
+              @{ $query->lateral_joins }
+        ),
+        (
+            map { [ 'table function', @$_{qw(name type)} ] }
+              @{ $query->function_laterals }
+        ),
+        (
+            map { [ 'JSON rowset', @$_{qw(name type)} ] }
+              @{ $query->json_rowsets }
+        ),
+        (
+            map { [ 'array rowset', @$_{qw(name type)} ] }
+              @{ $query->array_rowsets }
+        ),
     );
     for my $source (@sources) {
         my ( $part, $name, $type ) = @$source;
@@ -371,9 +394,8 @@ sub require_predicate_rows {
     require Selecto::SQL;
     my $compiler = bless {}, 'Selecto::SQL';
     $compiler->{_query_sources} = $compiler->_query_sources( $domain, $query );
-    for my $path (
-        $compiler->_referenced_associations( $query, undef, $domain )
-      )
+    for
+      my $path ( $compiler->_referenced_associations( $query, undef, $domain ) )
     {
         my $association = $domain->resolve_association($path)->{association};
         _refuse_part( 'association', $path )
@@ -387,8 +409,10 @@ sub _aggregates {
     my ($node) = @_;
     return 1 if Selecto::QueryPolicy::_aggregates($node);
     return scalar grep { _aggregates($_) } @$node if ref($node) eq 'ARRAY';
-    return scalar grep { _aggregates($_) } values %$node if ref($node) eq 'HASH';
-    return blessed($node)
+    return scalar grep { _aggregates($_) } values %$node
+      if ref($node) eq 'HASH';
+    return
+         blessed($node)
       && $node->isa('Selecto::Expression')
       && $node->kind !~ /\Arelated_(?:collection|rows)\z/
       && _aggregates( $node->arguments );
@@ -579,11 +603,11 @@ sub source_metadata {
     return \%metadata;
 }
 
-sub domain_name           { return $_[0]->{domain_name}; }
-sub root_relation         { return $_[0]->{root_relation}; }
-sub primary_key           { return $_[0]->{primary_key}; }
-sub domain_fingerprint    { return $_[0]->{domain_fingerprint}; }
-sub predicate             { return $_[0]->{predicate}; }
+sub domain_name        { return $_[0]->{domain_name}; }
+sub root_relation      { return $_[0]->{root_relation}; }
+sub primary_key        { return $_[0]->{primary_key}; }
+sub domain_fingerprint { return $_[0]->{domain_fingerprint}; }
+sub predicate          { return $_[0]->{predicate}; }
 
 # The part of the predicate that the host requires, undef without one: the
 # domain's required predicate and what limits the query's engine. Its text

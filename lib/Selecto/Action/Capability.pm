@@ -42,7 +42,9 @@ sub authorize {
         { status => 'hidden', phase => "$phase", capability => "$capability" },
     ) unless ref($resolver) eq 'CODE';
 
-    my $raw = Selecto::DieScope::host($resolver, $request, $options{context} // {}, \%options);
+    my $raw =
+      Selecto::DieScope::host( $resolver, $request, $options{context} // {},
+        \%options );
     $raw = $raw->[1] if ref($raw) eq 'ARRAY' && @$raw == 2 && $raw->[0] eq 'ok';
     my $decision = _normalize( $raw, "$capability" );
     return $decision if $decision->{status} eq 'enabled';

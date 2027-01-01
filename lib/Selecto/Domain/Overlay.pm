@@ -3,13 +3,13 @@ package Selecto::Domain::Overlay;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util                qw(blessed);
-use Selecto::Domain             ();
-use Selecto::Domain::Check      ();
-use Selecto::Domain::V3::Check  ();
-use Selecto::Domain::V3::Decode ();
+use Scalar::Util                 qw(blessed);
+use Selecto::Domain              ();
+use Selecto::Domain::Check       ();
+use Selecto::Domain::V3::Check   ();
+use Selecto::Domain::V3::Decode  ();
 use Selecto::Domain::V3::Overlay ();
-use Selecto::Error              ();
+use Selecto::Error               ();
 
 sub compose {
     my ( $class, $base, @overlays ) = @_;
@@ -27,14 +27,16 @@ sub compose {
         $base_doc = Selecto::Domain::V3::Decode->copy($base);
     }
     else {
-        Selecto::Error->throw( 'invalid_domain', 'base domain must be a Selecto::Domain, hash, or JSON string' );
+        Selecto::Error->throw( 'invalid_domain',
+            'base domain must be a Selecto::Domain, hash, or JSON string' );
     }
 
     my @ov_docs;
     for my $i ( 0 .. $#overlays ) {
         my $ov = $overlays[$i];
         $ov = $ov->overlay if blessed($ov) && $ov->can('overlay');
-        $ov = Selecto::Domain::V3::Decode->decode($ov) if defined($ov) && !ref($ov);
+        $ov = Selecto::Domain::V3::Decode->decode($ov)
+          if defined($ov) && !ref($ov);
         Selecto::Error->throw(
             'invalid_domain_overlay',
             'Selecto domain overlays must be objects',
@@ -43,8 +45,9 @@ sub compose {
         push @ov_docs, $ov;
     }
 
-    my ( $composed, $findings ) = Selecto::Domain::V3::Overlay->compose( $base_doc, @ov_docs );
-    if ( @$findings ) {
+    my ( $composed, $findings ) =
+      Selecto::Domain::V3::Overlay->compose( $base_doc, @ov_docs );
+    if (@$findings) {
         my $first = $findings->[0];
         Selecto::Error->throw(
             $first->{code},
@@ -53,14 +56,15 @@ sub compose {
                 code    => $first->{code},
                 reason  => $first->{code},
                 pointer => $first->{pointer},
-                path    => Selecto::Domain::Check::_pointer_to_path( $first->{pointer} ),
-                errors  => $findings,
+                path    =>
+                  Selecto::Domain::Check::_pointer_to_path( $first->{pointer} ),
+                errors => $findings,
             }
         );
     }
 
-    my $domain   = Selecto::Domain->parse($composed);
-    my $warnings = Selecto::Domain::V3::Check->warnings($composed);
+    my $domain      = Selecto::Domain->parse($composed);
+    my $warnings    = Selecto::Domain::V3::Check->warnings($composed);
     my $diagnostics = {
         errors        => [],
         warnings      => $warnings,

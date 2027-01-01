@@ -14,7 +14,8 @@ use Selecto::Limits ();
 my $LIMITS = Selecto::Limits->new;
 my %BOOL   = map { $_ => 1 }
   qw(JSON::PP::Boolean JSON::XS::Boolean Types::Serialiser::Boolean);
-my %SITE = map { $_ => 1 } qw(select filter order order_by group group_by join lateral table);
+my %SITE = map { $_ => 1 }
+  qw(select filter order order_by group group_by join lateral table);
 my @DEFAULTS =
   qw(default_selected required_selected required_filters required_order_by required_group_by);
 my %COMPARATOR = map { $_ => 1 }
@@ -344,7 +345,8 @@ sub _joins {
     my @ids = keys %$joins ? sort keys %$joins : sort keys %$associations;
     for my $id (@ids) {
         _work($state);
-        my $join        = keys %$joins ? _object( $state, $joins->{$id}, [ @$path, $id ] ) : {};
+        my $join =
+          keys %$joins ? _object( $state, $joins->{$id}, [ @$path, $id ] ) : {};
         my $association = $associations->{$id};
         next unless ref($association) eq 'HASH';
         my ( $target, $tkey );
@@ -455,12 +457,14 @@ sub _selector {
 
 my %V3_FILTER_OP = map { $_ => 1 }
   qw(eq ne neq gt gte lt lte in not_in contains starts_with ends_with like ilike between
-     is_null not_null array_contains array_overlap array_contained json_contains exists);
+  is_null not_null array_contains array_overlap array_contained json_contains exists);
 
 sub _filter {
     my ( $state, $filter, $path ) = @_;
     _work($state);
-    unless ( ref($filter) eq 'ARRAY' && ( @$filter == 2 || @$filter == 3 || @$filter == 4 ) ) {
+    unless ( ref($filter) eq 'ARRAY'
+        && ( @$filter == 2 || @$filter == 3 || @$filter == 4 ) )
+    {
         _error( $state, 'invalid_query_filter', $path );
         return;
     }
@@ -473,7 +477,10 @@ sub _filter {
     elsif ( @$filter == 2 && _name($head) && $head eq 'not' ) {
         _filter( $state, $second, [ @$path, 'not' ] );
     }
-    elsif ( @$filter == 2 && _name($head) && ( $head eq 'is_null' || $head eq 'not_null' ) ) {
+    elsif ( @$filter == 2
+        && _name($head)
+        && ( $head eq 'is_null' || $head eq 'not_null' ) )
+    {
         _selector( $state, $second, 'filter', [ @$path, 1 ] );
     }
     elsif ( @$filter == 2 && _name($head) && $head eq 'exists' ) {
@@ -482,7 +489,10 @@ sub _filter {
     elsif ( @$filter == 3 && _name($head) && $head eq 'exists' ) {
         return;
     }
-    elsif ( ( @$filter == 3 || @$filter == 4 ) && _name($head) && $V3_FILTER_OP{$head} ) {
+    elsif ( ( @$filter == 3 || @$filter == 4 )
+        && _name($head)
+        && $V3_FILTER_OP{$head} )
+    {
         _selector( $state, $second, 'filter', [ @$path, 1 ] );
     }
     elsif ( @$filter == 2 ) {

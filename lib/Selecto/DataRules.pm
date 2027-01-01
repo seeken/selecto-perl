@@ -23,7 +23,7 @@ use Scalar::Util             qw(blessed refaddr reftype);
 our $SCHEMA = 'selecto.data_rules.v1';
 my $_XS_AVAILABLE   = Selecto::XS->available;
 my $_ORIG_NORMALIZE = \&_normalize;
-my %BOOLEAN = map { $_ => 1 }
+my %BOOLEAN         = map { $_ => 1 }
   qw(JSON::PP::Boolean JSON::XS::Boolean Types::Serialiser::Boolean);
 
 # Storable may turn an NV-only 1.0 into an IV, or an exact unsigned IV into
@@ -37,7 +37,10 @@ sub _copy_plain {
         'operation budget requires Selecto::Limits' )
       unless blessed($limits) && $limits->isa('Selecto::Limits');
 
-    if ( $_XS_AVAILABLE && defined($value) && ref($limits) eq 'Selecto::Limits' ) {
+    if (   $_XS_AVAILABLE
+        && defined($value)
+        && ref($limits) eq 'Selecto::Limits' )
+    {
         my $xs_copy = Selecto::XS::copy_plain_fast(
             $value,
             $limits->{max_expression_nodes},
@@ -452,9 +455,9 @@ sub parse {
                   || ( defined($condition)
                     && _needs_post_norm_preflight($condition) ) ? 1 : 0;
                 $bindings{$id} = {
-                    enforcement               => $entry->{enforcement} // 'required',
-                    subject                   => $subject_record,
-                    subject_key               => _stable($subject_record),
+                    enforcement => $entry->{enforcement} // 'required',
+                    subject     => $subject_record,
+                    subject_key => _stable($subject_record),
                     needs_post_norm_preflight => $needs_post_norm,
                     operations                => [@$ops],
                     rule                      => $rule,
@@ -502,7 +505,7 @@ sub parse {
 # pre-deduplicated normalizer plans so evaluation never scans or greps over all
 # bindings per subject.
 sub _build_buckets {
-    my ($self) = @_;
+    my ($self)   = @_;
     my $bindings = $self->{bindings};
     my $sorted   = $self->{sorted_binding_ids};
     my %buckets;
@@ -544,11 +547,13 @@ sub _build_buckets {
 
 sub _bucket_for {
     my ( $self, $request, $related_only ) = @_;
-    return undef if $related_only || ref( $request->{written_fields} ) eq 'HASH';
-    my $buckets = $BUCKETS{$self} // $self->_build_buckets;
+    return
+      if $related_only || ref( $request->{written_fields} ) eq 'HASH';
+    my $buckets = $BUCKETS{$self}       // $self->_build_buckets;
     my $stage   = $request->{stage}     // '';
     my $op      = $request->{operation} // '';
-    my $key     = $stage eq 'action_input'
+    my $key =
+      $stage eq 'action_input'
       ? "$stage\0" . ( $request->{action} // '' ) . "\0$op"
       : "$stage\0$op";
     return $buckets->{$key} // { ids => [], norms => [] };
@@ -564,7 +569,8 @@ sub evaluate {
         return $res if defined $res;
     }
     my ( $self, %request ) = @_;
-    my $target = tied(%$self) ? Selecto::Domain::Loaded::_raw_read_view($self) : $self;
+    my $target =
+      tied(%$self) ? Selecto::Domain::Loaded::_raw_read_view($self) : $self;
     if (   $_XS_AVAILABLE
         && !$PROOF_WORK
         && !defined( $request{limits} )
@@ -631,13 +637,14 @@ sub _preflight_subject {
     )->check_tree( $subject, label => 'rule subject' )
       unless $copied;
     my $bucket = $self->_bucket_for( $request, 0 );
-    my $ids = $bucket ? $bucket->{ids} : undef;
+    my $ids    = $bucket ? $bucket->{ids} : undef;
     if ($ids) {
         my $bindings = $self->{bindings};
         my $defs     = $self->{definitions};
         for my $id (@$ids) {
             my $binding = $bindings->{$id};
-            my ( $value, $present ) = _at( $subject, $binding->{subject}{path} );
+            my ( $value, $present ) =
+              _at( $subject, $binding->{subject}{path} );
             Selecto::RuleTest::check_value( $value, $limits, $work );
             Selecto::RuleTest->preflight(
                 $defs->{ $binding->{rule}{id} }{prepared},
@@ -650,7 +657,8 @@ sub _preflight_subject {
     else {
         for my $binding ( values %{ $self->{bindings} } ) {
             next unless _applies( $binding, $request, $self );
-            my ( $value, $present ) = _at( $subject, $binding->{subject}{path} );
+            my ( $value, $present ) =
+              _at( $subject, $binding->{subject}{path} );
             Selecto::RuleTest::check_value( $value, $limits, $work );
             Selecto::RuleTest->preflight(
                 $self->{definitions}{ $binding->{rule}{id} }{prepared},
@@ -754,7 +762,8 @@ sub _evaluate_request {
           unless ref($error)
           && $error->can('code')
           && $error->code eq 'evaluation_limit';
-        my ($id) = sort grep { _applies( $self->{bindings}{$_}, \%request, $self ) }
+        my ($id) =
+          sort grep { _applies( $self->{bindings}{$_}, \%request, $self ) }
           keys %{ $self->{bindings} };
         return $self->_envelope( 'error', {}, [], [], 'evaluation_limit', $id );
     }
@@ -789,7 +798,8 @@ sub _evaluate_request {
         for my $id (@$norm_ids_ref) {
             my $binding = $self->{bindings}{$id};
             next unless my $normalizer = $binding->{normalizer};
-            my $key = $binding->{subject_key} //= _stable( $binding->{subject} );
+            my $key = $binding->{subject_key} //=
+              _stable( $binding->{subject} );
             next if !$bucket && $normalizations{$key}++;
             my ( $value, $present ) =
               _at( $normalized, $binding->{subject}{path} );
@@ -852,7 +862,8 @@ sub _evaluate_request {
                 $value, $present, $limits, $work, $normalized, $path );
             if (
                 $has_norm_errors
-                && ( my $error = $normalization_errors{
+                && (
+                    my $error = $normalization_errors{
                         $binding->{subject_key} //=
                           _stable( $binding->{subject} )
                     }
@@ -916,10 +927,8 @@ sub _binding_touches_written {
     my $root = $binding->{subject}{path};
     return 1 if ref($root) eq 'ARRAY' && @$root && $written->{ $root->[0] };
     return 1 unless $self;
-    for my $prepared (
-        $self->{definitions}{ $binding->{rule}{id} }{prepared},
-        $binding->{prepared_condition} // ()
-      )
+    for my $prepared ( $self->{definitions}{ $binding->{rule}{id} }{prepared},
+        $binding->{prepared_condition} // () )
     {
         next unless defined $prepared;
         for my $dep ( @{ Selecto::RuleTest->dependencies($prepared) } ) {
@@ -941,16 +950,21 @@ sub _applies {
       && ( $binding->{subject}{action} // '' ) ne ( $request->{action} // '' );
     my $named     = $binding->{operations};
     my $operation = $request->{operation} // '';
-    my $op_match  = !@$named
+    my $op_match =
+         !@$named
       || ( grep { $_ eq $operation } @$named )
-      || ( $operation eq 'upsert' && $stage ne 'action_input'
+      || ( $operation eq 'upsert'
+        && $stage ne 'action_input'
         && ( grep { $_ eq 'insert' || $_ eq 'update' } @$named ) );
     return 0 unless $op_match;
+
     if (   $operation eq 'update'
         && $stage ne 'action_input'
         && ref( $request->{written_fields} ) eq 'HASH' )
     {
-        return 0 unless _binding_touches_written( $self, $binding, $request->{written_fields} );
+        return 0
+          unless _binding_touches_written( $self, $binding,
+            $request->{written_fields} );
     }
     return 1;
 }
@@ -962,7 +976,11 @@ sub consumed_paths {
         stage     => $stage,
         operation => $operation,
         action    => $action,
-        ( ref($written_fields) eq 'HASH' ? ( written_fields => $written_fields ) : () ),
+        (
+            ref($written_fields) eq 'HASH'
+            ? ( written_fields => $written_fields )
+            : ()
+        ),
     };
     for my $binding ( values %{ $self->{bindings} } ) {
         next unless _applies( $binding, $req, $self );
@@ -989,7 +1007,11 @@ sub applicable_paths {
         stage     => $stage,
         operation => $operation,
         action    => $action,
-        ( ref($written_fields) eq 'HASH' ? ( written_fields => $written_fields ) : () ),
+        (
+            ref($written_fields) eq 'HASH'
+            ? ( written_fields => $written_fields )
+            : ()
+        ),
     };
     return [
         map  { [ @{ $_->{subject}{path} } ] }
@@ -1149,8 +1171,7 @@ sub _decimal {
     Selecto::ExactMath->rational($v);
 }
 
-my $STABLE_JSON =
-  Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1);
+my $STABLE_JSON = Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1);
 my $CANONICAL_JSON =
   Cpanel::JSON::XS->new->canonical(1)->utf8(1)->allow_nonref(1);
 

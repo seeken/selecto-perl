@@ -4,7 +4,7 @@ use strict;
 use warnings;
 use Math::BigInt;
 use Selecto::ExactMath ();
-use Selecto::Error ();
+use Selecto::Error     ();
 use overload '""' => sub { ${ $_[0] } }, fallback => 1;
 
 sub new {

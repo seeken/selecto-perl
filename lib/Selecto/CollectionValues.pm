@@ -19,7 +19,7 @@ sub mode {
     my ( $class, $adapter, %options ) = @_;
     return { export => 1 } if $options{export_scalars};
     my $canonical =
-         !$adapter->supports('canonical_values') ? 1
+       !$adapter->supports('canonical_values') ? 1
       : $adapter->can('_canonical_requested')
       ? $adapter->_canonical_requested(%options)
       : $options{canonical_values};
@@ -77,7 +77,7 @@ sub _member {
     my ( $value, $spec, $mode ) = @_;
     return _collection( $value, $spec->{collection}, $mode )
       if $spec->{collection};
-    return undef unless defined $value;
+    return unless defined $value;
     my $type = $spec->{type} // '';
     if ( $type eq 'boolean' ) {
         return $value

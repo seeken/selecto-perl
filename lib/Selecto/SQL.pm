@@ -1,7 +1,7 @@
 package Selecto::SQL;
 
 use Selecto::TenantLimits ();
-use Selecto::DieScope ();
+use Selecto::DieScope     ();
 use Mojo::Base 'Selecto::Adapter';
 use JSON::PP                      ();
 use Cpanel::JSON::XS              ();
@@ -22,11 +22,11 @@ use Selecto::OperationBudget      ();
 use Selecto::QueryBinding         ();
 use Selecto::QueryEnforcement     ();
 use Selecto::ConfiguredDomain     ();
-use Selecto::SQL::Keywords       ();
+use Selecto::SQL::Keywords        ();
 use Selecto::Statement            ();
 use Selecto::Stream               ();
 use Selecto::Write                ();
-use Selecto::Write::ParentTenant   ();
+use Selecto::Write::ParentTenant  ();
 use Selecto::Write::Expression    ();
 use Selecto::Write::Authorization ();
 use Selecto::Write::Capabilities  ();
@@ -58,7 +58,8 @@ has 'query_budget_progress_handler';
 # session, the compiling engine, the admitted query, a server version cache),
 # so a caller can never preset them.
 sub new {
-    return Selecto::DieScope::selecto(\&new, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&new,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $class, @args ) = @_;
     my %args = @args == 1 && ref( $args[0] ) eq 'HASH' ? %{ $args[0] } : @args;
@@ -71,32 +72,38 @@ sub new {
 
 # Dynamically scoped request context; SQL state is always transaction-local.
 sub with_db_context {
-    return Selecto::DieScope::selecto(\&with_db_context, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&with_db_context,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
-    my ($self, $context, $work) = @_;
-    Selecto::Error->throw('invalid_db_context', 'with_db_context needs a callback')
+    my ( $self, $context, $work ) = @_;
+    Selecto::Error->throw( 'invalid_db_context',
+        'with_db_context needs a callback' )
       unless ref($work) eq 'CODE';
-    my $checked = Selecto::DBContext->validate($self, $context);
+    my $checked = Selecto::DBContext->validate( $self, $context );
     local $self->{_selecto_db_context} = $checked;
     return Selecto::DieScope::host($work);
 }
 
 sub _execution_db_context {
     my ($self) = @_;
-    my $context = Selecto::DBContext->validate($self, $self->{_selecto_db_context});
-    Selecto::DBContext->bind_tenant($self, $context, $self->{_selecto_db_tenant});
+    my $context =
+      Selecto::DBContext->validate( $self, $self->{_selecto_db_context} );
+    Selecto::DBContext->bind_tenant( $self, $context,
+        $self->{_selecto_db_tenant} );
     return $context;
 }
 
 sub query_budget_supported {
-    return Selecto::DieScope::selecto(\&query_budget_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&query_budget_supported,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     require Selecto::QueryBudget;
     return Selecto::QueryBudget->supported( $_[0] );
 }
 
 sub begin_query_budget {
-    return Selecto::DieScope::selecto(\&begin_query_budget, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&begin_query_budget,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, %options ) = @_;
     require Selecto::QueryBudget;
@@ -154,22 +161,19 @@ sub _name_speller {
           && !$Selecto::SQL::Keywords::WORDS{$name}
           ? $name
           : $quote->( $self, $name );
+
         # Bounded: hosts may choose aliases without limit.
         $spelling{$name} = $spelled
           if $name !~ /[^\x00-\x7F]/ && keys(%spelling) < 4096;
         return $spelled;
     };
     my $dialect = caller();
-    my $qslot   = do { no strict 'refs'; no warnings 'once'; \*{"${dialect}::quote_identifier"} };
     return Sub::Util::set_subname(
         $dialect . '::_sql_name',
         sub {
             return $_[0]->quote_identifier( $_[1] )
-              unless (
-                ref( $_[0] ) eq $dialect
-                && ( ( *{$qslot}{CODE} // \&quote_identifier ) == $quote )
-              )
-              || ( UNIVERSAL::can( $_[0], 'quote_identifier' ) // 0 ) == $quote;
+              unless ( UNIVERSAL::can( $_[0], 'quote_identifier' ) // 0 ) ==
+              $quote;
             return $quote->(@_) if ref $_[1];
             return $spelling{ $_[1] // '' } // $spell->(@_);
         }
@@ -184,16 +188,24 @@ sub read_clock {
     $self->_note_read_clock;
     require Selecto::AsOf;
     require DateTime::TimeZone;
-    return {timezone => $options{timezone} // $options{default_timezone}
-        // $self->default_timezone // 'UTC', today => '2000-01-01'}
+    return {
+        timezone => $options{timezone} // $options{default_timezone}
+          // $self->default_timezone // 'UTC',
+        today => '2000-01-01'
+      }
       if $self->{_selecto_clock_preflight};
     my $zone = $options{timezone} // $options{default_timezone}
       // $self->default_timezone;
-    my $today = $options{today} // $self->today;
+    my $today  = $options{today} // $self->today;
     my $active = $self->{_selecto_read_clock};
-    return {%$active} if ref($active) eq 'HASH' && defined($active->{today})
-      && (!defined($zone) || $zone eq $active->{timezone})
-      && (!defined($today) || Selecto::AsOf->date($today, $active->{timezone}) eq $active->{today});
+    return {%$active}
+      if ref($active) eq 'HASH'
+      && defined( $active->{today} )
+      && ( !defined($zone) || $zone eq $active->{timezone} )
+      && ( !defined($today)
+        || Selecto::AsOf->date( $today, $active->{timezone} ) eq
+        $active->{today} );
+
     if ( defined $zone ) {
         Selecto::Error->throw( 'invalid_query',
             'timezone must be a valid IANA timezone name' )
@@ -202,7 +214,7 @@ sub read_clock {
     else {
         my $iana = ( $options{timezones} // $self->read_timezones ) eq 'iana';
         $zone = 'UTC';
-        if ( $iana ) {
+        if ($iana) {
             my $sql    = $self->_read_clock_sql($iana);
             my $sample = sub {
                 my @row;
@@ -286,7 +298,7 @@ sub compile {
       if $SIG{__DIE__};
     my ( $self, $domain, $query ) = @_;
     $self->_assert_connection_usable;
-    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($self);
+    local $Selecto::ReadScope::READ   = Selecto::ReadScope::frame($self);
     local $self->{_source_expansions} = $self->{_source_expansions} // {};
     local $self->{_source_budget}     = $self->{_source_budget}
       // Selecto::OperationBudget->new(
@@ -311,7 +323,8 @@ sub compile {
       if $top && !$self->{_selecto_compile_engine};
 
     # An engine has replaced the path aliases of its query.
-    $query = Selecto::PathAliases->request( $domain, $query,
+    $query =
+      Selecto::PathAliases->request( $domain, $query,
         $self->{_selecto_compile_limits} )
       if $top && !$self->{_selecto_compile_engine};
 
@@ -347,7 +360,7 @@ sub _hold_nested_rows {
     $query = $self->_expand_query( $domain, $query );
     my $spec = $query->retarget_spec;
     return
-      unless @{ $query->set_operations }
+         unless @{ $query->set_operations }
       || $query->_nests
       || $spec && Selecto::Expression->quantified_sources( $spec->{context} );
     require Selecto::NestedRows;
@@ -393,7 +406,7 @@ sub _compile_without_clock {
             map {
                 ( $_ => ( $before{$_} // 0 ) +
                       ( $budget->{expanded}{$_} // 0 ) -
-                      ( $already{$_}            // 0 ) )
+                      ( $already{$_} // 0 ) )
             } keys %{ $budget->{counts} }
           }
           unless $kept;
@@ -425,8 +438,8 @@ sub _compile_with_clock {
       $top ? $query->as_of : $self->{_selecto_as_of};
     if ( $top && defined $self->{_selecto_as_of} ) {
         require Selecto::AsOf;
-        $self->{_selecto_as_of} = Selecto::AsOf->resolve(
-            $self->{_selecto_as_of}, $query->timezone );
+        $self->{_selecto_as_of} =
+          Selecto::AsOf->resolve( $self->{_selecto_as_of}, $query->timezone );
     }
 
     local $self->{_selecto_relation_sink} =
@@ -452,7 +465,12 @@ sub _compile_with_clock {
     # Selecto::Engine::compile admits these parameters itself, with the same
     # limits, code and label, as soon as this returns. A statement compiled
     # without a clock may be discarded instead, and refuses before the sample.
-    if ( !( _engine_admitted( $self, $query ) && !$self->{_selecto_clock_probe} ) ) {
+    if (
+        !(
+            _engine_admitted( $self, $query ) && !$self->{_selecto_clock_probe}
+        )
+      )
+    {
         $self->admit_parameters(
             Selecto::OperationBudget->new(
                 limits => $self->{_selecto_compile_limits},
@@ -492,7 +510,8 @@ sub _admit_zoned {
     $bytes += do { use bytes; length($zone) };
     $self->{_selecto_admitted_query} = $zoned
       if $host_calls == $Selecto::DieScope::HOST_CALLS
-      && $bytes + 64 <= $self->{_selecto_compile_limits}->get('max_state_bytes');
+      && $bytes + 64 <=
+      $self->{_selecto_compile_limits}->get('max_state_bytes');
     return;
 }
 
@@ -505,10 +524,14 @@ sub _compile_query {
     $query = Selecto::QueryPolicy->apply(
         $domain, $query,
         $self->{_selecto_compile_limits},
-        capabilities => $self->{_selecto_caller_capabilities}
-          // ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] ),
+        capabilities => $self->{_selecto_caller_capabilities} // (
+              $domain->can('caller_capabilities')
+            ? $domain->caller_capabilities
+            : []
+        ),
     );
-    my $bytes = _engine_admitted( $self, $query )
+    my $bytes =
+      _engine_admitted( $self, $query )
       ? 0
       : Selecto::OperationBudget->new(
         limits => $self->{_selecto_compile_limits},
@@ -532,7 +555,8 @@ sub _compile_query {
     # and paid for. A statement inside it does not see them here.
     my $kept = $self->{_selecto_kept_limits} // {};
     local $self->{_selecto_kept_limits};
-    local $self->{_selecto_statement_limits} = $self->{_selecto_statement_limits}
+    local $self->{_selecto_statement_limits} =
+      $self->{_selecto_statement_limits}
       // ( $kept->{limits} //= $self->_statement_limits( $domain, $query ) );
     Selecto::Error->throw( 'invalid_query',
         'row locks cannot be combined with set operations' )
@@ -559,7 +583,7 @@ sub _compile_query {
     local $self->{_selecto_enclosing} = $self->{_selecto_enclosing};
     local $self->{_selecto_operands};
     my @beside = $self->_limits_beside( $domain, $query );
-    my $root = $domain;
+    my $root   = $domain;
     if ( @domains > 1 || @{ $beside[0] } ) {
         my $around = $self->{_selecto_enclosing} // [];
         $self->{_selecto_enclosing} =
@@ -575,11 +599,14 @@ sub _compile_query {
           if defined( $domain->tenant_field )
           && !defined( $domain->{_read_prefix} )
           && !Selecto::TenantLimits->limits($domain);
-        $domain = $self->_bounded_source_domain( $root, $domain,
-            'the first query of a set operation', $beside[0] );
+        $domain =
+          $self->_bounded_source_domain( $root, $domain,
+            'the first query of a set operation',
+            $beside[0] );
     }
     local $self->{_selecto_beside} = $beside[0];
-    local $self->{_selecto_instant_selection} = $self->{_selecto_instant_selection}
+    local $self->{_selecto_instant_selection} =
+      $self->{_selecto_instant_selection}
       // $self->_unlike_selections( $domain, $query );
     my $left    = $self->_compile_single( $domain, $query->_set_base_query );
     my $sql     = $left->sql;
@@ -596,7 +623,8 @@ sub _compile_query {
         # INTERSECT is mixed with UNION or EXCEPT). Preserve the immutable
         # builder's left-to-right operation order by making each completed
         # compound an explicit derived-table operand before the next edge.
-        $sql = $self->_derived_operand_sql( $sql,
+        $sql =
+          $self->_derived_operand_sql( $sql,
             '__selecto_set_left_' . ( $index + 1 ) )
           if $index > 0;
         my $operand_domain = $domain;
@@ -624,7 +652,8 @@ sub _compile_query {
           _value_key( $right->{_selecto_collections} );
         my $right_sql =
           $self->_shift_placeholders( $right->sql, scalar @params );
-        $right_sql = $self->_derived_operand_sql( $right_sql,
+        $right_sql =
+          $self->_derived_operand_sql( $right_sql,
             '__selecto_set_right_' . ( $index + 1 ) )
           if @{ $operation->{query}->set_operations }
           || $right_sql =~ /\AWITH\b/
@@ -649,9 +678,11 @@ sub _compile_query {
                 [ $operand_domain, $operation->{query} ]
             );
             if (@tenants) {
-                $sql = $self->_exact_operand_sql( $sql, $columns, 'left', $index + 1, @tenants );
-                $right_sql = $self->_exact_operand_sql( $right_sql, $right->columns, 'right',
+                $sql = $self->_exact_operand_sql( $sql, $columns, 'left',
                     $index + 1, @tenants );
+                $right_sql =
+                  $self->_exact_operand_sql( $right_sql, $right->columns,
+                    'right', $index + 1, @tenants );
             }
         }
         my $keyword =
@@ -687,9 +718,7 @@ sub _compile_query {
                 ', ',
                 map {
                     $self->_null_ordered_term(
-                        "$set."
-                          . $self->_sql_name(
-                            $columns->[ $_->[0] - 1 ] ),
+                        "$set." . $self->_sql_name( $columns->[ $_->[0] - 1 ] ),
                         $_->[1]
                     )
                 } @terms
@@ -724,7 +753,11 @@ sub _exact_operand_sql {
         ( $exact{$_} ? $self->_exact_text_sql($column) : $column ) . ' AS '
           . $self->_sql_name( $columns->[$_] )
     } 0 .. $#$columns;
-    return 'SELECT ' . join( ', ', @columns ) . " FROM ($sql) AS " . $self->_sql_name($name);
+    return
+        'SELECT '
+      . join( ', ', @columns )
+      . " FROM ($sql) AS "
+      . $self->_sql_name($name);
 }
 
 # A text that compares by its bytes, whatever the collation of its column is.
@@ -749,8 +782,7 @@ sub _cte_names_reach_operand {
         limits => $self->{_source_budget}->limits,
         code   => 'invalid_query'
     );
-    return
-      scalar grep { $named{$_} }
+    return scalar grep { $named{$_} }
       keys %{ $self->_physical_relations( $domain, $operation->{query} ) };
 }
 
@@ -783,10 +815,14 @@ sub _operand_domains {
 sub _check_operand_types {
     my ( $self, $left_domain, $left, $right_domain, $right ) = @_;
     $right = Selecto::QueryPolicy->apply(
-        $right_domain, $right,
+        $right_domain,
+        $right,
         $self->{_selecto_compile_limits},
-        capabilities => $self->{_selecto_caller_capabilities}
-          // ( $right_domain->can('caller_capabilities') ? $right_domain->caller_capabilities : [] ),
+        capabilities => $self->{_selecto_caller_capabilities} // (
+              $right_domain->can('caller_capabilities')
+            ? $right_domain->caller_capabilities
+            : []
+        ),
     );
     my ( $selected, $operand ) = ( $left->selections, $right->selections );
     $left_domain  = _selection_domain( $left_domain,  $left );
@@ -842,7 +878,7 @@ sub _operand_class {
     return 'number'
       if $kind =~
 /\A(?:count(?:_field|_distinct|_bucket)?|sum|sum_zero|avg|(?:stddev|var)_(?:samp|pop)|true_count|false_count|true_percentage|ratio_of_sums)\z/;
-    return undef;
+    return;
 }
 
 sub _type_class {
@@ -865,8 +901,8 @@ sub _same_operand_class {
     my ( $left, $right ) = @_;
     return 1 if !defined($left) || !defined($right) || $left eq $right;
     return 1
-      if $left eq 'timestamp' && $right =~ /\A(?:instant|naive)\z/
-      || $right eq 'timestamp' && $left =~ /\A(?:instant|naive)\z/;
+      if $left eq 'timestamp'  && $right =~ /\A(?:instant|naive)\z/
+      || $right eq 'timestamp' && $left  =~ /\A(?:instant|naive)\z/;
     return 0;
 }
 
@@ -875,7 +911,8 @@ sub _compile_single {
 
     # Set for the subquery an instant is compared with, and by position for a
     # joined query; not for its own sources and subqueries.
-    my $instants = delete( $options{instants} ) // $self->{_selecto_instant_selection};
+    my $instants = delete( $options{instants} )
+      // $self->{_selecto_instant_selection};
     local $self->{_selecto_instant_selection};
     return $self->_compile_retargeted( $domain, $query, %options,
         $instants ? ( instants => $instants ) : () )
@@ -891,13 +928,13 @@ sub _compile_single {
     local $self->{_selecto_tenant_owners} =
       { $self->{_root_alias} => $options{tenant_owner}
           // _root_tenant_owner( $domain, $self->{_root_alias} ) };
-    local $self->{_selecto_held_columns} = [
-        Selecto::TenantLimits->held_columns( $domain, $self->_engine_tenant ) ];
+    local $self->{_selecto_held_columns} =
+      [ Selecto::TenantLimits->held_columns( $domain, $self->_engine_tenant ) ];
     local $self->{_selecto_enclosing} =
       [ @{ $self->{_selecto_enclosing} // [] }, $domain ];
     $self->_assert_public_field( $domain->tenant_field );
     local $self->{_selecto_beside} = $self->{_selecto_statement_limits};
-    local $self->{_timezone}    = $query->timezone
+    local $self->{_timezone}       = $query->timezone
       // $self->{_selecto_read_clock}{timezone};
     local $self->{_read_prefix} = $domain->{_read_prefix};
     my $selections = $query->selections;
@@ -919,8 +956,11 @@ sub _compile_single {
     require Selecto::Domain::V3::QueryGuard;
     Selecto::Domain::V3::QueryGuard->enforce(
         $domain, $query, $sources,
-        $self->{_selecto_caller_capabilities}
-          // ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] )
+        $self->{_selecto_caller_capabilities} // (
+              $domain->can('caller_capabilities')
+            ? $domain->caller_capabilities
+            : []
+        )
     );
     my ( $with_sql, $cte_params ) =
       $self->_compile_cte_prefix( $query, $domain );
@@ -964,9 +1004,9 @@ sub _compile_single {
       $self->_append_values_ctes( $with_sql, \@params, $domain, $sources,
         $physical, \%cte_names, @association_paths, );
     require Selecto::Domain::V3::Derived;
-    $with_sql = Selecto::Domain::V3::Derived->append_derived_ctes(
-        $self, $with_sql, \@params, $domain, \@association_paths
-    );
+    $with_sql =
+      Selecto::Domain::V3::Derived->append_derived_ctes( $self, $with_sql,
+        \@params, $domain, \@association_paths );
     my @columns = map { $self->_selection_name($_) } @$selections;
     my ( %column_counts, %explicit_aliases );
 
@@ -988,12 +1028,14 @@ sub _compile_single {
     ) if @duplicate_columns;
 
     my $groups = $query->groups;
-    local $self->{_selecto_window_groups} = { map { _expression_key($_) => 1 } @$groups };
+    local $self->{_selecto_window_groups} =
+      { map { _expression_key($_) => 1 } @$groups };
     local $self->{_field_types}              = {};
     local $self->{_group_expression_sql}     = {};
     local $self->{_group_expression_kinds}   = {};
     local $self->{_group_expression_params}  = \@params;
     local $self->{_group_expression_digests} = {};
+
     if ( $self->_reuses_parameter_identity ) {
 
         # Compile governed group expressions before their consumers. This also
@@ -1002,7 +1044,8 @@ sub _compile_single {
         for my $group (@$groups) {
             local $self->{_suppress_field_timezone} =
               $self->{_suppress_field_timezone}
-              || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $group));
+              || ( $self->{_selecto_driver_values}
+                && _plain_instant_field( $domain, $group ) );
             my $group_sql =
               $self->_compile_expression( $domain, $group, \@params );
             $self->{_group_expression_sql}
@@ -1024,16 +1067,18 @@ sub _compile_single {
         my $collection;
         my $expression_sql = do {
             local $self->{_selecto_collection_out} = \$collection;
+
             # Typed consumers can request a plain instant's driver type and
             # precision. Calendar formats still localize explicitly.
             local $self->{_suppress_field_timezone} =
               $self->{_suppress_field_timezone}
-              || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $_));
-            ( ref($instants)
-                ? $instants->[ $selection_position - 1 ]
+              || ( $self->{_selecto_driver_values}
+                && _plain_instant_field( $domain, $_ ) );
+            (
+                ref($instants) ? $instants->[ $selection_position - 1 ]
                   && defined $self->_temporal_form( $domain, $_ )
-                : $instants )
-              ? $self->_compile_instant_sql( $domain, $_, \@params )
+                : $instants
+            ) ? $self->_compile_instant_sql( $domain, $_, \@params )
               : $self->_compile_selection_expression( $domain, $_, \@params,
                 \%compiled_selections, \%options, );
         };
@@ -1080,24 +1125,35 @@ sub _compile_single {
         my $edge = $domain->resolve_association($_)->{association};
         !$edge->target_owned_rows && $edge->join_type =~ /\A(?:right|full)\z/
     } grep { !/\./ } @association_paths;
-    my @right = grep { $domain->resolve_association($_)->{association}->join_type eq 'right' } @preserved;
+    my @right = grep {
+        $domain->resolve_association($_)->{association}->join_type eq 'right'
+    } @preserved;
     if (@preserved) {
         my ( @scope, @rest );
         _split_source_scope( $domain->required_predicate, \@scope, \@rest );
         $predicate = Selecto::QueryEnforcement::combine(
-            @rest ? Selecto::Expression->all(@rest) : undef, $query->predicate );
+            @rest ? Selecto::Expression->all(@rest) : undef,
+            $query->predicate );
+
         # Multiple RIGHT joins would discard one another's unmatched rows.
         # Require each match first, then preserve all targets with FULL joins.
-        push @scope, map { Selecto::Expression->exists($_) } @right if @right > 1;
+        push @scope, map { Selecto::Expression->exists($_) } @right
+          if @right > 1;
         if (@scope) {
-            my $where = join ' AND ', map { '(' . $self->_compile_expression( $domain, $_, \@params ) . ')' } @scope;
-            $root_sql = "(SELECT * FROM $root_sql AS " . $self->_sql_name( $self->_root_alias ) . " WHERE $where)";
+            my $where = join ' AND ', map {
+                '(' . $self->_compile_expression( $domain, $_, \@params ) . ')'
+            } @scope;
+            $root_sql =
+                "(SELECT * FROM $root_sql AS "
+              . $self->_sql_name( $self->_root_alias )
+              . " WHERE $where)";
         }
     }
 
     # SELECT placeholders precede JOIN placeholders, including nested joins.
     push @joins,
-      $self->_association_joins( $domain, \@association_paths, \@params, undef, @right > 1 );
+      $self->_association_joins( $domain, \@association_paths, \@params, undef,
+        @right > 1 );
     local $self->{_selecto_grouped};
     push @joins, @{ $self->_compile_cte_joins( $domain, $query, \@params ) };
     push @joins, @{ $self->_compile_values_joins( $domain, $query ) };
@@ -1110,7 +1166,8 @@ sub _compile_single {
     push @joins,
       @{ $self->_compile_array_rowsets( $domain, $query, \@params ) };
     push @joins,
-      map { ref($_) eq 'CODE' ? $_->( \@params ) : $_ } @{ $options{extra_joins} // [] };
+      map { ref($_) eq 'CODE' ? $_->( \@params ) : $_ }
+      @{ $options{extra_joins} // [] };
     my $sql =
         'SELECT '
       . join( ', ', @selection_sql )
@@ -1140,7 +1197,8 @@ sub _compile_single {
             $_->{outer},
             $_->{exact}
           )
-          : $self->_compile_storage_operand( $domain, $_->[0], \@params ) . ' = '
+          : $self->_compile_storage_operand( $domain, $_->[0], \@params )
+          . ' = '
           . $_->[1]
     } @{ $options{correlations} // [] };
     if (@predicates) {
@@ -1162,7 +1220,8 @@ sub _compile_single {
         map {
             local $self->{_suppress_field_timezone} =
               $self->{_suppress_field_timezone}
-              || ($self->{_selecto_driver_values} && _plain_instant_field($domain, $_));
+              || ( $self->{_selecto_driver_values}
+                && _plain_instant_field( $domain, $_ ) );
             my $key = _expression_key($_);
             $self->_reuses_parameter_identity
               && exists( $compiled_selections{$key} )
@@ -1170,8 +1229,8 @@ sub _compile_single {
                 $_, $byte_groups )
 
               # Its bound values would not be recognized as those selected.
-              : $_->kind eq 'first_match' && $selection_positions{$key}
-              ? $selection_positions{$key}
+              : $_->kind eq 'first_match'
+              && $selection_positions{$key} ? $selection_positions{$key}
               : $self->_compile_group_expression( $domain, $_, \@params,
                 $byte_groups )
         } @$groups
@@ -1216,12 +1275,10 @@ sub _compile_single {
             ) unless defined $position;
             $position . ' '
               . (
-                $_->[1] =~ /_nulls_/
-                ? _sql_order_direction( $_->[1] )
+                $_->[1] =~ /_nulls_/ ? _sql_order_direction( $_->[1] )
                 : uc( $_->[1] )
                   . (
-                    defined($single_grouping_position)
-                    ? ' NULLS LAST'
+                    defined($single_grouping_position) ? ' NULLS LAST'
                     : ' NULLS FIRST'
                   )
               );
@@ -1364,17 +1421,24 @@ sub _association_joins {
     }
     else {
         my %rank = ( inner => 0, left => 0, right => 1, full => 2 );
-        my %type = map { $_ => $domain->resolve_association($_)->{association}->join_type } @$paths;
+        my %type = map {
+            $_ => $domain->resolve_association($_)->{association}->join_type
+        } @$paths;
+
         # A mandatory child filters its parent before the parent is joined.
         # Keep ordinary left-only paths flat to avoid unnecessary join groups.
         my %group;
         for my $path (@$paths) {
             my $parent = $path;
             while ( $parent =~ s/\.[^.]+\z// && exists $type{$parent} ) {
+
                 # A row with no tenant column borrows the outer owner's
                 # alias. A parenthesized join cannot refer to that alias.
-                next if $domain->resolve_association($parent)->{association}->target_owned_rows;
-                $group{$parent} = 1 if $type{$path} ne 'left' || $rank{ $type{$parent} };
+                next
+                  if $domain->resolve_association($parent)->{association}
+                  ->target_owned_rows;
+                $group{$parent} = 1
+                  if $type{$path} ne 'left' || $rank{ $type{$parent} };
             }
         }
         for my $path (@$paths) {
@@ -1402,7 +1466,9 @@ sub _association_joins {
 
         # Owned rows have no independent scope. They cannot be shown
         # without the owner that proves whose rows they are.
-        if ( $association->target_owned_rows && keys %{ $self->{_selecto_scopes} // {} } ) {
+        if ( $association->target_owned_rows
+            && keys %{ $self->{_selecto_scopes} // {} } )
+        {
             $join_type = 'left'  if $join_type eq 'full';
             $join_type = 'inner' if $join_type eq 'right';
         }
@@ -1429,16 +1495,19 @@ sub _association_joins {
             @segments
           ? $self->_join_alias( join( '.', @segments ) )
           : $self->_root_alias;
-        my $target_alias = $self->_join_alias($path);
+        my $target_alias  = $self->_join_alias($path);
         my $with_children = sub {
             my ($source) = @_;
             return $source unless $nested{$path};
             $self->_own_tenant( $association, $parent_alias, $target_alias );
-            my @children = $self->_association_joins( $domain, $nested{$path}, $params );
+            my @children =
+              $self->_association_joins( $domain, $nested{$path}, $params );
             return '(' . join( ' ', $source, @children ) . ')';
         };
-        my $target_sql = $self->_association_source_sql($association) . ' AS ' . $self->_sql_name($target_alias);
-        $target_sql = $with_children->($target_sql) unless $join_type eq 'right' || $join_type eq 'full';
+        my $target_sql = $self->_association_source_sql($association) . ' AS '
+          . $self->_sql_name($target_alias);
+        $target_sql = $with_children->($target_sql)
+          unless $join_type eq 'right' || $join_type eq 'full';
         if ( my $through = $association->through ) {
             my $bridge_alias = $self->_through_alias($path);
             my @bridge_on;
@@ -1449,8 +1518,7 @@ sub _association_joins {
                 for my $bcol ( sort keys %{ $through->{to} } ) {
                     my $tcol = $through->{to}{$bcol};
                     push @target_on,
-                        $self->_qualified( $bridge_alias, $bcol )
-                      . ' = '
+                      $self->_qualified( $bridge_alias, $bcol ) . ' = '
                       . $self->_join_target_key(
                         $self->_qualified( $target_alias, $tcol ),
                         $through->{target_key_cast},
@@ -1462,7 +1530,9 @@ sub _association_joins {
                     $self->_qualified( $bridge_alias, $through->{related_key} )
                   . ' = '
                   . $self->_join_target_key(
-                    $self->_qualified( $target_alias, $association->related_key ),
+                    $self->_qualified(
+                        $target_alias, $association->related_key
+                    ),
                     $through->{target_key_cast},
                   );
             }
@@ -1473,53 +1543,64 @@ sub _association_joins {
               $self->_constant_join_predicates( $target_alias,
                 $association->_pins, $params, $association->fields,
                 $association->table );
-            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+            my $tgt_cols =
+                 ref( $domain->{v3_tables} ) eq 'HASH'
               && defined( $association->queryable )
-              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq
+              'HASH'
               ? $domain->{v3_tables}{ $association->queryable }{columns}
               : undef;
-            my ( $tgt_only_v3, $tgt_corr_v3 ) = $self->_compile_v3_assoc_where(
-                $domain, $association->v3_where, $target_alias, $parent_alias, $params, $tgt_cols
-            );
+            my ( $tgt_only_v3, $tgt_corr_v3 ) =
+              $self->_compile_v3_assoc_where( $domain, $association->v3_where,
+                $target_alias, $parent_alias, $params, $tgt_cols );
             push @target_on, @$tgt_only_v3;
             push @target_on,
-              $self->_compile_v3_many_required( $domain, $path, $target_alias, $params );
+              $self->_compile_v3_many_required( $domain, $path, $target_alias,
+                $params );
             push @target_on,
               $self->_tenant_bound_sql( $association, $target_alias, $params );
             push @target_on,
-              $self->_v3_unbound_scopes_sql( $association, $target_alias, $params );
+              $self->_v3_unbound_scopes_sql( $association, $target_alias,
+                $params );
             my ( $bridge_bound, $bridge_pair ) =
               $self->_bridge_bound_sql( $domain, $path, $bridge_alias,
                 $parent_alias, $target_alias, $params );
             push @target_on, @$bridge_bound;
 
             # Support single or composite through.from keys
-            if ( ref( $through->{from} ) eq 'HASH' && keys %{ $through->{from} } ) {
+            if ( ref( $through->{from} ) eq 'HASH'
+                && keys %{ $through->{from} } )
+            {
                 for my $ocol ( sort keys %{ $through->{from} } ) {
                     my $bcol = $through->{from}{$ocol};
                     push @bridge_on,
-                        $self->_qualified( $parent_alias, $ocol ) . ' = '
+                      $self->_qualified( $parent_alias, $ocol ) . ' = '
                       . $self->_qualified( $bridge_alias, $bcol );
                 }
             }
             else {
                 push @bridge_on,
-                  $self->_association_owner_sql( $domain, $path, $params ) . ' = '
+                    $self->_association_owner_sql( $domain, $path, $params )
+                  . ' = '
                   . $self->_qualified( $bridge_alias, $through->{owner_key} );
             }
             push @bridge_on, @$tgt_corr_v3;
             push @bridge_on,
               $self->_constant_join_predicates( $bridge_alias,
                 $through->{where}, $params, undef, $through->{table} );
-            if ( ref( $through->{v3_where} ) eq 'ARRAY' && @{ $through->{v3_where} } ) {
-                my $br_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+            if ( ref( $through->{v3_where} ) eq 'ARRAY'
+                && @{ $through->{v3_where} } )
+            {
+                my $br_cols =
+                     ref( $domain->{v3_tables} ) eq 'HASH'
                   && defined( $through->{schema} )
                   && ref( $domain->{v3_tables}{ $through->{schema} } ) eq 'HASH'
                   ? $domain->{v3_tables}{ $through->{schema} }{columns}
                   : undef;
-                my ( $b_only, $b_corr ) = $self->_compile_v3_assoc_where(
-                    $domain, $through->{v3_where}, $bridge_alias, $parent_alias, $params, $br_cols
-                );
+                my ( $b_only, $b_corr ) =
+                  $self->_compile_v3_assoc_where( $domain,
+                    $through->{v3_where}, $bridge_alias, $parent_alias,
+                    $params, $br_cols );
                 push @bridge_on, @$b_only, @$b_corr;
             }
             if ( defined $through->{source_scope_key} ) {
@@ -1547,7 +1628,8 @@ sub _association_joins {
                   );
             }
             push @bridge_on,
-              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias, $target_alias );
+              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias,
+                $target_alias );
             push @bridge_on, ( map { $_->($params) } @$bridge_pair ),
               $self->_tenant_pair_sql( $association, $parent_alias,
                 $target_alias, $params );
@@ -1567,18 +1649,21 @@ sub _association_joins {
             # The rows that the target of a retarget is reached from are a
             # subquery, which such a database does not take in an outer join.
             my ($owner) = $self->_tenant_owner( $association, $parent_alias );
-            my $reached = $owner && $owner->{reached} && !$self->_joins_outer_columns;
-            my $okeys = $association->owner_keys;
-            my $rkeys = $association->related_keys;
+            my $reached =
+              $owner && $owner->{reached} && !$self->_joins_outer_columns;
+            my $okeys             = $association->owner_keys;
+            my $rkeys             = $association->related_keys;
             my $compile_key_pairs = sub {
                 my ($alias_for_target) = @_;
                 my $pair = sub {
                     my ( $owner_sql, $i ) = @_;
-                    my $target = $self->_qualified( $alias_for_target, $rkeys->[$i] );
-                    return "$owner_sql = $target" unless defined $association->derived;
+                    my $target =
+                      $self->_qualified( $alias_for_target, $rkeys->[$i] );
+                    return "$owner_sql = $target"
+                      unless defined $association->derived;
                     my $key = join '.', @segments, $okeys->[$i];
-                    return $self->_derived_identity_equal_sql( $owner_sql, $target,
-                        $self->_derived_key_exact( $domain, $key ) );
+                    return $self->_derived_identity_equal_sql( $owner_sql,
+                        $target, $self->_derived_key_exact( $domain, $key ) );
                 };
                 if ( @$okeys == 1 ) {
                     my $owner_sql =
@@ -1590,14 +1675,18 @@ sub _association_joins {
                           : $okeys->[0];
                         $owner_sql = _text_case_sql(
                             $owner_sql,
-                            $domain->_field_metadata_view($owner_path)->{text_case},
+                            $domain->_field_metadata_view($owner_path)
+                              ->{text_case},
                         );
                     }
                     return $pair->( $owner_sql, 0 );
                 }
                 my @eqs;
                 for my $i ( 0 .. $#$okeys ) {
-                    push @eqs, $pair->( $self->_qualified( $parent_alias, $okeys->[$i] ), $i );
+                    push @eqs,
+                      $pair->(
+                        $self->_qualified( $parent_alias, $okeys->[$i] ), $i
+                      );
                 }
                 return @eqs;
             };
@@ -1607,35 +1696,40 @@ sub _association_joins {
             # filter the target first, in a derived table; ON keeps only the
             # conditions that pair the two sides.
             my @target_on;
-            push @target_on, $compile_key_pairs->($target_alias) unless $preserves_target;
+            push @target_on, $compile_key_pairs->($target_alias)
+              unless $preserves_target;
             push @target_on,
-              $self->_join_condition_sql(
-                $association, $parent_alias, $target_alias
-              );
+              $self->_join_condition_sql( $association, $parent_alias,
+                $target_alias );
             my @target_only;
             push @target_only,
               $self->_constant_join_predicates( $target_alias,
                 $association->_pins, $params, $association->fields,
                 $association->table );
-            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+            my $tgt_cols =
+                 ref( $domain->{v3_tables} ) eq 'HASH'
               && defined( $association->queryable )
-              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq
+              'HASH'
               ? $domain->{v3_tables}{ $association->queryable }{columns}
               : undef;
-            my ( $v3_only, $v3_corr ) = $self->_compile_v3_assoc_where(
-                $domain, $association->v3_where, $target_alias, $parent_alias, $params, $tgt_cols
-            );
+            my ( $v3_only, $v3_corr ) =
+              $self->_compile_v3_assoc_where( $domain, $association->v3_where,
+                $target_alias, $parent_alias, $params, $tgt_cols );
             push @target_only, @$v3_only;
             push @target_only,
-              $self->_compile_v3_many_required( $domain, $path, $target_alias, $params );
+              $self->_compile_v3_many_required( $domain, $path, $target_alias,
+                $params );
+
             if ($preserves_target) {
 
-                # The tenant pair is in ON, which a preserved row escapes, so the
-                # limits it would carry are bound here too. The derived table stands
-                # before ON, so its parameters are bound first.
+            # The tenant pair is in ON, which a preserved row escapes, so the
+            # limits it would carry are bound here too. The derived table stands
+            # before ON, so its parameters are bound first.
                 push @target_only,
                   $self->_tenant_bound_sql( $association, $target_alias,
                     $params, preserved => 1 );
+
                 # A paired site or other scope is just as important here
                 # as an unpaired one: ON cannot restrict an unmatched row.
                 my $target_scopes = $association->target_scopes;
@@ -1644,13 +1738,18 @@ sub _association_joins {
                     my $scopes = $self->{_selecto_scopes} // {};
                     next unless exists $scopes->{$name};
                     push @$params, $scopes->{$name};
-                    push @target_only, $self->_qualified( $target_alias, $target_scopes->{$name} )
-                      . ' = ' . $self->placeholder( scalar @$params );
+                    push @target_only,
+                      $self->_qualified( $target_alias,
+                        $target_scopes->{$name} )
+                      . ' = '
+                      . $self->placeholder( scalar @$params );
                 }
                 @target_only = grep { defined && length } @target_only;
                 if (@target_only) {
-                    $target_sql = "(SELECT * FROM $target_sql WHERE " . join( ' AND ', @target_only )
-                      . ') AS ' . $self->_sql_name($target_alias);
+                    $target_sql =
+                        "(SELECT * FROM $target_sql WHERE "
+                      . join( ' AND ', @target_only ) . ') AS '
+                      . $self->_sql_name($target_alias);
                 }
                 $target_sql = $with_children->($target_sql);
                 unshift @target_on, $compile_key_pairs->($target_alias);
@@ -1676,22 +1775,25 @@ sub _association_joins {
                   );
             }
             push @target_on,
-              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias, $target_alias );
+              $self->_v3_extra_scope_pairs_sql( $association, $parent_alias,
+                $target_alias );
             push @target_on,
               $self->_tenant_pair_sql( $association, $parent_alias,
                 $target_alias, $params );
             $self->_own_tenant( $association, $parent_alias, $target_alias );
             if ( !$preserves_target ) {
                 push @target_on,
-                  $self->_tenant_bound_sql( $association, $target_alias, $params );
+                  $self->_tenant_bound_sql( $association, $target_alias,
+                    $params );
                 push @target_on,
-                  $self->_v3_unbound_scopes_sql( $association, $target_alias, $params );
+                  $self->_v3_unbound_scopes_sql( $association, $target_alias,
+                    $params );
             }
             @target_only = grep { defined && length } @target_only;
             if ( $reached && $join_type ne 'inner' ) {
 
-                # The rows of the root are limited to the context, so none that a
-                # RIGHT or FULL join keeps without a row of the root is left.
+               # The rows of the root are limited to the context, so none that a
+               # RIGHT or FULL join keeps without a row of the root is left.
                 push @joins,
                     ( $join_type eq 'right' ? 'JOIN' : 'LEFT JOIN' )
                   . ' LATERAL (SELECT * FROM '
@@ -1706,7 +1808,8 @@ sub _association_joins {
                   . ' ON TRUE';
             }
             else {
-                push @joins, "$keyword $target_sql ON " . join( ' AND ', @target_on );
+                push @joins,
+                  "$keyword $target_sql ON " . join( ' AND ', @target_on );
             }
         }
     }
@@ -1731,8 +1834,8 @@ sub _compile_exists {
       && defined($path)
       && !ref($path)
       && $path =~ /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/
-      && (@{ $expression->arguments } == 1 || blessed($predicate)
-        && $predicate->isa('Selecto::Expression'));
+      && ( @{ $expression->arguments } == 1
+        || blessed($predicate) && $predicate->isa('Selecto::Expression') );
     my $ok = eval { $domain->resolve_association($path); 1 };
     Selecto::Error->throw( 'invalid_query',
         'exists path is not an association' )
@@ -1761,7 +1864,8 @@ sub _compile_exists {
     $required{ join( '.', @parts[ 0 .. $_ ] ) } = 1 for 0 .. $#parts;
     my %paths = %required;
     local $self->{_query_sources} = {};
-    $paths{$_} = 1
+    $paths{$_} =
+      1
       for defined($predicate)
       ? $self->_expression_associations( $predicate, $domain )
       : ();
@@ -1801,25 +1905,23 @@ sub _compile_exists {
           /\A(?:unknown_field|unknown_association|invalid_field)\z/;
         die $error;
     }
-    return
-        'EXISTS (SELECT 1 FROM '
-      . (
-        $self->_tenant_anchor_sql($anchor)
+    return 'EXISTS (SELECT 1 FROM '
+      . ( $self->_tenant_anchor_sql($anchor)
           // '(SELECT 1 AS anchor) AS '
-          . $self->_sql_name("rrf${depth}_anchor")
-      )
+          . $self->_sql_name("rrf${depth}_anchor") )
       . ' '
       . $joins
       . ( defined($condition) ? " WHERE $condition" : '' ) . ')';
 }
 
 sub _plain_instant_field {
-    my ($domain, $expression) = @_;
+    my ( $domain, $expression ) = @_;
     return 0 unless $expression->kind eq 'field';
+
     # Query-source fields are resolved by the compiler, rather than by the
     # root domain catalogue. Let that normal admission path handle them.
     local $@;
-    my $resolved = eval { $domain->resolve($expression->arguments->[0]) };
+    my $resolved = eval { $domain->resolve( $expression->arguments->[0] ) };
     return $resolved && $resolved->{type} eq 'utc_datetime';
 }
 
@@ -1839,12 +1941,14 @@ sub _instant_operand {
     $expression = $expression->arguments->[0] if $epoch;
     return unless $expression->kind eq 'field';
     my $path = $expression->arguments->[0];
+
     # Query-source columns have their own admission/rendering path.
     local $@;
     my $resolved = eval { $domain->resolve($path) };
     return unless $resolved;
+
     # Computed instants retain their authored interpretation and presentation.
-    return if ref($domain->_field_metadata_view($path)->{computed}) eq 'HASH';
+    return if ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH';
     my $type = $resolved->{type} // '';
     return unless $type =~ /\A(?:utc_datetime|epoch_datetime)\z/;
     return if $epoch && $type ne 'epoch_datetime';
@@ -1863,15 +1967,19 @@ sub _compile_storage_operand {
     my $instant = $self->_instant_operand( $domain, $expression );
     $self->_validate_instant_timezone( $self->_read_timezone ) if $instant;
     local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $instant;
+
     # min/max preserve instant identity, including an explicit epoch wrapper.
     # Recurse only after normal governed-field admission recognized the operand.
     if ( $instant && $expression->kind =~ /\A(?:min|max)\z/ ) {
-        return uc( $expression->kind ) . '('
+        return
+          uc( $expression->kind ) . '('
           . $self->_compile_storage_operand( $domain,
             $expression->arguments->[0], $params ) . ')';
     }
-    my $operand = $instant && $expression->kind eq 'epoch_datetime'
-      ? $expression->arguments->[0] : $expression;
+    my $operand =
+        $instant && $expression->kind eq 'epoch_datetime'
+      ? $expression->arguments->[0]
+      : $expression;
     return $self->_compile_expression( $domain, $operand, $params );
 }
 
@@ -1880,16 +1988,19 @@ sub _compile_order_expression {
     if ( $self->_orders_shown_instant( $domain, $expression ) ) {
         my $grouped = ( $self->{_selecto_order_groups} // {} )
           ->{ _expression_key($expression) };
-        local $self->{_selecto_grouped} = $grouped ? undef : $self->{_selecto_grouped};
+        local $self->{_selecto_grouped} =
+          $grouped ? undef : $self->{_selecto_grouped};
         my $sql = $self->_compile_instant_sql( $domain, $expression, $params );
         return $sql unless $grouped;
         return ( ( $direction // 'ASC' ) eq 'DESC' ? 'MAX' : 'MIN' ) . "($sql)";
     }
     my $sql = $self->_compile_storage_operand( $domain, $expression, $params );
+
     # Only an actual local grouping key needs an endpoint representative.
     # Folds keep instant order: earliest for ASC, latest for DESC.
     my $groups = $self->{_selecto_order_groups} // {};
-    return $groups->{ _expression_key($expression) }
+    return
+         $groups->{ _expression_key($expression) }
       && $expression->kind =~ /\A(?:field|epoch_datetime)\z/
       && $self->_instant_operand( $domain, $expression )
       ? ( ( $direction // 'ASC' ) eq 'DESC' ? 'MAX' : 'MIN' ) . "($sql)"
@@ -1914,7 +2025,7 @@ sub _same_stored_instant_representation {
     for my $operand (@operands) {
         return 0 unless $operand->kind eq 'field';
         my $instant = $self->_instant_operand( $domain, $operand ) or return 0;
-        my $key = join ':', $instant->{type}, $instant->{storage} // '';
+        my $key     = join ':', $instant->{type}, $instant->{storage} // '';
         return 0 if defined($representation) && $representation ne $key;
         $representation = $key;
     }
@@ -1926,7 +2037,8 @@ sub _bound_instant { return shift->_instant_operand(@_); }
 
 sub _compile_field_instant_bound {
     my ( $self, $domain, $expression, $other, $params ) = @_;
-    my $raw = $self->_same_stored_instant_representation( $domain, $expression, $other );
+    my $raw = $self->_same_stored_instant_representation( $domain, $expression,
+        $other );
     $self->_validate_instant_timezone( $self->_read_timezone ) if $raw;
     local $self->{_selecto_on_raw} = $self->{_selecto_on_raw} || $raw;
     return $self->_compile_expression( $domain, $expression, $params );
@@ -1941,25 +2053,31 @@ sub _compile_compare_operand {
         $other = Selecto::Expression->literal( $self->_server_timestamp );
     }
     my ( $kind, $other_kind ) = ( $expression->kind, $other->kind );
-    if (   $kind eq 'date_trunc' && $self->_truncated_instant( $domain, $expression )
-        || $other_kind eq 'date_trunc' && $self->_truncated_instant( $domain, $other ) )
+    if (   $kind eq 'date_trunc'
+        && $self->_truncated_instant( $domain, $expression )
+        || $other_kind eq 'date_trunc'
+        && $self->_truncated_instant( $domain, $other ) )
     {
         return $self->_compile_truncated_bound( $domain, $other,
             $expression->arguments->[0], $params )
           if $kind eq 'literal';
         Selecto::Error->throw( 'invalid_query',
             'an instant can be compared only with an instant field or literal' )
-          if ( $self->_temporal_form( $domain, $expression ) // '' ) =~ /\A(?:wall|date)\z/;
+          if ( $self->_temporal_form( $domain, $expression ) // '' ) =~
+          /\A(?:wall|date)\z/;
         return $self->_compile_instant_sql( $domain, $expression, $params );
     }
     if ( $kind ne 'literal' && $other_kind ne 'literal' ) {
         return $self->_compile_instant_sql( $domain, $expression, $params )
           if $self->_compares_instants( $domain, $expression, $other );
-        return $self->_compile_field_instant_bound( $domain, $expression, $other, $params );
+        return $self->_compile_field_instant_bound( $domain, $expression,
+            $other, $params );
     }
     my $instant = $self->_bound_instant( $domain, $other );
     return $self->_compile_literal_instant( $expression, $params )
-      if $kind eq 'literal' && !$instant && $self->_holds_instant( $domain, $other );
+      if $kind eq 'literal'
+      && !$instant
+      && $self->_holds_instant( $domain, $other );
     local $self->{_timezone} = $expression->arguments->[1]{timezone}
       if $instant && $kind eq 'literal' && $expression->arguments->[1];
     if ( $self->_instant_operand( $domain, $expression ) ) {
@@ -2018,7 +2136,7 @@ sub _unless_refused {
     return $value if eval { $value = $work->(); 1 };
     my $error = $@;
     die $error unless ( blessed($error) // '' ) eq 'Selecto::Error';
-    return undef;
+    return;
 }
 
 # What the ordinary SQL of an expression gives for a date or a time: 'instant'
@@ -2035,8 +2153,12 @@ sub _temporal_form {
 
         # Any other operand is refused where it is compiled.
         my $field = $arguments->[0];
-        my $type = blessed($field) && $field->isa('Selecto::Expression') && $field->kind eq 'field'
-          && _unless_refused( sub { $domain->resolve( $field->arguments->[0] )->{type} } );
+        my $type =
+             blessed($field)
+          && $field->isa('Selecto::Expression')
+          && $field->kind eq 'field'
+          && _unless_refused(
+            sub { $domain->resolve( $field->arguments->[0] )->{type} } );
         return ( $type // '' ) eq 'epoch_datetime' ? 'local' : undef;
     }
     return ( $self->_operand_class( $domain, $expression ) // '' ) eq 'instant'
@@ -2045,7 +2167,7 @@ sub _temporal_form {
       if $kind eq 'date_trunc';
     return $self->_temporal_form( $domain, $arguments->[1][0] )
       if $kind eq 'window' && _instant_window($expression);
-    return undef;
+    return;
 }
 
 # A window function that returns one of the values it reads.
@@ -2055,7 +2177,8 @@ sub _instant_window {
     return
          defined($function)
       && !ref($function)
-      && $function =~ /\A(?:lag|lead|first_value|last_value|nth_value|min|max)\z/
+      && $function =~
+      /\A(?:lag|lead|first_value|last_value|nth_value|min|max)\z/
       && ref($arguments) eq 'ARRAY'
       && blessed( $arguments->[0] )
       && $arguments->[0]->isa('Selecto::Expression');
@@ -2065,7 +2188,9 @@ sub _field_form {
     my ( $self, $domain, $path ) = @_;
     return undef if ref($path) || !defined($path);
     my ( $source, $column, @rest ) = split /\./, "$path", -1;
-    return undef if !defined($domain) || ( !defined($column) && defined $self->{_v3_local_alias} );
+    return undef
+      if !defined($domain)
+      || ( !defined($column) && defined $self->{_v3_local_alias} );
     if (   defined($column)
         && !@rest
         && ref( $self->{_query_sources} ) eq 'HASH'
@@ -2085,12 +2210,15 @@ sub _field_form {
     ) // return undef;
     my ( $form, $is_computed ) = @$declared;
     return $form unless $form && $is_computed;
-    my $body = $self->_computed_form( $domain, $path, $domain->resolve($path),
-        $domain->_field_metadata_view($path)->{computed} );
+    my $body = $self->_computed_form(
+        $domain, $path,
+        $domain->resolve($path),
+        $domain->_field_metadata_view($path)->{computed}
+    );
     return
-        !defined($body)     ? undef
-      : $body eq 'instant'  ? 'instant'
-      :                       $form;
+        !defined($body)    ? undef
+      : $body eq 'instant' ? 'instant'
+      :                      $form;
 }
 
 # The form of a field's declared type, and whether the field is computed.
@@ -2098,28 +2226,31 @@ sub _declared_form {
     my ( $domain, $path ) = @_;
     my $form = $TEMPORAL_FORM{ lc( $domain->resolve($path)->{type} // '' ) }
       || return [];
-    return [ $form,
-        ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH' ];
+    return [
+        $form,
+        ref( $domain->_field_metadata_view($path)->{computed} ) eq 'HASH'
+    ];
 }
 
 # The form of a computed field's body. One that refers to itself has none.
 sub _computed_form {
     my ( $self, $domain, $path, $resolved, $computed ) = @_;
-    return undef if $self->{_selecto_form_stack}{"$path"};
+    return if $self->{_selecto_form_stack}{"$path"};
     local $self->{_selecto_form_stack} =
       { %{ $self->{_selecto_form_stack} // {} }, "$path" => 1 };
-    my $prefix = $resolved->{association} ? "$resolved->{association_path}." : '';
-    my $kind   = $computed->{kind} // '';
+    my $prefix =
+      $resolved->{association} ? "$resolved->{association_path}." : '';
+    my $kind = $computed->{kind} // '';
 
-    return _choice_form(
-        map { $self->_field_form( $domain, $prefix . $_ ) } @{ $computed->{fields} } )
+    return _choice_form( map { $self->_field_form( $domain, $prefix . $_ ) }
+          @{ $computed->{fields} } )
       if $kind eq 'coalesce_fields';
-    return undef unless $kind eq 'expression';
+    return unless $kind eq 'expression';
     local $self->{_selecto_field_prefix} = $prefix;
     require Selecto::ValueExpression;
     my $ast = _unless_refused(
         sub { Selecto::ValueExpression->parse( $computed->{expression} ) } )
-      // return undef;
+      // return;
     return $self->_value_form( $domain, $ast );
 }
 
@@ -2138,7 +2269,8 @@ sub _value_form {
     }
     return _choice_form( map { $self->_value_form( $domain, $_ ) } @arguments )
       if $operator eq 'coalesce' || $operator eq 'temporal_coalesce';
-    return _choice_form( map { $self->_value_form( $domain, $_->[1] ) } @arguments )
+    return _choice_form( map { $self->_value_form( $domain, $_->[1] ) }
+          @arguments )
       if $operator eq 'case';
     return undef;
 }
@@ -2172,7 +2304,8 @@ sub _compares_instants {
 # The SQL of an instant that a text names: as a value of its own, typed.
 sub _compile_instant_literal {
     my ( $self, $value, $params ) = @_;
-    my $bound = $self->_compile_instant_bound( undef, { type => 'utc_datetime' },
+    my $bound =
+      $self->_compile_instant_bound( undef, { type => 'utc_datetime' },
         $value, $params );
     return defined($value) && $self->_zoned_timestamps
       ? $bound
@@ -2204,16 +2337,24 @@ sub _stored_instant_sql { return $_[1]; }
 # The instant that a text value names, in SQL. $text compiles one occurrence.
 sub _text_instant_sql {
     my ( $self, $text, $params ) = @_;
-    return 'CAST(' . $text->() . ' AS ' . $self->_value_type_sql('utc_datetime') . ')';
+    return
+        'CAST('
+      . $text->() . ' AS '
+      . $self->_value_type_sql('utc_datetime') . ')';
 }
 
 # As above, on a database with zones: the zone or offset in the text, else the
 # read's zone.
 sub _zoned_text_instant_sql {
     my ( $self, $test, $text, $params ) = @_;
-    return
-        'CASE WHEN ' . $test->( $text->(), q{'[0-9]:[0-9.]+ *([Zz]|[A-Za-z]{3,}.*|[+-][0-9]{2}(:?[0-9]{2}){0,2})$'} )
-      . ' THEN CAST(' . $text->() . ' AS TIMESTAMPTZ) ELSE '
+    return 'CASE WHEN '
+      . $test->(
+        $text->(),
+        q{'[0-9]:[0-9.]+ *([Zz]|[A-Za-z]{3,}.*|[+-][0-9]{2}(:?[0-9]{2}){0,2})$'}
+      )
+      . ' THEN CAST('
+      . $text->()
+      . ' AS TIMESTAMPTZ) ELSE '
       . $self->_wall_instant_sql( $text->(), $params ) . ' END';
 }
 
@@ -2222,7 +2363,8 @@ sub _shown_instant_sql {
     my ( $self, $sql, $params, $timezone ) = @_;
     return $sql unless $self->_zoned_timestamps;
     $timezone //= $self->_read_timezone;
-    return defined($timezone)
+    return
+      defined($timezone)
       ? $self->_compile_timezone_sql( $sql, 'utc_datetime', $timezone, $params )
       : $sql;
 }
@@ -2234,14 +2376,17 @@ sub _compile_instant_sql {
     my ( $kind, $arguments ) = ( $expression->kind, $expression->arguments );
     if ( $kind eq 'min' || $kind eq 'max' ) {
         local $self->{_selecto_grouped};
-        return uc($kind) . '('
-          . $self->_compile_instant_sql( $domain, $arguments->[0], $params ) . ')';
+        return
+            uc($kind) . '('
+          . $self->_compile_instant_sql( $domain, $arguments->[0], $params )
+          . ')';
     }
     my $form = $self->_temporal_form( $domain, $expression );
     Selecto::Error->throw( 'invalid_query',
         'an instant can be compared only with an instant field or literal' )
       unless defined $form;
-    my $grouped = $self->_grouped_instant_sql( $domain, $expression, $form, $params );
+    my $grouped =
+      $self->_grouped_instant_sql( $domain, $expression, $form, $params );
     return $grouped if defined $grouped;
     return $self->_compile_expression( $domain, $expression, $params )
       if $self->_truncated_instant( $domain, $expression );
@@ -2256,20 +2401,23 @@ sub _compile_instant_sql {
     return $self->_instant_field_sql( $domain, $field->arguments->[0], $params )
       if $field->kind eq 'field';
     return $self->_wall_instant_sql(
-        $self->_compile_expression( $domain, $expression, $params ), $params, $form );
+        $self->_compile_expression( $domain, $expression, $params ),
+        $params, $form );
 }
 
 # A grouped query can use only the grouped value of its keys. One that is
 # shown in the read's zone is the wall time that its rows share.
 sub _grouped_instant_sql {
     my ( $self, $domain, $expression, $form, $params ) = @_;
-    return undef
-      unless $self->{_selecto_grouped}
+    return
+         unless $self->{_selecto_grouped}
       && defined( $self->{_group_expression_params} )
       && $self->{_group_expression_params} == $params;
     my $sql = $self->{_group_expression_sql}
-      { $self->_group_expression_key( $domain, $expression ) } // return undef;
-    return $form eq 'instant' ? $sql : $self->_wall_instant_sql( $sql, $params, $form );
+      { $self->_group_expression_key( $domain, $expression ) } // return;
+    return $form eq 'instant'
+      ? $sql
+      : $self->_wall_instant_sql( $sql, $params, $form );
 }
 
 sub _instant_field_sql {
@@ -2277,12 +2425,14 @@ sub _instant_field_sql {
     local $self->{_suppress_field_timezone} = 0;
     local $self->{_instant_fields}          = 0;
     local $self->{_selecto_on_raw}          = 0;
-    my $form    = $self->_field_form( $domain, $path ) // '';
-    my $grouped = $self->_grouped_instant_sql( $domain,
-        Selecto::Expression->field($path), $form, $params );
+    my $form = $self->_field_form( $domain, $path ) // '';
+    my $grouped =
+      $self->_grouped_instant_sql( $domain, Selecto::Expression->field($path),
+        $form, $params );
     return $grouped if defined $grouped;
     if ( $form ne 'instant' && $form ne 'local' ) {
-        return $self->_wall_instant_sql( $self->_field_sql( $domain, $path, $params ),
+        return $self->_wall_instant_sql(
+            $self->_field_sql( $domain, $path, $params ),
             $params, $form );
     }
     if ( my $source = $self->_source_column($path) ) {
@@ -2307,8 +2457,10 @@ sub _instant_field_sql {
 sub _source_column {
     my ( $self, $path ) = @_;
     my ( $source, $column, @rest ) = split /\./, "$path", -1;
-    return undef
-      unless defined($column) && !@rest && ref( $self->{_query_sources} ) eq 'HASH';
+    return
+         unless defined($column)
+      && !@rest
+      && ref( $self->{_query_sources} ) eq 'HASH';
     my $spec = ( $self->{_query_sources}{$source} // {} )->{$column};
     return ref($spec) eq 'HASH' && defined( $spec->{form} ) ? $spec : undef;
 }
@@ -2324,7 +2476,8 @@ sub _compile_instant_value {
       if $operator eq 'field';
     return 'COALESCE('
       . join( ', ',
-        map { $self->_compile_instant_value( $domain, $_, $params ) } @arguments )
+        map { $self->_compile_instant_value( $domain, $_, $params ) }
+          @arguments )
       . ')'
       if $operator eq 'coalesce' || $operator eq 'temporal_coalesce';
     if ( $operator eq 'case' ) {
@@ -2335,12 +2488,15 @@ sub _compile_instant_value {
     local $self->{_instant_fields}          = 0;
     local $self->{_selecto_on_raw}          = 0;
     if ( $operator eq 'current_timestamp' ) {
-        return $self->_as_of_timestamp_sql($params) if defined $self->{_selecto_as_of};
-        return $self->_wall_instant_sql( $self->_read_date_sql($params), $params, 'date' );
+        return $self->_as_of_timestamp_sql($params)
+          if defined $self->{_selecto_as_of};
+        return $self->_wall_instant_sql( $self->_read_date_sql($params),
+            $params, 'date' );
     }
     return $self->_qualified( $self->{_previous}{alias}, $arguments[0] )
       if $operator eq 'previous'
-      && ( $self->_value_form( $domain, $node ) // '' ) =~ /\A(?:instant|local)\z/;
+      && ( $self->_value_form( $domain, $node ) // '' ) =~
+      /\A(?:instant|local)\z/;
     if ( $operator eq 'literal' ) {
         return $self->_compile_instant_literal( $arguments[0], $params )
           if !defined( $arguments[0] )
@@ -2350,21 +2506,27 @@ sub _compile_instant_value {
         my $form = $self->_value_form( $domain, $arguments[0] );
         return $self->_text_instant_sql(
             sub {
-                return $self->_compile_value_expression( $domain, $arguments[0], $params );
+                return $self->_compile_value_expression( $domain,
+                    $arguments[0], $params );
             },
             $params
-        ) if !defined($form) && $self->_value_category( $domain, $arguments[0] ) eq 'string';
+          )
+          if !defined($form)
+          && $self->_value_category( $domain, $arguments[0] ) eq 'string';
         return 'CAST('
           . (
             defined($form)
             ? $self->_compile_instant_value( $domain, $arguments[0], $params )
-            : $self->_compile_value_expression( $domain, $arguments[0], $params )
+            : $self->_compile_value_expression(
+                $domain, $arguments[0], $params
+            )
           )
-          . ' AS ' . $self->_value_type_sql('utc_datetime') . ')';
+          . ' AS '
+          . $self->_value_type_sql('utc_datetime') . ')';
     }
     return $self->_wall_instant_sql(
-        $self->_compile_value_expression( $domain, $node, $params ), $params,
-        $self->_value_form( $domain, $node ) );
+        $self->_compile_value_expression( $domain, $node, $params ),
+        $params, $self->_value_form( $domain, $node ) );
 }
 
 sub _value_category {
@@ -2404,8 +2566,7 @@ sub _compile_date_trunc {
     Selecto::Error->throw( 'invalid_query',
         'date_trunc timezone requires a utc_datetime or epoch_datetime field' )
       if defined $timezone;
-    Selecto::Error->throw( 'invalid_query',
-        "date_trunc $unit requires a time" )
+    Selecto::Error->throw( 'invalid_query', "date_trunc $unit requires a time" )
       if $class eq 'date' && $unit =~ /\A(?:second|minute|hour)\z/;
     my $sql = $self->_compile_expression( $domain, $operand, $params );
     return $self->_date_trunc_sql( $unit,
@@ -2435,8 +2596,7 @@ sub _compile_quantified {
     Selecto::Error->throw( 'unsupported_feature',
         'adapter does not support quantified comparisons' )
       unless $self->supports('quantified_comparison');
-    my ( $left, $operator, $quantifier, $source ) =
-      @{ $expression->arguments };
+    my ( $left, $operator, $quantifier, $source ) = @{ $expression->arguments };
     Selecto::Error->throw( 'invalid_query', 'quantified comparison is invalid' )
       unless defined($operator)
       && $SQL_COMPARISON{$operator}
@@ -2465,8 +2625,7 @@ sub _compile_quantified {
       )
       if !_same_operand_class( $class, $found )
       || ( $found // '' ) eq 'instant' && ( $class // '' ) ne 'instant';
-    my $instant =
-      $self->_holds_instant( $domain, $left )
+    my $instant = $self->_holds_instant( $domain, $left )
       || $self->_holds_instant( _selection_domain( $source_domain, $query ),
         $query->selections->[0] );
     my $left_sql =
@@ -2493,11 +2652,16 @@ sub _compile_quantified {
     my $sql = $self->_shift_placeholders( $statement->sql, scalar @$params );
     push @$params, @{ $statement->params };
     require Selecto::NestedRows;
-    if ( ( $operator eq 'eq' || $operator eq 'ne' )
-        && Selecto::NestedRows->compares_tenants( $self, $domain, $left, $source_domain, $query ) )
+    if (
+        ( $operator eq 'eq' || $operator eq 'ne' )
+        && Selecto::NestedRows->compares_tenants(
+            $self, $domain, $left, $source_domain, $query
+        )
+      )
     {
         $left_sql = $self->_exact_text_sql($left_sql);
-        $sql = $self->_exact_operand_sql( $sql, $statement->columns, 'any', 1, 0 );
+        $sql =
+          $self->_exact_operand_sql( $sql, $statement->columns, 'any', 1, 0 );
     }
     return
         "$left_sql $SQL_COMPARISON{$operator} "
@@ -2512,57 +2676,76 @@ sub _quantified_subquery_sql { return $_[2]; }
 sub _offset_instant_bound {
     my ($value) = @_;
     return 0 unless defined($value) && !ref($value);
-    return $value =~ /[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)\z/i;
+    return $value =~
+/[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}(?::?\d{2})?(?::\d{2})?)\z/i;
 }
 
 sub _validate_instant_bound_text {
     my ($value) = @_;
     return unless defined($value) && !ref($value);
-    Selecto::Error->throw('invalid_query', 'date-only instant bounds cannot include a zone suffix')
+    Selecto::Error->throw( 'invalid_query',
+        'date-only instant bounds cannot include a zone suffix' )
       if $value =~ /\A\d{4}-\d{2}-\d{2}(?:[Zz]|\s*UTC|[+-])/;
     return unless $value =~ /\A\d{4}-\d{2}-\d{2}[T ]/;
+
     # Validate explicit offsets and refuse trailing zone-like text rather than
     # letting CAST(... AS TIMESTAMP) discard it and silently shift the bound.
     _parse_instant_bound($value);
-    Selecto::Error->throw('invalid_query', 'timestamp bound exceeds microsecond precision')
+    Selecto::Error->throw( 'invalid_query',
+        'timestamp bound exceeds microsecond precision' )
       if $value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d{6}\d*[1-9]/;
 }
 
 sub _numeric_instant_bound {
     my ( $instant, $value ) = @_;
-    return $value unless $instant->{type} eq 'epoch_datetime'
-      && defined($value) && !ref($value)
+    return $value
+      unless $instant->{type} eq 'epoch_datetime'
+      && defined($value)
+      && !ref($value)
       && Scalar::Util::looks_like_number($value);
     require POSIX;
     Selecto::Error->throw( 'invalid_query', 'epoch bound must be finite' )
-      unless POSIX::isfinite(0 + $value);
+      unless POSIX::isfinite( 0 + $value );
     require Selecto::ExactMath;
-    return Selecto::ExactMath::run( sub {
-        my $decimal = Math::BigFloat->new("$value")->bstr;
+    return Selecto::ExactMath::run(
+        sub {
+            my $decimal = Math::BigFloat->new("$value")->bstr;
+
         # Integral guards must themselves fit signed bigint. Refuse out-of-range
         # bounds before a FLOOR/CEIL guard could overflow during execution.
-        Selecto::Error->throw('invalid_query', 'epoch bound exceeds signed 64-bit comparison range')
-          if Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') < 0
-          || Math::BigFloat->new($decimal)->bcmp('9223372036854775807') > 0;
-        # Integer scalar flags preserve bigint inference and its B-tree plan.
-        return 0 + $decimal if $decimal =~ /\A-?\d+\z/;
-        my $number = 0 + $value;
-        return $number if Math::BigFloat->new(sprintf('%.15g', $number))->bcmp($decimal) == 0
-          && Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($decimal) == 0;
-        return $decimal;
-    } );
+            Selecto::Error->throw( 'invalid_query',
+                'epoch bound exceeds signed 64-bit comparison range' )
+              if Math::BigFloat->new($decimal)->bcmp('-9223372036854775808') < 0
+              || Math::BigFloat->new($decimal)->bcmp('9223372036854775807') > 0;
+
+           # Integer scalar flags preserve bigint inference and its B-tree plan.
+            return 0 + $decimal if $decimal =~ /\A-?\d+\z/;
+            my $number = 0 + $value;
+            return $number
+              if Math::BigFloat->new( sprintf( '%.15g', $number ) )
+              ->bcmp($decimal) == 0
+              && Math::BigFloat->new( sprintf( '%.17g', $number ) )
+              ->bcmp($decimal) == 0;
+            return $decimal;
+        }
+    );
 }
 
 sub _numeric_epoch_bound_sql {
     my ( $self, $bound, $value ) = @_;
     return $bound if $value =~ /\A-?\d+\z/;
+
     # UTC-only adapters may use an exact numeric scalar when the decimal
     # roundtrips through the driver without losing any digits.
     require Selecto::ExactMath;
     my $number = 0 + $value;
-    Selecto::Error->throw('invalid_query', 'epoch bound cannot be represented exactly')
-      unless Selecto::ExactMath::run( sub {
-        Math::BigFloat->new(sprintf('%.17g', $number))->bcmp($value) } ) == 0;
+    Selecto::Error->throw( 'invalid_query',
+        'epoch bound cannot be represented exactly' )
+      unless Selecto::ExactMath::run(
+        sub {
+            Math::BigFloat->new( sprintf( '%.17g', $number ) )->bcmp($value);
+        }
+      ) == 0;
     return $bound;
 }
 
@@ -2572,19 +2755,21 @@ sub _parse_instant_bound {
     my ($value) = @_;
     require Selecto::AsOf;
     ( my $text = $value ) =~ s/ /T/;
-    $text =~ s/\s*UTC\z/Z/i;
-    $text =~ s/z\z/Z/;
-    $text =~ s/\s+(?=Z|[+-]\d{2})//;
+    $text                 =~ s/\s*UTC\z/Z/i;
+    $text                 =~ s/z\z/Z/;
+    $text                 =~ s/\s+(?=Z|[+-]\d{2})//;
     my $offset_seconds = 0;
     if ( _offset_instant_bound($text)
-        && $text =~ /([+-])(\d{2})(?::?(\d{2}))?(?::(\d{2}))?\z/ ) {
+        && $text =~ /([+-])(\d{2})(?::?(\d{2}))?(?::(\d{2}))?\z/ )
+    {
         my ( $sign, $hour, $minute, $second ) = ( $1, $2, $3 // '00', $4 // 0 );
         $offset_seconds = $second * ( $sign eq '-' ? -1 : 1 );
         $text =~ s/[+-]\d{2}(?::?\d{2})?(?::\d{2})?\z/$sign$hour:$minute/;
     }
     $text =~ s/(T\d\d:\d\d)(?=Z|[+-]\d\d:\d\d|$)/$1:00/;
     my @parsed = eval { Selecto::AsOf->_parse($text) };
-    Selecto::Error->throw( 'invalid_query', 'instant bound must be a valid ISO date or timestamp' )
+    Selecto::Error->throw( 'invalid_query',
+        'instant bound must be a valid ISO date or timestamp' )
       unless @parsed && abs($offset_seconds) < 60;
     $parsed[0]->subtract( seconds => $offset_seconds ) if $offset_seconds;
     return @parsed;
@@ -2595,22 +2780,33 @@ sub _compile_instant_bound {
     $self->_validate_instant_timezone( $self->_read_timezone );
     _validate_instant_bound_text($value);
     $value = _numeric_instant_bound( $instant, $value );
-    if ( $instant->{type} eq 'epoch_datetime' && defined($value)
-        && !ref($value) && !Scalar::Util::looks_like_number($value) )
+    if (   $instant->{type} eq 'epoch_datetime'
+        && defined($value)
+        && !ref($value)
+        && !Scalar::Util::looks_like_number($value) )
     {
         my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
         require Selecto::ExactMath;
-        $value = _numeric_instant_bound( $instant, Selecto::ExactMath::run( sub {
-            Math::BigFloat->new($dt->epoch)->badd($fraction || 0)->bstr } ) );
+        $value = _numeric_instant_bound(
+            $instant,
+            Selecto::ExactMath::run(
+                sub {
+                    Math::BigFloat->new( $dt->epoch )
+                      ->badd( $fraction || 0 )
+                      ->bstr;
+                }
+            )
+        );
     }
-    elsif ( $instant->{type} eq 'utc_datetime' && _offset_instant_bound($value) )
+    elsif ( $instant->{type} eq 'utc_datetime'
+        && _offset_instant_bound($value) )
     {
         my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
         $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction;
     }
     push @$params, $value;
     my $bound = $self->placeholder( scalar @$params );
-    return $self->_numeric_epoch_bound_sql($bound, $value)
+    return $self->_numeric_epoch_bound_sql( $bound, $value )
       if $instant->{type} eq 'epoch_datetime' && defined($value);
     return $bound;
 }
@@ -2645,8 +2841,9 @@ sub _compile_write_instant {
     return "$column IS NOT NULL" if $kind eq 'not_null';
     local $self->{_timezone} = $instant->{timezone};
     my @bounds =
-      map { scalar $self->_compile_instant_bound( undef, $instant, $_, $params ) }
-      $kind eq 'in'
+      map {
+        scalar $self->_compile_instant_bound( undef, $instant, $_, $params )
+      } $kind eq 'in'
       ? @{ $arguments->[1] }
       : _write_literal( $arguments->[1] );
     return $self->_in_list_sql( $column, \@bounds ) if $kind eq 'in';
@@ -2662,30 +2859,38 @@ sub _compile_zoned_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
     _validate_instant_bound_text($value);
     $value = _numeric_instant_bound( $instant, $value );
-    if (_offset_instant_bound($value)) {
+    if ( _offset_instant_bound($value) ) {
+
         # Bind an unambiguous UTC spelling shared by PG and DuckDB, including
         # offsets with seconds and a whitespace-separated UTC designator.
-        my ($dt, undef, $fraction) = _parse_instant_bound($value);
+        my ( $dt, undef, $fraction ) = _parse_instant_bound($value);
         $value = $dt->strftime('%Y-%m-%d %H:%M:%S') . $fraction . '+00:00';
     }
-    elsif ( defined( $self->_read_timezone ) && !$self->{_selecto_truncated_bound} ) {
+    elsif ( defined( $self->_read_timezone )
+        && !$self->{_selecto_truncated_bound} )
+    {
         require Selecto::DateShortcut;
-        $value = Selecto::DateShortcut->first_midnight( $value,
-            $self->_read_timezone ) // $value;
+        $value =
+          Selecto::DateShortcut->first_midnight( $value, $self->_read_timezone )
+          // $value;
     }
     push @$params, $value;
     my $bound = $self->placeholder( scalar @$params );
     return $bound unless defined($value);
-    return $self->_numeric_epoch_bound_sql($bound, $value)
-      if $instant->{type} eq 'epoch_datetime' && !ref($value)
-        && Scalar::Util::looks_like_number($value);
+    return $self->_numeric_epoch_bound_sql( $bound, $value )
+      if $instant->{type} eq 'epoch_datetime'
+      && !ref($value)
+      && Scalar::Util::looks_like_number($value);
     my $offset = _offset_instant_bound($value);
     if ($offset) {
         $bound = "CAST($bound AS TIMESTAMPTZ)";
     }
     else {
         push @$params, $self->_read_timezone // 'UTC';
-        $bound = '(CAST(' . $bound . ' AS TIMESTAMP) AT TIME ZONE '
+        $bound =
+            '(CAST('
+          . $bound
+          . ' AS TIMESTAMP) AT TIME ZONE '
           . $self->placeholder( scalar @$params ) . ')';
     }
     return $self->_epoch_bound_sql( $bound, $value )
@@ -2697,10 +2902,10 @@ sub _compile_zoned_instant_bound {
 
 # Optional dialect guard: a broad integral range plus the exact fractional
 # comparison can use an integer index without rounding the actual predicate.
-sub _instant_range_guard { return undef; }
+sub _instant_range_guard { return; }
 
 # As above, for a list of values.
-sub _instant_in_guard { return undef; }
+sub _instant_in_guard { return; }
 
 sub _epoch_bound_sql { return "EXTRACT(EPOCH FROM $_[1])"; }
 
@@ -2813,10 +3018,14 @@ sub _compile_retargeted {
     my $through     = $association->through;
     my %seen;
     my $target_scopes = $association->target_scopes // {};
-    my @extra_scope_cols = map { $target_scopes->{$_} } sort keys %$target_scopes;
+    my @extra_scope_cols =
+      map { $target_scopes->{$_} } sort keys %$target_scopes;
     my @cond_eq_cols = map { $_->{right} }
-      grep { ref($_) eq 'HASH' && ( $_->{op} // '' ) eq 'eq' && defined( $_->{right} ) }
-      @{ $association->conditions // [] };
+      grep {
+             ref($_) eq 'HASH'
+          && ( $_->{op} // '' ) eq 'eq'
+          && defined( $_->{right} )
+      } @{ $association->conditions // [] };
     my @identity = grep {
         defined($_) && !ref($_) && $_ ne $target->{primary_key} && !$seen{$_}++
       } $association->target_tenant_field,
@@ -2838,7 +3047,7 @@ sub _compile_retargeted {
     } @identity;
 
     # The context stands where the query does, not inside the target's query.
-    my $around            = $self->{_selecto_enclosing};
+    my $around      = $self->{_selecto_enclosing};
     my $context_sql = sub {
         my ( $params, $exists, @more ) = @_;
         local $self->{_selecto_enclosing} = $around;
@@ -2864,7 +3073,8 @@ sub _compile_retargeted {
     # What the target joins may have a tenant where the target has none. It is
     # compared with the rows that the target is reached from.
     my $owner =
-      defined( $target_domain->tenant_field ) && !$domain->{_tenant_family}
+      defined( $target_domain->tenant_field )
+      && !$domain->{_tenant_family}
       ? undef
       : $self->_retarget_owner( $domain, $target, $context_sql );
 
@@ -2889,15 +3099,17 @@ sub _compile_retargeted {
         };
     }
     if ( ref($v3_where) eq 'ARRAY' && @$v3_where ) {
-        my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+        my $tgt_cols =
+             ref( $domain->{v3_tables} ) eq 'HASH'
           && defined( $association->queryable )
           && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
           ? $domain->{v3_tables}{ $association->queryable }{columns}
           : undef;
         push @policy, sub {
             my ($params) = @_;
-            my ( $only, $corr ) = $self->_compile_v3_assoc_where(
-                $domain, $v3_where, $outer_alias, $outer_alias, $params, $tgt_cols );
+            my ( $only, $corr ) =
+              $self->_compile_v3_assoc_where( $domain, $v3_where, $outer_alias,
+                $outer_alias, $params, $tgt_cols );
             return @$only ? join( ' AND ', @$only ) : '1 = 1';
         };
     }
@@ -2939,11 +3151,11 @@ sub _retarget_owner {
             };
         }
     }
-    return undef unless $owner;
+    return unless $owner;
 
     # One tenant that both are limited to is the same tenant.
     my @listed = Selecto::TenantLimits->listed($domain);
-    return undef if $owner->{columns}{''} && @listed == 1;
+    return if $owner->{columns}{''} && @listed == 1;
     return {
         columns => $owner->{columns},
         reached => sub {
@@ -2963,14 +3175,16 @@ sub _retarget_owner {
 
 sub _association_source_sql {
     my ( $self, $association ) = @_;
-    return
-      ( defined( $association->values ) || defined( $association->derived ) )
+    return ( defined( $association->values )
+          || defined( $association->derived ) )
       ? $self->_sql_name( $association->table )
       : $self->_physical_source_sql( $association->table );
 }
 
 sub _compile_v3_assoc_where {
-    my ( $self, $domain, $where_list, $target_alias, $owner_alias, $params, $target_columns ) = @_;
+    my ( $self, $domain, $where_list, $target_alias, $owner_alias, $params,
+        $target_columns )
+      = @_;
     return ( [], [] ) unless ref($where_list) eq 'ARRAY' && @$where_list;
     my ( @target_only, @correlating );
     local $self->{_v3_local_alias}   = $target_alias;
@@ -2980,26 +3194,35 @@ sub _compile_v3_assoc_where {
     for my $raw (@$where_list) {
         if (   ref($raw) eq 'ARRAY'
             && @$raw == 3
-            && !ref( $raw->[0] ) && $raw->[0] eq 'eq'
-            && !ref( $raw->[1] ) && defined( $raw->[1] )
-            && defined( $raw->[2] ) && !ref( $raw->[2] )
+            && !ref( $raw->[0] )
+            && $raw->[0] eq 'eq'
+            && !ref( $raw->[1] )
+            && defined( $raw->[1] )
+            && defined( $raw->[2] )
+            && !ref( $raw->[2] )
             && ref($target_columns) eq 'HASH'
             && ref( $target_columns->{ $raw->[1] } ) eq 'HASH'
-            && ( $target_columns->{ $raw->[1] }{type} // '' ) =~ /\A(?:utc_datetime|timestamptz|datetime|epoch_datetime)\z/
+            && ( $target_columns->{ $raw->[1] }{type} // '' ) =~
+            /\A(?:utc_datetime|timestamptz|datetime|epoch_datetime)\z/
             && _offset_instant_bound( $raw->[2] ) )
         {
             my $cspec = $target_columns->{ $raw->[1] };
-            push @target_only, $self->_constant_instant_sql(
+            push @target_only,
+              $self->_constant_instant_sql(
                 $self->_qualified( $target_alias, $raw->[1] ),
                 {
                     instant => {
-                        type    => $cspec->{type},
-                        ( defined( $cspec->{storage} ) ? ( storage => $cspec->{storage} ) : () ),
+                        type => $cspec->{type},
+                        (
+                            defined( $cspec->{storage} )
+                            ? ( storage => $cspec->{storage} )
+                            : ()
+                        ),
                     },
                     value => $raw->[2],
                 },
                 $params,
-            );
+              );
             next;
         }
         my $expr = Selecto::Expression->from_filter_ast($raw);
@@ -3035,9 +3258,11 @@ sub _compile_v3_many_required {
     for my $entry (@$reqs) {
         my $ma = $entry->{many_assocs} // [];
         next unless @$ma == 1 && $ma->[0] eq $path;
-        my $stripped = Selecto::Domain::_strip_assoc_prefix( $entry->{raw}, $prefix );
-        my $expr     = Selecto::Expression->from_filter_ast($stripped);
-        push @out, '(' . $self->_compile_expression( $domain, $expr, $params ) . ')';
+        my $stripped =
+          Selecto::Domain::_strip_assoc_prefix( $entry->{raw}, $prefix );
+        my $expr = Selecto::Expression->from_filter_ast($stripped);
+        push @out,
+          '(' . $self->_compile_expression( $domain, $expr, $params ) . ')';
     }
     return @out;
 }
@@ -3049,12 +3274,16 @@ sub _v3_extra_scope_pairs_sql {
     my @out;
     for my $pair (@$pairs) {
         my ( $src_col, $tgt_col, $sname ) = @$pair;
-        next if $sname eq 'tenant'; # already paired via source_scope_key / tenant_pair_sql
+        next
+          if $sname eq
+          'tenant';    # already paired via source_scope_key / tenant_pair_sql
         push @out,
           $self->_identity_equal_sql(
             $self->_qualified( $parent_alias, $src_col ),
             $self->_qualified( $target_alias, $tgt_col ),
-            $self->_association_identity_exact( $association, $tgt_col, $src_col )
+            $self->_association_identity_exact(
+                $association, $tgt_col, $src_col
+            )
           );
     }
     return @out;
@@ -3066,17 +3295,26 @@ sub _v3_unbound_scopes_sql {
     return () unless ref($unbound) eq 'ARRAY' && @$unbound;
     my $engine_scopes = $self->{_selecto_scopes} // {};
     my $root          = $self->{_tenant_root};
-    my $all_tenants   = $root && $root->can('all_tenants') && $root->all_tenants ? 1 : 0;
-    my $root_scopes   = $root && $root->can('scopes') ? ( $root->scopes // {} ) : {};
-    my $family_scopes = $root && $root->can('tenant_family') && ref( $root->tenant_family ) eq 'HASH'
+    my $all_tenants =
+      $root && $root->can('all_tenants') && $root->all_tenants ? 1 : 0;
+    my $root_scopes =
+      $root && $root->can('scopes') ? ( $root->scopes // {} ) : {};
+    my $family_scopes =
+         $root
+      && $root->can('tenant_family')
+      && ref( $root->tenant_family ) eq 'HASH'
       ? ( $root->tenant_family->{scopes} // {} )
       : {};
     my @out;
+
     for my $entry (@$unbound) {
         my ( $sname, $tgt_col ) = @$entry;
-        next if $sname eq 'tenant'; # handled by _tenant_bound_sql
+        next if $sname eq 'tenant';    # handled by _tenant_bound_sql
         if ( !exists $engine_scopes->{$sname} ) {
-            next if $all_tenants || exists $root_scopes->{$sname} || exists $family_scopes->{$sname};
+            next
+              if $all_tenants
+              || exists $root_scopes->{$sname}
+              || exists $family_scopes->{$sname};
             Selecto::Error->throw(
                 'missing_tenant_scope',
                 "required scope $sname is missing",
@@ -3085,8 +3323,7 @@ sub _v3_unbound_scopes_sql {
         }
         push @$params, $engine_scopes->{$sname};
         push @out,
-            $self->_qualified( $target_alias, $tgt_col )
-          . ' = '
+          $self->_qualified( $target_alias, $tgt_col ) . ' = '
           . $self->placeholder( scalar @$params );
     }
     return @out;
@@ -3138,7 +3375,9 @@ sub _nullif_sql {
 # (PostgreSQL names the schema it resolves to).
 sub _relation_sql {
     my ( $self, $prefix, $table ) = @_;
-    if ( defined($table) && $table =~ /\A([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\z/ ) {
+    if ( defined($table)
+        && $table =~ /\A([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\z/ )
+    {
         return $self->_sql_name($1) . '.' . $self->_sql_name($2);
     }
     return ( defined($prefix) ? $self->_sql_name($prefix) . '.' : '' )
@@ -3158,12 +3397,12 @@ sub _note_relation {
 # the SQL, so a clause cannot reach a relation past this check. A nested query
 # on a domain that the host limited to a tenant is bounded, as a root is.
 sub _unbounded_read {
-    my ($self) = @_;
-    my $engine = $self->{_selecto_compile_engine};
+    my ($self)    = @_;
+    my $engine    = $self->{_selecto_compile_engine};
     my @enclosing = @{ $self->{_selecto_enclosing} // [] };
     return 0 unless $engine && $engine->_unbounded_read( $enclosing[-1] );
     for my $domain (@enclosing) {
-        my $field    = $domain->tenant_field  // next;
+        my $field = $domain->tenant_field // next;
         return 0
           if grep { Selecto::Engine::_has_tenant_conjunct( $_, $field ) }
           Selecto::Engine::_predicates_of_host($domain);
@@ -3302,34 +3541,43 @@ sub values_decimal_type { return shift->_values_decimal_sql(@_); }
 # Public, compiler-owned extension helpers. Inputs are validated intent or
 # fragments produced by this compiler; none is a caller SQL execution API.
 sub compile_assignment_value {
-    return Selecto::DieScope::selecto(\&compile_assignment_value, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&compile_assignment_value,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     return shift->_compile_assignment_value(@_);
 }
 
 sub compile_foreign_key_guards {
-    return Selecto::DieScope::selecto(\&compile_foreign_key_guards, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&compile_foreign_key_guards,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     return shift->_compile_foreign_key_guards(@_);
 }
+
 sub append_returning {
-    return Selecto::DieScope::selecto(\&append_returning, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&append_returning,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     return shift->_append_returning(@_);
 }
 
 sub related_collection_value_sql {
-    return Selecto::DieScope::selecto(\&related_collection_value_sql, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&related_collection_value_sql,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     return shift->_related_collection_value_sql(@_);
 }
+
 sub rollback_transaction {
-    return Selecto::DieScope::selecto(\&rollback_transaction, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&rollback_transaction,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     return shift->_rollback_transaction(@_);
 }
-sub undo_failed          {
-    return Selecto::DieScope::selecto(\&undo_failed, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+
+sub undo_failed {
+    return Selecto::DieScope::selecto( \&undo_failed,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     return shift->_undo_failed(@_);
 }
@@ -3425,7 +3673,8 @@ sub _expand_query {
     $budget->{expanded} = {
         map {
             ( $_ => ( $already->{$_} // 0 ) +
-                  $budget->{counts}{$_} - ( $before->{$_} // 0 ) )
+                  $budget->{counts}{$_} -
+                  ( $before->{$_} // 0 ) )
         } keys %{ $budget->{counts} }
     };
     $self->{_source_expansions}{$key} = [ $expanded, $domain, $query ];
@@ -3487,8 +3736,7 @@ sub _physical_relations {
           map { [ $_->{domain}, $_->{query}, {}, $depth + 1 ] }
           ( @{ $intent->lateral_joins }, @{ $intent->subqueries } );
         push @pending, map {
-            [ $_->{domain} // $current, $_->{query}, $dependencies,
-                $depth + 1 ]
+            [ $_->{domain} // $current, $_->{query}, $dependencies, $depth + 1 ]
         } @{ $intent->set_operations };
         push @pending,
           map { [ @$_[ 0, 1 ], $dependencies, $depth + 1 ] }
@@ -3576,10 +3824,8 @@ sub _source_columns {
 # with it select an instant, else undef.
 sub _selection_forms {
     my ( $self, $domain, @queries ) = @_;
-    return [
-        map { $_->{local} ? 'local' : $_->{instant} ? 'instant' : undef }
-          @{ $self->_selected_forms( $domain, @queries ) }
-    ];
+    return [ map { $_->{local} ? 'local' : $_->{instant} ? 'instant' : undef }
+          @{ $self->_selected_forms( $domain, @queries ) } ];
 }
 
 # By position, whether some operands of a set operation select a true instant
@@ -3599,7 +3845,8 @@ sub _selected_forms {
     while ( my $entry = shift @pending ) {
         my ( $own, $query ) = @$entry;
         push @pending,
-          map { [ $_->{domain} // $own, $_->{query} ] } @{ $query->set_operations };
+          map { [ $_->{domain} // $own, $_->{query} ] }
+          @{ $query->set_operations };
 
         my $selected =
           _unless_refused( sub { _selection_domain( $own, $query ) } ) // next;
@@ -3612,14 +3859,15 @@ sub _selected_forms {
               || index( $_->arguments->[0] // '.', '.' ) >= 0
         } @$selections;
         local $self->{_query_sources} =
-             $sources
-          && _unless_refused( sub { $self->_query_sources( $selected, $query ) } )
+          $sources
+          && _unless_refused(
+            sub { $self->_query_sources( $selected, $query ) } )
           || {};
         local $self->{_selecto_field_prefix};
         for my $index ( 0 .. $#$selections ) {
             $found[$index] //= {};
-            my $form = $self->_temporal_form( $selected, $selections->[$index] )
-              // next;
+            my $form =
+              $self->_temporal_form( $selected, $selections->[$index] ) // next;
             $found[$index]{$form} = 1;
         }
     }
@@ -3685,14 +3933,16 @@ sub _compile_cte_prefix {
         my @statements;
         if ( $spec->{recursive} ) {
             Selecto::TenantLimits->assert_both_arms(
-                $spec->{domain}, "query member $spec->{name}",
+                $spec->{domain},
+                "query member $spec->{name}",
                 @{$spec}{qw(anchor recursive_query)}
             ) if $spec->{domain}{_declared_source};
             Selecto::Error->throw( 'unsupported_feature',
                 'adapter does not support recursive CTEs' )
               unless $self->supports('recursive_cte');
             $recursive = 1;
-            my $forms = $self->_selection_forms( $spec->{domain}, $spec->{anchor},
+            my $forms =
+              $self->_selection_forms( $spec->{domain}, $spec->{anchor},
                 $spec->{recursive_query} );
             my $anchor = do {
                 local $self->{_selecto_instant_selection} = $forms;
@@ -3700,34 +3950,38 @@ sub _compile_cte_prefix {
             };
             my $root_alias  = 'r_' . $spec->{name};
             my $depth_limit = '';
-            my $join       = $spec->{recursive_join};
+            my $join        = $spec->{recursive_join};
             $spec->{domain}->resolve( $join->{owner_key} );
-            my $related_form = {
-                map { ( $columns->[$_] => $forms->[$_] ) } 0 .. $#$columns
-              }->{ $join->{related_key} };
+            my $related_form =
+              { map { ( $columns->[$_] => $forms->[$_] ) } 0 .. $#$columns }
+              ->{ $join->{related_key} };
             my $recursive_join = sub {
-              my ($member_params) = @_;
-              my $sql =
-                'INNER JOIN '
-              . $self->_sql_name( $spec->{name} ) . ' AS '
-              . $self->_sql_name( 'p_' . $spec->{name} ) . ' ON '
-              . $self->_identity_equal_sql(
-                $self->_join_owner_sql( $spec->{domain}, $root_alias,
-                    $join->{owner_key}, $related_form, $member_params ),
-                $self->_qualified( 'p_' . $spec->{name}, $join->{related_key} ),
-                $self->_member_pair_exact(
-                    [ $spec->{domain}, $join->{owner_key} ],
-                    [
-                        undef,
-                        $self->_exact_identity_compare
-                        ? $self->_cte_column_type(
-                            $spec, $join->{related_key}
-                          )
-                        : undef
-                    ]
-                )
-              );
-              return $sql . $depth_limit;
+                my ($member_params) = @_;
+                my $sql =
+                    'INNER JOIN '
+                  . $self->_sql_name( $spec->{name} ) . ' AS '
+                  . $self->_sql_name( 'p_' . $spec->{name} ) . ' ON '
+                  . $self->_identity_equal_sql(
+                    $self->_join_owner_sql(
+                        $spec->{domain}, $root_alias, $join->{owner_key},
+                        $related_form,   $member_params
+                    ),
+                    $self->_qualified(
+                        'p_' . $spec->{name},
+                        $join->{related_key}
+                    ),
+                    $self->_member_pair_exact(
+                        [ $spec->{domain}, $join->{owner_key} ],
+                        [
+                            undef,
+                            $self->_exact_identity_compare
+                            ? $self->_cte_column_type( $spec,
+                                $join->{related_key} )
+                            : undef
+                        ]
+                    )
+                  );
+                return $sql . $depth_limit;
             };
             if ( my $sink = $self->{_selecto_recursion_sink} ) {
                 $sink->{undeclared} = 1 unless defined $spec->{max_depth};
@@ -3754,7 +4008,9 @@ sub _compile_cte_prefix {
                 types => $self->_selection_types(
                     $spec->{domain}, $spec->{anchor}, $columns
                 ),
-                forms => { map { ( $columns->[$_] => $forms->[$_] ) } 0 .. $#$columns },
+                forms => {
+                    map { ( $columns->[$_] => $forms->[$_] ) } 0 .. $#$columns
+                },
             };
             local $self->{_recursion_depth} =
               defined( $spec->{max_depth} )
@@ -3825,9 +4081,8 @@ sub _compile_cte_prefix {
           . ' WHERE 1 = 0'
           unless @rows;
         push @entries,
-          $self->_sql_name( $spec->{name} ) . ' ('
-          . join( ', ',
-            map { $self->_sql_name($_) } @{ $spec->{columns} } )
+            $self->_sql_name( $spec->{name} ) . ' ('
+          . join( ', ', map { $self->_sql_name($_) } @{ $spec->{columns} } )
           . ') AS ('
           . join( ' UNION ALL ', @rows ) . ')';
     }
@@ -3907,9 +4162,12 @@ sub _compile_cte_joins {
           . $self->_sql_name( $spec->{name} ) . ' AS '
           . $self->_sql_name( $spec->{name} ) . ' ON '
           . $self->_derived_identity_equal_sql(
-            $self->_join_owner_sql( $domain, $self->_root_alias, $join->{owner_key},
-                $self->_source_form( $spec->{name}, $join->{related_key} ), $params ),
-            $self->_qualified( $spec->{name},      $join->{related_key} ),
+            $self->_join_owner_sql(
+                $domain, $self->_root_alias, $join->{owner_key},
+                $self->_source_form( $spec->{name}, $join->{related_key} ),
+                $params
+            ),
+            $self->_qualified( $spec->{name}, $join->{related_key} ),
             $self->_member_pair_exact(
                 [ $domain, $join->{owner_key} ],
                 [
@@ -3983,13 +4241,14 @@ sub _bounded_source_domain {
         ( defined($root) ? $root : () ),
         grep {
             !( defined($root) && refaddr($_) == refaddr($root) )
-              && ( defined( $_->tenant_field )
+            && ( defined( $_->tenant_field )
                 || Selecto::TenantLimits->limits($_) )
         } @{ $self->{_selecto_enclosing} // [] },
         @$beside
       )
     {
-        next if refaddr($outer) == refaddr($source) || refaddr($outer) == $given;
+        next
+          if refaddr($outer) == refaddr($source) || refaddr($outer) == $given;
         my $declared = $source->{_declared_source};
         $source = Selecto::TenantLimits->bind_source(
             $outer, $source,
@@ -4010,12 +4269,14 @@ sub _bounded_source_domain {
 # statement but the root around them all. Undef where nothing is nested.
 sub _statement_limits {
     my ( $self, $domain, $query ) = @_;
-    return undef
+    return
       unless @{ $query->set_operations } || $query->_nests;
     my %seen;
     return [
         grep { Selecto::TenantLimits->binds($_) && !$seen{ refaddr($_) }++ }
-          @{ $query->set_operations } ? _operand_domains( $domain, $query ) : (),
+          @{ $query->set_operations }
+        ? _operand_domains( $domain, $query )
+        : (),
         $self->_nested_domains( $domain, $query )
     ];
 }
@@ -4029,14 +4290,15 @@ sub _nested_domains {
         map {
             my $source = $_;
             map { [ $source->{domain}, $_ ] }
-              grep { defined } map { $source->{$_} } qw(query anchor recursive_query)
+              grep { defined }
+              map  { $source->{$_} }
+              qw(query anchor recursive_query)
         } map { @{ $query->$_ } } qw(ctes lateral_joins subqueries)
     );
     return (
         (
-            map {
-                ( _operand_domains(@$_), $self->_nested_domains(@$_) )
-            } @nested
+            map { ( _operand_domains(@$_), $self->_nested_domains(@$_) ) }
+              @nested
         ),
         map { $self->_nested_domains( $_->{domain} // $domain, $_->{query} ) }
           @{ $query->set_operations }
@@ -4056,7 +4318,8 @@ sub _limits_beside {
     return map { $around } @operands
       unless @{ $self->{_selecto_statement_limits} // [] };
     my @nested = map {
-        [ grep { Selecto::TenantLimits->binds($_) } $self->_nested_domains(@$_) ]
+        [ grep { Selecto::TenantLimits->binds($_) }
+              $self->_nested_domains(@$_) ]
     } @operands;
     return map {
         my $own = $_;
@@ -4123,9 +4386,14 @@ sub _compile_subquery_joins {
               if $owner->{association};
             push @on,
               $self->_derived_identity_equal_sql(
-                $self->_join_owner_sql( $domain, $self->_root_alias, $condition->{left},
-                    $self->_source_form( $spec->{name}, $condition->{right} ), $params ),
-                $self->_qualified( $spec->{name},      $condition->{right} ),
+                $self->_join_owner_sql(
+                    $domain,
+                    $self->_root_alias,
+                    $condition->{left},
+                    $self->_source_form( $spec->{name}, $condition->{right} ),
+                    $params
+                ),
+                $self->_qualified( $spec->{name}, $condition->{right} ),
                 $self->_member_pair_exact(
                     [ $domain, $condition->{left} ],
                     [
@@ -4165,8 +4433,7 @@ sub _compile_function_laterals {
           . $self->_sql_name( $spec->{function} ) . '('
           . join( ', ', @arguments ) . ') AS '
           . $self->_sql_name( $spec->{name} ) . ' ('
-          . join( ', ',
-            map { $self->_sql_name($_) } @{ $spec->{columns} } )
+          . join( ', ', map { $self->_sql_name($_) } @{ $spec->{columns} } )
           . ')'
           . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
     }
@@ -4197,18 +4464,19 @@ sub _lateral_instants {
         $self->_field_form( $child_domain, $child ),
         $self->_field_form( $domain,       $parent )
     );
-    return undef
+    return
       if grep( { !defined } @forms )
       || !grep { $_ eq 'local' || $_ eq 'instant' } @forms;
     my ( $left, $right ) = map {
         my ( $own, $key ) = @$_;
         join ':', $own->resolve($key)->{type}, $own->field_storage($key) // ''
     } [ $child_domain, $child ], [ $domain, $parent ];
-    return undef if $left eq $right;
+    return if $left eq $right;
     my ( $outer, $sources ) = ( $self->_root_alias, $self->{_query_sources} );
     return sub {
         my ($params) = @_;
-        my $child_sql = $self->_instant_field_sql( $child_domain, $child, $params );
+        my $child_sql =
+          $self->_instant_field_sql( $child_domain, $child, $params );
         local $self->{_root_alias}    = $outer;
         local $self->{_query_sources} = $sources;
         return $child_sql . ' = '
@@ -4238,15 +4506,15 @@ sub _compile_lateral_joins {
                 'lateral correlations require root fields' )
               if $child_field->{association} || $parent_field->{association};
             push @correlations,
-              $self->_lateral_instants( $spec->{domain}, $child, $domain, $parent )
-              // $self->_identity_equal_sql(
+              $self->_lateral_instants( $spec->{domain},
+                $child, $domain, $parent ) // $self->_identity_equal_sql(
                 $self->_qualified( $child_alias,       $child ),
                 $self->_qualified( $self->_root_alias, $parent ),
                 $self->_member_pair_exact(
                     [ $domain,         $parent ],
                     [ $spec->{domain}, $child ]
                 )
-              );
+                );
         }
         my $paired = grep {
             $self->_member_pair_exact( [ $domain, $spec->{correlations}{$_} ],
@@ -4275,8 +4543,7 @@ sub _compile_lateral_joins {
             $keyword . ' ('
           . $sql . ') AS '
           . $self->_sql_name( $spec->{name} ) . ' ('
-          . join( ', ',
-            map { $self->_sql_name($_) } @{ $spec->{columns} } )
+          . join( ', ', map { $self->_sql_name($_) } @{ $spec->{columns} } )
           . ')'
           . ( $spec->{type} eq 'cross' ? '' : ' ON TRUE' );
     }
@@ -4629,11 +4896,14 @@ sub _hand_built_may_write {
 }
 
 sub execute_query {
-    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
-    local $self->{_selecto_db_context} = exists($options{db_context})
-      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $options{db_context} )
+      ? Selecto::DBContext->validate( $self, $options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_assert_connection_usable;
     $self->_execution_db_context;
     $self->_admit_hand_built($statement);
@@ -4672,7 +4942,8 @@ sub _decode_rows {
 }
 
 sub bounded_stream_supported {
-    return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_stream_supported,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
 
@@ -4684,11 +4955,14 @@ sub bounded_stream_supported {
 }
 
 sub stream_query {
-    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&stream_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
-    local $self->{_selecto_db_context} = exists($options{db_context})
-      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $options{db_context} )
+      ? Selecto::DBContext->validate( $self, $options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_assert_connection_usable;
     $self->_execution_db_context;
     Selecto::Error->throw( 'unsupported_feature',
@@ -4735,7 +5009,8 @@ sub stream_query {
 # Dialect hook: the per-cell decoder a stream applies.
 sub _stream_decoder {
     my ($self) = @_;
-    return Selecto::DieScope::library_callback(sub { return $self->_decode(@_); });
+    return Selecto::DieScope::library_callback(
+        sub { return $self->_decode(@_); } );
 }
 
 sub _query_transport_sql { return $_[0]->_statement_sql( $_[1]->sql ); }
@@ -4746,7 +5021,8 @@ sub _statement_sql     { return $_[1]; }
 sub _execute_statement { return $_[1]->execute( @{ $_[2] } ); }
 
 sub preview_write {
-    return Selecto::DieScope::selecto(\&preview_write, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&preview_write,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
@@ -4774,7 +5050,8 @@ sub _write_uses_physical_ids { return 0; }
 # Selecto::Write::Authorization. The *_unsafe variants skip domain governance
 # and exist for trusted internal tooling and adapter tests only.
 sub execute_write {
-    return Selecto::DieScope::selecto(\&execute_write, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_write,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command, $authorization ) = @_;
     $self->_assert_connection_usable;
@@ -4788,7 +5065,8 @@ sub execute_write {
 }
 
 sub execute_batch {
-    return Selecto::DieScope::selecto(\&execute_batch, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_batch,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $batch, $authorization ) = @_;
     $self->_assert_connection_usable;
@@ -4797,7 +5075,8 @@ sub execute_batch {
 }
 
 sub execute_graph {
-    return Selecto::DieScope::selecto(\&execute_graph, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_graph,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $graph, $authorization ) = @_;
     $self->_assert_connection_usable;
@@ -4806,7 +5085,8 @@ sub execute_graph {
 }
 
 sub execute_transaction {
-    return Selecto::DieScope::selecto(\&execute_transaction, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_transaction,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $request, $authorization ) = @_;
     $self->_assert_connection_usable;
@@ -4828,7 +5108,8 @@ sub execute_transaction {
 }
 
 sub execute_write_unsafe {
-    return Selecto::DieScope::selecto(\&execute_write_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_write_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
@@ -4855,7 +5136,8 @@ sub execute_write_unsafe {
 }
 
 sub execute_batch_unsafe {
-    return Selecto::DieScope::selecto(\&execute_batch_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_batch_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $batch ) = @_;
     $self->_assert_connection_usable;
@@ -4879,7 +5161,8 @@ sub execute_batch_unsafe {
 }
 
 sub execute_graph_unsafe {
-    return Selecto::DieScope::selecto(\&execute_graph_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_graph_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $graph ) = @_;
     $self->_assert_connection_usable;
@@ -4913,7 +5196,7 @@ sub execute_graph_unsafe {
         my %results;
         my @nodes = @{ $graph->nodes };
 
-        # What the catalog says about a table's columns is read once for the graph.
+     # What the catalog says about a table's columns is read once for the graph.
         local $self->{_selecto_insert_storage} = {};
         my $pg_merge_major = 0;
         if ( $self->name eq 'postgresql' ) {
@@ -4921,7 +5204,7 @@ sub execute_graph_unsafe {
             $pg_merge_major = Selecto::PostgreSQL::Merge->server_major($self);
         }
         my $materialize_node = sub {
-            my ($node) = @_;
+            my ($node)      = @_;
             my $operation   = $node->{command}->operation;
             my $assignments = $node->{command}->assignments;
             my @scopes = grep { defined } ( $node->{command}->scope_predicate );
@@ -4956,8 +5239,10 @@ sub execute_graph_unsafe {
                         { field => $field, graph_node => $node->{id} },
                       )
                       unless ref($conflict) eq 'ARRAY'
-                      && (grep({ !ref($_) && $_ eq $field } @$conflict) || $self->name =~ /\A(?:sqlite|postgresql)\z/);
-                    push @upsert_owners, $field if $self->name =~ /\A(?:sqlite|postgresql)\z/;
+                      && ( grep( { !ref($_) && $_ eq $field } @$conflict )
+                        || $self->name =~ /\A(?:sqlite|postgresql)\z/ );
+                    push @upsert_owners, $field
+                      if $self->name =~ /\A(?:sqlite|postgresql)\z/;
                     my $updates = $metadata->{upsert_update_fields};
                     Selecto::Error->throw(
                         'write_field_not_writable',
@@ -4975,18 +5260,25 @@ sub execute_graph_unsafe {
                   ) if defined $binding->{scope_field};
             }
 
-            # Only a stored child that the association takes may be changed or deleted.
-            push @scopes, _fixed_limits($node),
-              map { _graph_comparison( $_, $results{ $_->{from} }->values->{ $_->{key} } ) }
-              @{ $node->{comparisons} // [] }
+     # Only a stored child that the association takes may be changed or deleted.
+            push @scopes, _fixed_limits($node), map {
+                _graph_comparison( $_,
+                    $results{ $_->{from} }->values->{ $_->{key} } )
+            } @{ $node->{comparisons} // [] }
               if $operation =~ /\A(?:update|delete)\z/;
-            if ( my @tenants = Selecto::Write::ParentTenant->of( $node->{command} ) ) {
+            if ( my @tenants =
+                Selecto::Write::ParentTenant->of( $node->{command} ) )
+            {
                 my $parent = sub { $results{ $_[0] }->values };
-                Selecto::Write::ParentTenant->check( $node->{command}, \@tenants, $parent );
-                push @scopes, Selecto::Write::ParentTenant->scope( \@tenants, $parent )
+                Selecto::Write::ParentTenant->check( $node->{command},
+                    \@tenants, $parent );
+                push @scopes,
+                  Selecto::Write::ParentTenant->scope( \@tenants, $parent )
                   if $operation =~ /\A(?:update|delete)\z/;
-                push @upsert_owners, grep { exists $assignments->{$_} } map { $_->{field} } @tenants
-                  if $operation eq 'upsert' && $self->name =~ /\A(?:sqlite|postgresql)\z/;
+                push @upsert_owners, grep { exists $assignments->{$_} }
+                  map { $_->{field} } @tenants
+                  if $operation eq 'upsert'
+                  && $self->name =~ /\A(?:sqlite|postgresql)\z/;
             }
             my $command = _with_bound_guards(
                 $node->{command}->with_assignments($assignments) );
@@ -4996,24 +5288,31 @@ sub execute_graph_unsafe {
             return ( $command, \@upsert_owners );
         };
 
-        # The children written through an association that limits them, by table and
-        # association. They are read again before their table is written otherwise.
+    # The children written through an association that limits them, by table and
+    # association. They are read again before their table is written otherwise.
         my %written;
         my $check = sub {
             for my $relation (@_) {
                 my $groups = delete $written{$relation} // next;
-                $self->_check_association( $graph, $groups->{$_}, \%results ) for sort keys %$groups;
+                $self->_check_association( $graph, $groups->{$_}, \%results )
+                  for sort keys %$groups;
             }
         };
         my $before = sub {
-            for my $relation ( map { $_->{command}->relation } grep { !$_->{reference_only} } @_ ) {
+            for my $relation (
+                map  { $_->{command}->relation }
+                grep { !$_->{reference_only} } @_
+              )
+            {
                 my $group = @_ == 1 ? _association_group( $_[0] ) : '';
-                $check->($relation) if grep { $_ ne $group } keys %{ $written{$relation} // {} };
+                $check->($relation)
+                  if grep { $_ ne $group } keys %{ $written{$relation} // {} };
             }
         };
         my $after = sub {
             for my $node (@_) {
-                push @{ $written{ $node->{command}->relation }{ _association_group($node) } }, $node
+                push @{ $written{ $node->{command}->relation }
+                      { _association_group($node) } }, $node
                   if _checks_association($node);
             }
         };
@@ -5021,24 +5320,39 @@ sub execute_graph_unsafe {
         while ( $idx <= $#nodes ) {
             my $node = $nodes[$idx];
             if ( exists $results{ $node->{id} } ) { $idx++; next }
-            my $node_ng = ref( $node->{command}->metadata->{nested_graph} ) eq 'HASH'
+            my $node_ng =
+              ref( $node->{command}->metadata->{nested_graph} ) eq 'HASH'
               ? $node->{command}->metadata->{nested_graph}
               : undef;
-            if (   $pg_merge_major >= 17
+            if (
+                   $pg_merge_major >= 17
                 && $idx > 0
                 && !$node->{reference_only}
-                && !( $node_ng && ( $node_ng->{sync_keep_only} || $node_ng->{sync_auto_insert} ) ) )
+                && !(
+                    $node_ng && ( $node_ng->{sync_keep_only}
+                        || $node_ng->{sync_auto_insert} )
+                )
+              )
             {
                 my $rel = $node->{command}->relation;
                 my $end = $idx;
-                while ( $end + 1 <= $#nodes
+                while (
+                       $end + 1 <= $#nodes
                     && !$nodes[ $end + 1 ]{reference_only}
                     && $nodes[ $end + 1 ]{command}->relation eq $rel
-                    && !( ref( $nodes[ $end + 1 ]{command}->metadata->{nested_graph} ) eq 'HASH'
-                        && ( $nodes[ $end + 1 ]{command}->metadata->{nested_graph}{sync_keep_only}
-                            || $nodes[ $end + 1 ]{command}->metadata->{nested_graph}{sync_auto_insert} ) ) )
+                    && !(
+                        ref(
+                            $nodes[ $end + 1 ]{command}
+                              ->metadata->{nested_graph}
+                        ) eq 'HASH'
+                        && ( $nodes[ $end + 1 ]{command}
+                            ->metadata->{nested_graph}{sync_keep_only}
+                            || $nodes[ $end + 1 ]{command}
+                            ->metadata->{nested_graph}{sync_auto_insert} )
+                    )
+                  )
                 {
-                    # Only group nodes whose bindings are already satisfied by %results.
+            # Only group nodes whose bindings are already satisfied by %results.
                     my $ready = 1;
                     for my $b ( @{ $nodes[ $end + 1 ]{bindings} // [] } ) {
                         if ( !exists $results{ $b->{from} } ) {
@@ -5051,28 +5365,40 @@ sub execute_graph_unsafe {
                 }
                 if ( $end > $idx ) {
                     my @batch_nodes;
-                    for my $j ( grep { !exists $results{ $nodes[$_]{id} } } $idx .. $end ) {
+                    for my $j ( grep { !exists $results{ $nodes[$_]{id} } }
+                        $idx .. $end )
+                    {
                         my ($cmd) = $materialize_node->( $nodes[$j] );
-                        push @batch_nodes, {
+                        push @batch_nodes,
+                          {
                             id             => $nodes[$j]{id},
                             command        => $cmd,
                             reference_only => 0,
-                        };
+                          };
                     }
-                    my $first = Selecto::PostgreSQL::Merge->new_rows_first( $self, \@batch_nodes );
-                    my $run   = $first // \@batch_nodes;
-                    if ( my $merged = Selecto::PostgreSQL::Merge->compile_run( $self, $run ) ) {
+                    my $first =
+                      Selecto::PostgreSQL::Merge->new_rows_first( $self,
+                        \@batch_nodes );
+                    my $run = $first // \@batch_nodes;
+                    if ( my $merged =
+                        Selecto::PostgreSQL::Merge->compile_run( $self, $run ) )
+                    {
                         my %run = map { ( $_->{id} => 1 ) } @$run;
-                        my @run = grep { $run{ $_->{id} } } @nodes[ $idx .. $end ];
+                        my @run =
+                          grep { $run{ $_->{id} } } @nodes[ $idx .. $end ];
                         $before->(@run);
                         my ( $merged_results, $ok );
                         $ok = eval {
-                            $merged_results = Selecto::PostgreSQL::Merge->execute_run( $self, $merged, $run );
+                            $merged_results =
+                              Selecto::PostgreSQL::Merge->execute_run( $self,
+                                $merged, $run );
                             1;
                         };
-                        die _graph_node_error( $self, $@, $run->[0]{id} ) unless $ok;
+                        die _graph_node_error( $self, $@, $run->[0]{id} )
+                          unless $ok;
                         if ($merged_results) {
-                            $results{$_} = $merged_results->{$_} for keys %$merged_results;
+                            $results{$_} = $merged_results->{$_}
+                              for keys %$merged_results;
                             $after->(@run);
                             $idx = $end + 1 unless $first;
                             next;
@@ -5142,11 +5468,12 @@ sub execute_graph_unsafe {
                 $idx++;
                 next;
             }
-            my $ng = ref( $command->metadata->{nested_graph} ) eq 'HASH'
+            my $ng =
+              ref( $command->metadata->{nested_graph} ) eq 'HASH'
               ? $command->metadata->{nested_graph}
               : undef;
             my $exec_sync_insert = sub {
-                my $spec = $ng->{sync_auto_insert};
+                my $spec       = $ng->{sync_auto_insert};
                 my %ins_assign = %{ $spec->{assignments} // {} };
                 for my $binding ( @{ $node->{bindings} // [] } ) {
                     $ins_assign{ $binding->{field} } =
@@ -5155,7 +5482,11 @@ sub execute_graph_unsafe {
                 my $ins_meta = {
                     %{ $command->metadata },
                     expected_cardinality => [ 'exactly', 1 ],
-                    ( defined( $spec->{foreign_key_guards} ) ? ( foreign_key_guards => $spec->{foreign_key_guards} ) : () ),
+                    (
+                        defined( $spec->{foreign_key_guards} )
+                        ? ( foreign_key_guards => $spec->{foreign_key_guards} )
+                        : ()
+                    ),
                 };
                 my $ins_cmd = Selecto::Write::Command->new(
                     operation   => 'insert',
@@ -5164,12 +5495,15 @@ sub execute_graph_unsafe {
                     metadata    => $ins_meta,
                 );
                 my $ins_compiled = $self->_compile_write($ins_cmd);
-                return $self->_execute_compiled_write_in_transaction( $ins_cmd, $ins_compiled );
+                return $self->_execute_compiled_write_in_transaction( $ins_cmd,
+                    $ins_compiled );
             };
             if ( $ng && $ng->{sync_keep_only} ) {
                 $before->($node);
                 my $domain = $graph->{_reference_domains}{ $node->{id} };
-                my @fields = @{ $command->metadata->{returning} // $ng->{identity_fields} // [] };
+                my @fields =
+                  @{ $command->metadata->{returning} // $ng->{identity_fields}
+                      // [] };
                 @fields = @{ $domain->primary_keys } if !@fields && $domain;
                 my $predicate = Selecto::QueryEnforcement::combine(
                     $command->predicate,
@@ -5180,7 +5514,8 @@ sub execute_graph_unsafe {
                 );
                 my $query = Selecto::Query->new->select(@fields)->limit(2);
                 $query = $query->where($predicate) if defined $predicate;
-                local $self->{_selecto_trusted_predicates} = [ _host_scope($command) ];
+                local $self->{_selecto_trusted_predicates} =
+                  [ _host_scope($command) ];
                 my $rows = do {
                     local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
                     $self->execute_query(
@@ -5195,7 +5530,8 @@ sub execute_graph_unsafe {
                         operation     => 'update',
                         affected_rows => 0,
                         values        => {
-                            map { ( $fields[$_] => $rows->[0][$_] ) } 0 .. $#fields
+                            map { ( $fields[$_] => $rows->[0][$_] ) }
+                              0 .. $#fields
                         }
                     );
                 }
@@ -5207,7 +5543,10 @@ sub execute_graph_unsafe {
                     Selecto::Error->throw(
                         'cardinality_mismatch',
                         'write affected an unexpected number of rows',
-                        { expected => [ 'exactly', 1 ], actual => scalar(@$rows) }
+                        {
+                            expected => [ 'exactly', 1 ],
+                            actual   => scalar(@$rows)
+                        }
                     );
                 }
                 $results{ $node->{id} } = $result;
@@ -5216,19 +5555,22 @@ sub execute_graph_unsafe {
                 next;
             }
             $before->($node);
-            local $self->{_selecto_graph_upsert_owners} = {relation => $command->relation, fields => $upsert_owners};
+            local $self->{_selecto_graph_upsert_owners} =
+              { relation => $command->relation, fields => $upsert_owners };
             my $compiled = $self->_compile_write($command);
             my ( $result, $ok );
             $ok = eval {
-                $self->_check_conflicting_child( $graph, $node, $command, \%results )
+                $self->_check_conflicting_child( $graph, $node, $command,
+                    \%results )
                   if $command->operation eq 'upsert'
-                  && ( _checks_association($node) || _checks_stored_tenant($node) );
+                  && ( _checks_association($node)
+                    || _checks_stored_tenant($node) );
                 $result =
                   $self->_execute_compiled_write_in_transaction( $command,
                     $compiled, );
                 1;
             };
-            if (   !$ok
+            if (  !$ok
                 && $ng
                 && $ng->{sync_auto_insert}
                 && $command->operation eq 'update'
@@ -5296,11 +5638,15 @@ sub execute_graph_unsafe {
                 ) if @kept;
                 my $owner = $results{ $set->{parent} }->values;
                 $predicate = Selecto::Expression->all( $predicate,
-                    map { _graph_comparison( $_, $owner->{ $_->{key} } ) } @{ $set->{limits}{comparisons} } )
+                    map { _graph_comparison( $_, $owner->{ $_->{key} } ) }
+                      @{ $set->{limits}{comparisons} } )
                   if $set->{limits} && @{ $set->{limits}{comparisons} };
-                $predicate = Selecto::Expression->all( $predicate,
-                    Selecto::Write::ParentTenant->scope( $set->{tenants}, $owner ) )
-                  if @{ $set->{tenants} };
+                $predicate = Selecto::Expression->all(
+                    $predicate,
+                    Selecto::Write::ParentTenant->scope(
+                        $set->{tenants}, $owner
+                    )
+                ) if @{ $set->{tenants} };
                 my $command = $set->{cleanup}->_with( predicate => $predicate );
                 push @cleanup,
                   $self->_execute_compiled_write_in_transaction( $command,
@@ -5315,7 +5661,9 @@ sub execute_graph_unsafe {
         for my $node ( @{ $graph->nodes } ) {
             my $returning = $graph->public_returning( $node->{id} );
             my $compared  = $graph->{_compared}{ $node->{id} } // {};
-            next unless defined($returning) || keys %$compared;    # Preserve legacy absent intent.
+            next
+              unless defined($returning)
+              || keys %$compared;    # Preserve legacy absent intent.
             my $result = $results{ $node->{id} };
             my $values = $result->values;
             $returning //= [ grep { !$compared->{$_} } keys %$values ];
@@ -5356,23 +5704,29 @@ sub _graph_comparison {
     my $op    = $comparison->{op};
     my $empty = Selecto::Expression->is_null($field);
     my $met =
-        !defined($value) ? undef
-      : $op eq 'ne'      ? Selecto::Expression->not( Selecto::Expression->eq( $field, $value ) )
-      :                    Selecto::Expression->$op( $field, $value );
-    return $met ? Selecto::Expression->any( $empty, $met ) : $empty if $comparison->{open};
-    return $met // Selecto::Expression->all( $empty, Selecto::Expression->not_null($field) );
+      !defined($value) ? undef
+      : $op eq 'ne'
+      ? Selecto::Expression->not( Selecto::Expression->eq( $field, $value ) )
+      : Selecto::Expression->$op( $field, $value );
+    return $met ? Selecto::Expression->any( $empty, $met ) : $empty
+      if $comparison->{open};
+    return $met // Selecto::Expression->all( $empty,
+        Selecto::Expression->not_null($field) );
 }
 
 # Whether the row that this node stores must be read again: a new one, and a stored
 # one where the write assigns a field that its association or the node compares.
 sub _checks_association {
-    my ($node) = @_;
+    my ($node)  = @_;
     my $command = $node->{command};
     my $limits  = $command->metadata->{__selecto_association_limits};
     return 0 if $node->{reference_only} || $command->operation eq 'delete';
     return 0 unless $limits || @{ $node->{comparisons} // [] };
     return 1 unless $command->operation eq 'update';
-    my %compared = ( %{ ( $limits // {} )->{fields} // {} }, map { ( $_->{field} => 1 ) } @{ $node->{comparisons} // [] } );
+    my %compared = (
+        %{ ( $limits // {} )->{fields} // {} },
+        map { ( $_->{field} => 1 ) } @{ $node->{comparisons} // [] }
+    );
     return ( grep { $compared{$_} } keys %{ $command->assignments } ) ? 1 : 0;
 }
 
@@ -5380,8 +5734,11 @@ sub _checks_association {
 # parent's row: its conflict target does not name the tenant.
 sub _checks_stored_tenant {
     my ($node) = @_;
-    my %target = map { ( $_ => 1 ) } @{ $node->{command}->metadata->{conflict_target} // [] };
-    return grep { !$target{ $_->{field} } } Selecto::Write::ParentTenant->of( $node->{command} );
+    my %target = map { ( $_ => 1 ) }
+      @{ $node->{command}->metadata->{conflict_target} // [] };
+    return
+      grep { !$target{ $_->{field} } }
+      Selecto::Write::ParentTenant->of( $node->{command} );
 }
 
 # What the association asks of a stored row by itself, as a condition of its write.
@@ -5395,9 +5752,13 @@ sub _fixed_limits {
 sub _association_group {
     my ($node) = @_;
     my $limits = $node->{command}->metadata->{__selecto_association_limits};
-    return join "\0", $limits ? $limits->{name} : '',
-      map { ( $_->{field} // '', $_->{op} // '', $_->{from}, $_->{key}, $_->{open} // 0 ) }
-      @{ $node->{bindings} }, @{ $node->{comparisons} // [] };
+    return join "\0", $limits ? $limits->{name} : '', map {
+        (
+            $_->{field} // '',
+            $_->{op}    // '',
+            $_->{from}, $_->{key}, $_->{open} // 0
+        )
+    } @{ $node->{bindings} }, @{ $node->{comparisons} // [] };
 }
 
 # What the association and the comparisons ask of a stored row of this node.
@@ -5410,8 +5771,10 @@ sub _association_scope {
             [ Selecto::Write::ParentTenant->of( $node->{command} ) ],
             sub { $results->{ $_[0] }->values }
         ),
-        map { _graph_comparison( $_, $results->{ $_->{from} }->values->{ $_->{key} } ) }
-          @{ $node->{comparisons} // [] }
+        map {
+            _graph_comparison( $_,
+                $results->{ $_->{from} }->values->{ $_->{key} } )
+        } @{ $node->{comparisons} // [] }
     );
 }
 
@@ -5426,25 +5789,34 @@ sub _check_association {
         my $result = $results->{ $node->{id} };
         next unless $result->affected_rows;
         my @key = @{ $result->values }{@keys};
-        Selecto::Error->throw( 'query_rule_not_evaluable',
-            'a child that its association limits must be one row that returns its key',
-            { graph_node => $node->{id} } )
-          if $result->affected_rows != 1 || grep { !defined || ref } @key;
-        my $row = join "\0", @key;
+        Selecto::Error->throw(
+            'query_rule_not_evaluable',
+'a child that its association limits must be one row that returns its key',
+            { graph_node => $node->{id} }
+        ) if $result->affected_rows != 1 || grep { !defined || ref } @key;
+        my $row  = join "\0", @key;
         my $held = $node->{command}->metadata->{__selecto_post_image_scope};
         push @held, $held if defined $held;
         $rows{$row} = Selecto::Expression->all(
-            ( map { Selecto::Expression->eq( $keys[$_], $key[$_] ) } 0 .. $#keys ),
+            (
+                map { Selecto::Expression->eq( $keys[$_], $key[$_] ) }
+                  0 .. $#keys
+            ),
             defined($held) ? $held : ()
         );
         $node{$row} = $node;
     }
     return unless %rows;
     my $limits = _association_scope( $nodes->[0], $results );
-    my $found  = $self->_children_found( $domain, Selecto::Expression->any( @rows{ sort keys %rows } ), $limits, scalar keys %rows, @held );
+    my $found =
+      $self->_children_found( $domain,
+        Selecto::Expression->any( @rows{ sort keys %rows } ),
+        $limits, scalar keys %rows, @held );
     return if @$found == keys %rows;
     delete @node{ map { join "\0", @$_ } @$found };
-    my ($first) = grep { exists $node{ join "\0", @{ $results->{ $_->{id} }->values }{@keys} } } @$nodes;
+    my ($first) = grep {
+        exists $node{ join "\0", @{ $results->{ $_->{id} }->values }{@keys} }
+    } @$nodes;
     my $ok = eval { _guarded_cardinality( $first->{command} ); 1 };
     die _graph_node_error( $self, $@, $first->{id} );
 }
@@ -5452,9 +5824,13 @@ sub _check_association {
 # The keys of the stored rows that meet these conditions, compared as a read does.
 sub _children_found {
     my ( $self, $domain, $rows, $limits, $count, @trusted ) = @_;
-    my $query = Selecto::Query->new->select( @{ $domain->primary_keys } )
-      ->where( defined($limits) ? Selecto::Expression->all( $rows, $limits ) : $rows )->limit( $count + 1 );
-    local $self->{_selecto_trusted_predicates} = [ grep { defined } $limits, @trusted ];
+    my $query =
+      Selecto::Query->new->select( @{ $domain->primary_keys } )
+      ->where(
+        defined($limits) ? Selecto::Expression->all( $rows, $limits ) : $rows )
+      ->limit( $count + 1 );
+    local $self->{_selecto_trusted_predicates} =
+      [ grep { defined } $limits, @trusted ];
     return $self->execute_query( $self->compile( $domain, $query ) )->{rows};
 }
 
@@ -5463,13 +5839,19 @@ sub _check_conflicting_child {
     my ( $self, $graph, $node, $command, $results ) = @_;
     my $values = $command->assignments;
     my @target = @{ $command->metadata->{conflict_target} // [] };
-    return if !@target || grep { !defined( $values->{$_} ) || ref( $values->{$_} ) } @target;
+    return
+      if !@target
+      || grep { !defined( $values->{$_} ) || ref( $values->{$_} ) } @target;
     $self->_lock_checked_rows($command);
     my $domain = $graph->{_reference_domains}{ $node->{id} };
-    my $row    = Selecto::Expression->all( map { Selecto::Expression->eq( $_, $values->{$_} ) } @target );
+    my $row    = Selecto::Expression->all(
+        map { Selecto::Expression->eq( $_, $values->{$_} ) } @target );
     _guarded_cardinality($command)
       if @{ $self->_children_found( $domain, $row, undef, 1 ) }
-      && !@{ $self->_children_found( $domain, $row, _association_scope( $node, $results ), 1 ) };
+      && !@{
+        $self->_children_found( $domain, $row,
+            _association_scope( $node, $results ), 1 )
+      };
     return;
 }
 
@@ -5519,9 +5901,9 @@ sub _group_expression_key {
             "$domain",
             $self->_root_alias,
             $self->{_timezone},
-            $self->{_suppress_field_timezone} ? 1 : 0,
-            $self->{_instant_fields}          ? 1 : 0,
-            $self->{_selecto_on_raw}          ? 1 : 0,
+            $self->{_suppress_field_timezone}  ? 1 : 0,
+            $self->{_instant_fields}           ? 1 : 0,
+            $self->{_selecto_on_raw}           ? 1 : 0,
             $self->{_selecto_computed_instant} ? 1 : 0,
             _expression_digest(
                 $expression, $self->{_group_expression_digests} // {}
@@ -5702,8 +6084,7 @@ sub _compile_expression {
     if ( $kind eq 'value' ) {
         return '('
           . $self->_compile_value_expression( $domain,
-            $self->_settled_value( $domain, $arguments->[0] ), $params )
-          . ')';
+            $self->_settled_value( $domain, $arguments->[0] ), $params ) . ')';
     }
     return $self->_compile_structured_compare( $domain, $expression, $params )
       if $kind eq 'structured_compare';
@@ -5743,22 +6124,30 @@ sub _compile_expression {
         || $kind eq 'lte' )
     {
         my $operator = $SQL_COMPARISON{$kind};
-        my $left = $self->_compile_compare_operand( $domain,
+        my $left     = $self->_compile_compare_operand( $domain,
             $arguments->[0], $arguments->[1], $params );
         my $right = $self->_compile_compare_operand( $domain,
             $arguments->[1], $arguments->[0], $params, 1 );
         my $guard;
         if ( $arguments->[1]->kind eq 'literal' ) {
-            $guard = $self->_instant_range_guard( $domain, $arguments->[0],
-                $arguments->[1]->arguments->[0], $left, $right, $operator,
-                $params );
+            $guard =
+              $self->_instant_range_guard( $domain, $arguments->[0],
+                $arguments->[1]->arguments->[0],
+                $left, $right, $operator, $params );
         }
         elsif ( $arguments->[0]->kind eq 'literal' ) {
-            my $reverse = { '=' => '=', '<>' => '<>', '>' => '<', '>=' => '<=',
-                '<' => '>', '<=' => '>=' }->{$operator};
-            $guard = $self->_instant_range_guard( $domain, $arguments->[1],
-                $arguments->[0]->arguments->[0], $right, $left, $reverse,
-                $params );
+            my $reverse = {
+                '='  => '=',
+                '<>' => '<>',
+                '>'  => '<',
+                '>=' => '<=',
+                '<'  => '>',
+                '<=' => '>='
+            }->{$operator};
+            $guard =
+              $self->_instant_range_guard( $domain, $arguments->[1],
+                $arguments->[0]->arguments->[0],
+                $right, $left, $reverse, $params );
         }
         my $comparison = "$left $operator $right";
         return defined($guard) ? "($guard AND ($comparison))" : $comparison;
@@ -5766,7 +6155,10 @@ sub _compile_expression {
     if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
         my $rhs = $arguments->[1];
         my $text;
-        if ( blessed($rhs) && $rhs->isa('Selecto::Expression') && $rhs->kind eq 'context' ) {
+        if (   blessed($rhs)
+            && $rhs->isa('Selecto::Expression')
+            && $rhs->kind eq 'context' )
+        {
             my $name = $rhs->arguments->[0];
             my $ctx  = $self->{_selecto_context} // {};
             Selecto::Error->throw(
@@ -5795,9 +6187,11 @@ sub _compile_expression {
         return $self->_compile_text_match( $kind, $field_sql, $text, $params );
     }
     if ( $kind eq 'between' ) {
+
         # Field bounds choose one representation for the entire BETWEEN.
-        if ( $arguments->[1]->kind ne 'literal'
-            || $arguments->[2]->kind ne 'literal' ) {
+        if (   $arguments->[1]->kind ne 'literal'
+            || $arguments->[2]->kind ne 'literal' )
+        {
             return $self->_between_sql(
                 $self->_compile_compare_operand(
                     $domain, @$arguments[ 0, 1 ], $params
@@ -5806,39 +6200,53 @@ sub _compile_expression {
                     $self->_compile_compare_operand( $domain, $_,
                         $arguments->[0], $params )
                 } @$arguments[ 1, 2 ]
-            ) if grep { $self->_truncated_instant( $domain, $_ ) } @$arguments;
+              )
+              if grep { $self->_truncated_instant( $domain, $_ ) } @$arguments;
             my @columns = grep { $_->kind ne 'literal' } @$arguments;
-            my $raw = $self->_same_stored_instant_representation( $domain, @columns );
-            my $instants = !$raw && $self->_compares_instants( $domain, @columns );
-            return $self->_between_sql( map {
-                $instants
-                  ? $_->kind eq 'literal'
-                    ? $self->_compile_literal_instant( $_, $params )
-                    : $self->_compile_instant_sql( $domain, $_, $params )
-                  : $raw && $_->kind eq 'literal'
-                  ? $self->_compile_compare_operand( $domain, $_, $columns[0], $params )
-                  : $raw
-                  ? $self->_compile_storage_operand( $domain, $_, $params )
-                  : $self->_compile_expression( $domain, $_, $params )
-            } @$arguments );
+            my $raw =
+              $self->_same_stored_instant_representation( $domain, @columns );
+            my $instants =
+              !$raw && $self->_compares_instants( $domain, @columns );
+            return $self->_between_sql(
+                map {
+                        $instants
+                      ? $_->kind eq 'literal'
+                          ? $self->_compile_literal_instant( $_, $params )
+                          : $self->_compile_instant_sql( $domain, $_, $params )
+                      : $raw && $_->kind eq 'literal'
+                      ? $self->_compile_compare_operand( $domain, $_,
+                        $columns[0], $params )
+                      : $raw
+                      ? $self->_compile_storage_operand( $domain, $_, $params )
+                      : $self->_compile_expression( $domain, $_, $params )
+                } @$arguments
+            );
         }
         my $value =
-          $self->_compile_compare_operand( $domain, $arguments->[0], $arguments->[1], $params );
+          $self->_compile_compare_operand( $domain, $arguments->[0],
+            $arguments->[1], $params );
         my $low =
-          $self->_compile_compare_operand( $domain, $arguments->[1], $arguments->[0], $params, 1 );
+          $self->_compile_compare_operand( $domain, $arguments->[1],
+            $arguments->[0], $params, 1 );
         my $high = $self->_compile_compare_operand( $domain,
             $arguments->[2], $arguments->[0], $params, 1 );
         my @guards;
         for my $index ( 1, 2 ) {
             next unless $arguments->[$index]->kind eq 'literal';
-            my $guard = $self->_instant_range_guard( $domain, $arguments->[0],
-                $arguments->[$index]->arguments->[0], $value,
-                $index == 1 ? $low : $high, $index == 1 ? '>=' : '<=',
-                $params );
+            my $guard = $self->_instant_range_guard(
+                $domain,
+                $arguments->[0],
+                $arguments->[$index]->arguments->[0],
+                $value,
+                $index == 1 ? $low : $high,
+                $index == 1 ? '>=' : '<=',
+                $params
+            );
             push @guards, $guard if defined $guard;
         }
         my $comparison = $self->_between_sql( $value, $low, $high );
-        return @guards ? '(' . join( ' AND ', @guards, "($comparison)" ) . ')'
+        return @guards
+          ? '(' . join( ' AND ', @guards, "($comparison)" ) . ')'
           : $comparison;
     }
     return $self->_compile_storage_operand( $domain, $arguments->[0], $params )
@@ -5874,9 +6282,9 @@ sub _compile_expression {
             'json_exists requires a JSON field' )
           unless blessed($operand)
           && $operand->kind eq 'field'
-          && ( _type_class(
-                $domain->resolve( $operand->arguments->[0] )->{type} ) // '' )
-          eq 'json';
+          && (
+            _type_class( $domain->resolve( $operand->arguments->[0] )->{type} )
+            // '' ) eq 'json';
         return $self->_compile_json_exists(
             $self->_compile_expression( $domain, $operand, $params ),
             $segments, $params );
@@ -5905,7 +6313,10 @@ sub _compile_expression {
     }
     if ( $kind eq 'in' || $kind eq 'not_in' ) {
         my $values = $arguments->[1];
-        if ( blessed($values) && $values->isa('Selecto::Expression') && $values->kind eq 'context' ) {
+        if (   blessed($values)
+            && $values->isa('Selecto::Expression')
+            && $values->kind eq 'context' )
+        {
             my $name = $values->arguments->[0];
             my $ctx  = $self->{_selecto_context} // {};
             Selecto::Error->throw(
@@ -5930,13 +6341,15 @@ sub _compile_expression {
         # Anonymous markers bind by SQL occurrence, including parameters from
         # computed/association-existence operands on the left of IN/NOT IN.
         my $instant = $self->_bound_instant( $domain, $arguments->[0] );
-        my $derived = !$instant
+        my $derived =
+             !$instant
           && !$self->_truncated_instant( $domain, $arguments->[0] )
           && $self->_holds_instant( $domain, $arguments->[0] );
         my $operand =
-          $derived
+            $derived
           ? $self->_compile_instant_sql( $domain, $arguments->[0], $params )
-          : $self->_compile_storage_operand( $domain, $arguments->[0], $params );
+          : $self->_compile_storage_operand( $domain, $arguments->[0],
+            $params );
         local $self->{_timezone} = $arguments->[2]{timezone}
           if ( $instant || $derived ) && $arguments->[2];
         my $truncated = $self->_truncated_instant( $domain, $arguments->[0] );
@@ -5952,25 +6365,32 @@ sub _compile_expression {
             if ( !$has_expr ) {
                 my $base = scalar @$params;
                 push @$params, @$values;
-                @markers = map { $self->placeholder( $base + $_ ) } 1 .. scalar(@$values);
+                @markers = map { $self->placeholder( $base + $_ ) }
+                  1 .. scalar(@$values);
             }
             else {
                 @markers = map {
-                    blessed($_) && $_->isa('Selecto::Expression')
+                    blessed($_)
+                      && $_->isa('Selecto::Expression')
                       ? $self->_compile_expression( $domain, $_, $params )
-                      : do { push @$params, $_; $self->placeholder( scalar @$params ) }
+                      : do {
+                        push @$params, $_;
+                        $self->placeholder( scalar @$params );
+                      }
                 } @$values;
             }
         }
         else {
             @markers = map {
-                blessed($_) && $_->isa('Selecto::Expression')
+                blessed($_)
+                  && $_->isa('Selecto::Expression')
                   ? $self->_compile_expression( $domain, $_, $params )
                   : $instant
-                  ? $self->_compile_instant_bound( $domain, $instant, $_, $params )
-                  : $truncated
-                  ? $self->_compile_truncated_bound( $domain, $arguments->[0], $_,
+                  ? $self->_compile_instant_bound( $domain, $instant, $_,
                     $params )
+                  : $truncated
+                  ? $self->_compile_truncated_bound( $domain, $arguments->[0],
+                    $_, $params )
                   : $self->_compile_instant_literal( $_, $params )
             } @$values;
         }
@@ -5984,14 +6404,22 @@ sub _compile_expression {
                       : $self->_instant_range_guard( $domain, $arguments->[0],
                         $values->[$_], $operand, $markers[$_], '=' )
                 } 0 .. $#$values;
-                return '(' . join( ' OR ', map {
-                    my $comparison = "$operand = $markers[$_]";
-                    defined($guards[$_]) ? "($guards[$_] AND ($comparison))" : "($comparison)";
-                } 0 .. $#$values ) . ')' if grep { defined } @guards;
+                return '(' . join(
+                    ' OR ',
+                    map {
+                        my $comparison = "$operand = $markers[$_]";
+                        defined( $guards[$_] )
+                          ? "($guards[$_] AND ($comparison))"
+                          : "($comparison)";
+                    } 0 .. $#$values
+                  )
+                  . ')'
+                  if grep { defined } @guards;
                 my $guard =
                   ( grep { blessed($_) } @$values )
                   ? undef
-                  : $self->_instant_in_guard( $domain, $arguments->[0], $values, $params );
+                  : $self->_instant_in_guard( $domain, $arguments->[0],
+                    $values, $params );
                 my $list = $self->_in_list_sql( $operand, \@markers );
                 return defined($guard) ? "($guard AND $list)" : $list;
             }
@@ -6048,12 +6476,11 @@ sub _compile_expression {
         my $group =
           $self->_compile_expression( $domain, $arguments->[0], $params );
         $group = "MIN($group)" if @$params > $bound && $self->name ne 'sqlite';
-        return $self->_spelled_sql(
-            "MIN($least) OVER (PARTITION BY $group)");
+        return $self->_spelled_sql("MIN($least) OVER (PARTITION BY $group)");
     }
     if ( $kind eq 'first_match' ) {
         my @branches = map {
-            'WHEN '
+                'WHEN '
               . $self->_compile_expression( $domain, $arguments->[$_], $params )
               . " THEN $_"
         } 0 .. $#$arguments;
@@ -6190,22 +6617,24 @@ sub _compile_window {
 
     # A default is a time beside those of the argument.
     return $self->_shown_instant_sql(
-        '(' . $self->_compile_window( $domain, $expression, $params, 1 ) . ')', $params )
-      if !$instant && $default && ( $form // '' ) eq 'local';
+        '(' . $self->_compile_window( $domain, $expression, $params, 1 ) . ')',
+        $params
+    ) if !$instant && $default && ( $form // '' ) eq 'local';
     $instant ||= $default && ( $form // '' ) eq 'instant';
     my $argument_sql = join(
         ', ',
         map {
             my $argument = $arguments->[$_];
-              !$instant || $_ == 1 ? $self->_compile_expression( $domain, $argument, $params )
-            : $argument->kind eq 'literal'
-            ? $self->_compile_literal_instant( $argument, $params )
-            : $self->_compile_instant_sql( $domain, $argument, $params )
+            !$instant || $_ == 1
+              ? $self->_compile_expression( $domain, $argument, $params )
+              : $argument->kind eq 'literal'
+              ? $self->_compile_literal_instant( $argument, $params )
+              : $self->_compile_instant_sql( $domain, $argument, $params )
         } 0 .. $#$arguments
     );
     $argument_sql = '*' if $function eq 'count' && !@$arguments;
     my $call =
-      $STATISTICAL{$function}
+        $STATISTICAL{$function}
       ? $self->_statistical_sql( $function, $argument_sql )
       : uc($function) . '(' . $argument_sql . ')';
     my @clauses;
@@ -6246,12 +6675,14 @@ sub _compile_window {
                 (
                     $null_keys
                     ? '('
-                      . $self->_compile_window_order( $domain, $_->[0], $params, uc($_->[1]) )
+                      . $self->_compile_window_order( $domain, $_->[0],
+                        $params, uc( $_->[1] ) )
                       . ' IS NULL) '
                       . uc( $_->[1] ) . ', '
                     : ''
                   )
-                  . $self->_compile_window_order( $domain, $_->[0], $params, uc($_->[1]) )
+                  . $self->_compile_window_order( $domain, $_->[0], $params,
+                    uc( $_->[1] ) )
                   . ' '
                   . uc( $_->[1] );
             } @$orders
@@ -6264,9 +6695,11 @@ sub _compile_window {
 
 sub _compile_window_order {
     my ( $self, $domain, $expression, $params, $direction ) = @_;
-    return $self->_compile_expression($domain, $expression, $params)
-      if ($self->{_selecto_window_groups} // {})->{_expression_key($expression)};
-    return $self->_compile_order_expression($domain, $expression, $params, $direction);
+    return $self->_compile_expression( $domain, $expression, $params )
+      if ( $self->{_selecto_window_groups} // {} )
+      ->{ _expression_key($expression) };
+    return $self->_compile_order_expression( $domain, $expression, $params,
+        $direction );
 }
 
 sub _compile_window_frame {
@@ -6452,16 +6885,14 @@ sub _compile_related_collection_at {
             my $nested;
             my $sql = do {
                 local $self->{_selecto_collection_out} = \$nested;
-                $self->_compile_related_collection_at(
-                    $domain,           $field->{expression}, $params,
-                    $association_name, $alias,
-                );
+                $self->_compile_related_collection_at( $domain,
+                    $field->{expression}, $params, $association_name, $alias, );
             };
             push @collection_fields,
               {
-                key  => "$field->{key}",
-                type => 'json',
-                sql  => $sql,
+                key    => "$field->{key}",
+                type   => 'json',
+                sql    => $sql,
                 nested => 1,
                 ( defined($nested) ? ( collection => $nested ) : () ),
               };
@@ -6504,15 +6935,18 @@ sub _compile_related_collection_at {
         my $okeys = $association->owner_keys;
         my $rkeys = $association->related_keys;
         if ( @$okeys == 1 ) {
-            my $related_key = $quoted_alias . '.' . $self->_sql_name( $rkeys->[0] );
-            my $owner_key   = $self->_association_owner_sql( $domain, $association_name, $params,
-                $parent_alias );
+            my $related_key =
+              $quoted_alias . '.' . $self->_sql_name( $rkeys->[0] );
+            my $owner_key =
+              $self->_association_owner_sql( $domain, $association_name,
+                $params, $parent_alias );
             @direct_keys = ("$related_key = $owner_key");
         }
         else {
             for my $i ( 0 .. $#$okeys ) {
                 push @direct_keys,
-                    $quoted_alias . '.' . $self->_sql_name( $rkeys->[$i] ) . ' = '
+                    $quoted_alias . '.'
+                  . $self->_sql_name( $rkeys->[$i] ) . ' = '
                   . $self->_qualified( $parent_alias, $okeys->[$i] );
             }
         }
@@ -6543,21 +6977,23 @@ sub _compile_related_collection_at {
             for my $bcol ( sort keys %{ $through->{to} } ) {
                 my $tcol = $through->{to}{$bcol};
                 push @target_on,
-                    $quoted_bridge_alias . '.' . $self->_sql_name($bcol) . ' = '
+                    $quoted_bridge_alias . '.'
+                  . $self->_sql_name($bcol) . ' = '
                   . $self->_join_target_key(
                     $quoted_alias . '.' . $self->_sql_name($tcol),
-                    $through->{target_key_cast}
-                  );
+                    $through->{target_key_cast} );
             }
         }
         else {
-            my $br_rkeys = ref( $through->{related_key} ) eq 'ARRAY'
+            my $br_rkeys =
+              ref( $through->{related_key} ) eq 'ARRAY'
               ? $through->{related_key}
               : [ $through->{related_key} ];
             my $tgt_rkeys = $association->related_keys;
             for my $i ( 0 .. $#$br_rkeys ) {
                 push @target_on,
-                    $quoted_bridge_alias . '.' . $self->_sql_name( $br_rkeys->[$i] ) . ' = '
+                    $quoted_bridge_alias . '.'
+                  . $self->_sql_name( $br_rkeys->[$i] ) . ' = '
                   . $self->_join_target_key(
                     $quoted_alias . '.' . $self->_sql_name( $tgt_rkeys->[$i] ),
                     $through->{target_key_cast}
@@ -6592,14 +7028,19 @@ sub _compile_related_collection_at {
         push @target_on,
           $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
-        if ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } ) {
-            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+        if ( ref( $association->v3_where ) eq 'ARRAY'
+            && @{ $association->v3_where } )
+        {
+            my $tgt_cols =
+                 ref( $domain->{v3_tables} ) eq 'HASH'
               && defined( $association->queryable )
-              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq
+              'HASH'
               ? $domain->{v3_tables}{ $association->queryable }{columns}
               : undef;
-            my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
-                $domain, $association->v3_where, $alias, $parent_alias, $params, $tgt_cols );
+            my ( $w_only, $w_corr ) =
+              $self->_compile_v3_assoc_where( $domain, $association->v3_where,
+                $alias, $parent_alias, $params, $tgt_cols );
             push @target_on, @$w_only, @$w_corr;
         }
         push @target_on,
@@ -6614,36 +7055,43 @@ sub _compile_related_collection_at {
             if ( @fkeys == 1 ) {
                 my $bcol = $through->{from}{ $fkeys[0] };
                 @bridge_from = (
-                    $quoted_bridge_alias . '.' . $self->_sql_name($bcol) . ' = '
-                  . $self->_association_owner_sql( $domain, $association_name, $params,
-                    $parent_alias )
+                        $quoted_bridge_alias . '.'
+                      . $self->_sql_name($bcol) . ' = '
+                      . $self->_association_owner_sql(
+                        $domain, $association_name, $params, $parent_alias
+                      )
                 );
             }
             else {
                 for my $ocol (@fkeys) {
                     my $bcol = $through->{from}{$ocol};
                     push @bridge_from,
-                        $quoted_bridge_alias . '.' . $self->_sql_name($bcol) . ' = '
+                        $quoted_bridge_alias . '.'
+                      . $self->_sql_name($bcol) . ' = '
                       . $self->_qualified( $parent_alias, $ocol );
                 }
             }
         }
         else {
-            my $br_okeys = ref( $through->{owner_key} ) eq 'ARRAY'
+            my $br_okeys =
+              ref( $through->{owner_key} ) eq 'ARRAY'
               ? $through->{owner_key}
               : [ $through->{owner_key} ];
             my $own_keys = $association->owner_keys;
             if ( @$br_okeys == 1 ) {
                 @bridge_from = (
-                    $quoted_bridge_alias . '.' . $self->_sql_name( $br_okeys->[0] ) . ' = '
-                  . $self->_association_owner_sql( $domain, $association_name, $params,
-                    $parent_alias )
+                        $quoted_bridge_alias . '.'
+                      . $self->_sql_name( $br_okeys->[0] ) . ' = '
+                      . $self->_association_owner_sql(
+                        $domain, $association_name, $params, $parent_alias
+                      )
                 );
             }
             else {
                 for my $i ( 0 .. $#$br_okeys ) {
                     push @bridge_from,
-                        $quoted_bridge_alias . '.' . $self->_sql_name( $br_okeys->[$i] ) . ' = '
+                        $quoted_bridge_alias . '.'
+                      . $self->_sql_name( $br_okeys->[$i] ) . ' = '
                       . $self->_qualified( $parent_alias, $own_keys->[$i] );
                 }
             }
@@ -6652,14 +7100,18 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_constant_join_predicates( $bridge_alias, $through->{where},
             $params, undef, $through->{table} );
-        if ( ref( $through->{v3_where} ) eq 'ARRAY' && @{ $through->{v3_where} } ) {
-            my $br_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+        if ( ref( $through->{v3_where} ) eq 'ARRAY'
+            && @{ $through->{v3_where} } )
+        {
+            my $br_cols =
+                 ref( $domain->{v3_tables} ) eq 'HASH'
               && defined( $through->{schema} )
               && ref( $domain->{v3_tables}{ $through->{schema} } ) eq 'HASH'
               ? $domain->{v3_tables}{ $through->{schema} }{columns}
               : undef;
-            my ( $b_only, $b_corr ) = $self->_compile_v3_assoc_where(
-                $domain, $through->{v3_where}, $bridge_alias, $parent_alias, $params, $br_cols );
+            my ( $b_only, $b_corr ) =
+              $self->_compile_v3_assoc_where( $domain, $through->{v3_where},
+                $bridge_alias, $parent_alias, $params, $br_cols );
             push @predicates, @$b_only, @$b_corr;
         }
         push @predicates, ( map { $_->($params) } @$bridge_pair ),
@@ -6673,14 +7125,19 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_constant_join_predicates( $alias, $association->_pins,
             $params, $association_fields, $association->table );
-        if ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } ) {
-            my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+        if ( ref( $association->v3_where ) eq 'ARRAY'
+            && @{ $association->v3_where } )
+        {
+            my $tgt_cols =
+                 ref( $domain->{v3_tables} ) eq 'HASH'
               && defined( $association->queryable )
-              && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
+              && ref( $domain->{v3_tables}{ $association->queryable } ) eq
+              'HASH'
               ? $domain->{v3_tables}{ $association->queryable }{columns}
               : undef;
-            my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
-                $domain, $association->v3_where, $alias, $parent_alias, $params, $tgt_cols );
+            my ( $w_only, $w_corr ) =
+              $self->_compile_v3_assoc_where( $domain, $association->v3_where,
+                $alias, $parent_alias, $params, $tgt_cols );
             push @predicates, @$w_only, @$w_corr;
         }
         push @predicates,
@@ -6719,13 +7176,15 @@ sub _compile_related_collection_at {
             'related collection scalar filter must be a literal' )
           if ref( $filter->[1] ) && !JSON::PP::is_bool( $filter->[1] );
         my $instant = defined( $filter->[1] )
-          && $self->_bound_instant( $domain, Selecto::Expression->field($path) );
+          && $self->_bound_instant( $domain,
+            Selecto::Expression->field($path) );
         if ($instant) {
             push @predicates,
               $self->_instant_column_sql( $instant,
                 $self->_qualified( $alias, $filter->[0] ) )
               . ' = '
-              . $self->_compile_instant_bound( $domain, $instant, $filter->[1], $params );
+              . $self->_compile_instant_bound( $domain, $instant, $filter->[1],
+                $params );
             next;
         }
         push @predicates,
@@ -6798,7 +7257,8 @@ sub _compile_related_collection_at {
           $self->_related_collection_order_term( $alias, $field, $direction );
     }
     my @primary_keys = $association->_target_primary_keys;
-    my $order = join ', ', @order_sql
+    my $order =
+      join ', ', @order_sql
       ? @order_sql
       : map { $quoted_alias . '.' . $self->_sql_name($_) } @primary_keys;
     $order = undef unless length $order;
@@ -6837,7 +7297,8 @@ sub _compile_related_collection_at {
               : $domain->primary_key;
             Selecto::Error->throw( 'invalid_query',
                 'per-parent collection cursor requires a parent primary key',
-            ) unless defined($parent_primary_key) && !ref($parent_primary_key);
+              )
+              unless defined($parent_primary_key) && !ref($parent_primary_key);
             my $parent_identity =
               $self->_qualified( $parent_alias, $parent_primary_key );
             $where .= ' AND '
@@ -6860,8 +7321,9 @@ sub _compile_related_collection_at {
                   ->{association};
                 my @owner_fields;
                 for my $okey ( @{ $nested->owner_keys } ) {
-                    my $computed = $domain->_field_metadata_view(
-                        "$association_name.$okey" )->{computed};
+                    my $computed =
+                      $domain->_field_metadata_view("$association_name.$okey")
+                      ->{computed};
                     if ( ref($computed) eq 'HASH' ) {
                         push @owner_fields,
                           Selecto::ValueExpression->dependencies(
@@ -6895,10 +7357,10 @@ sub _compile_related_collection_at {
     # A list of values has the one member's decoding instead of a record's.
     my %members = map {
         (
-            $_->{key} => $_->{collection} ? { collection => $_->{collection} }
-            : $_->{stringify}             ? { type       => 'text' }
-            : defined( $_->{type} )       ? { type       => "$_->{type}" }
-            :                               {}
+              $_->{key} => $_->{collection} ? { collection => $_->{collection} }
+            : $_->{stringify}       ? { type => 'text' }
+            : defined( $_->{type} ) ? { type => "$_->{type}" }
+            :                         {}
         )
     } @collection_fields;
     ${ $self->{_selecto_collection_out} } =
@@ -7026,8 +7488,7 @@ sub _related_collection_json_pairs {
           && "$key" =~
           /\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\z/;
         "'$key', "
-          . $self->_related_collection_member_sql( $_,
-            $exact_decimals_as_text )
+          . $self->_related_collection_member_sql( $_, $exact_decimals_as_text )
     } @$fields;
 }
 
@@ -7053,7 +7514,8 @@ sub _related_collection_value_sql {
 # that keeps such a column as text reads it back as JSON inside a collection.
 sub _structured_type {
     my ($type) = @_;
-    return ( $type // '' ) =~ /\A(?:jsonb?|map|object|array|array_.*|.*\[\])\z/is ? 1 : 0;
+    return ( $type // '' ) =~
+      /\A(?:jsonb?|map|object|array|array_.*|.*\[\])\z/is ? 1 : 0;
 }
 
 sub _related_collection_text_sql {
@@ -7221,7 +7683,7 @@ sub _field_sql {
                 if ( $kind eq 'temporal_delta' || $kind eq 'bucket' ) {
                     require Selecto::Domain::Synthetic;
                     require Selecto::ValueExpression;
-                    my $cols = $self->{_v3_local_columns};
+                    my $cols     = $self->{_v3_local_columns};
                     my $raw_expr = Selecto::Domain::Synthetic->expand(
                         $segments[0],
                         $comp,
@@ -7230,20 +7692,29 @@ sub _field_sql {
                             return ref($c) eq 'HASH' ? $c->{type} : undef;
                         }
                     );
-                    $expr = ref($raw_expr) eq 'ARRAY' ? Selecto::ValueExpression->parse($raw_expr) : $raw_expr;
+                    $expr =
+                      ref($raw_expr) eq 'ARRAY'
+                      ? Selecto::ValueExpression->parse($raw_expr)
+                      : $raw_expr;
                 }
                 elsif ( $kind eq 'expression' && ref($expr) eq 'ARRAY' ) {
                     require Selecto::ValueExpression;
                     $expr = Selecto::ValueExpression->parse($expr);
                 }
             }
-            return '(' . $self->_compile_value_expression( $domain, $expr, $params ) . ')'
+            return
+                '('
+              . $self->_compile_value_expression( $domain, $expr, $params )
+              . ')'
               if defined($expr);
             if ( $kind eq 'predicate' && defined( $comp->{expression} ) ) {
-                my $pred = blessed( $comp->{expression} )
+                my $pred =
+                  blessed( $comp->{expression} )
                   ? $comp->{expression}
                   : Selecto::Expression->from_filter_ast( $comp->{expression} );
-                return '(' . $self->_compile_expression( $domain, $pred, $params ) . ')';
+                return
+                  '('
+                  . $self->_compile_expression( $domain, $pred, $params ) . ')';
             }
         }
         return $self->_qualified( $self->{_v3_local_alias}, $segments[0] );
@@ -7257,10 +7728,10 @@ sub _field_sql {
           unless $self->{_query_sources}{ $segments[0] }{ $segments[1] };
         my $sql  = $self->_qualified( $segments[0], $segments[1] );
         my $spec = $self->_source_column($path);
-        return $spec
+        return
+             $spec
           && $spec->{form} eq 'local'
-          && !$self->{_suppress_field_timezone}
-          && !$self->{_selecto_on_raw}
+          && !$self->{_suppress_field_timezone} && !$self->{_selecto_on_raw}
           ? $self->_shown_instant_sql( $sql, $params, $spec->{zone} )
           : $sql;
     }
@@ -7447,11 +7918,11 @@ sub _compile_computed_field {
         return 'COALESCE('
           . join( ', ',
             map { $self->_instant_field_sql( $domain, $prefix . $_, $params ) }
-              @{ $computed->{fields} } )
-          . ')';
+              @{ $computed->{fields} } ) . ')';
     }
     return '('
-      . $self->_compile_instant_value( $domain, $computed->{expression}, $params )
+      . $self->_compile_instant_value( $domain, $computed->{expression},
+        $params )
       . ')'
       if $instant && $computed->{kind} eq 'expression';
     if ( $computed->{kind} eq 'expression' ) {
@@ -7491,17 +7962,19 @@ sub _compile_computed_field {
     my $okeys = $association->owner_keys;
     my $rkeys = $association->related_keys;
     my @key_preds;
+
     if ( @$okeys == 1 ) {
         @key_preds = (
             $self->_qualified( $alias, $rkeys->[0] ) . ' = '
-              . $self->_association_owner_sql( $domain, $association_name,
-                $params ),
+              . $self->_association_owner_sql(
+                $domain, $association_name, $params
+              ),
         );
     }
     else {
         for my $i ( 0 .. $#$okeys ) {
             push @key_preds,
-                $self->_qualified( $alias, $rkeys->[$i] ) . ' = '
+              $self->_qualified( $alias, $rkeys->[$i] ) . ' = '
               . $self->_qualified( $self->_root_alias, $okeys->[$i] );
         }
     }
@@ -7526,14 +7999,18 @@ sub _compile_computed_field {
     push @predicates,
       $self->_constant_join_predicates( $alias, $association->_pins, $params,
         $association->fields, $association->table );
-    if ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } ) {
-        my $tgt_cols = ref( $domain->{v3_tables} ) eq 'HASH'
+    if ( ref( $association->v3_where ) eq 'ARRAY'
+        && @{ $association->v3_where } )
+    {
+        my $tgt_cols =
+             ref( $domain->{v3_tables} ) eq 'HASH'
           && defined( $association->queryable )
           && ref( $domain->{v3_tables}{ $association->queryable } ) eq 'HASH'
           ? $domain->{v3_tables}{ $association->queryable }{columns}
           : undef;
-        my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
-            $domain, $association->v3_where, $alias, $self->_root_alias, $params, $tgt_cols );
+        my ( $w_only, $w_corr ) =
+          $self->_compile_v3_assoc_where( $domain, $association->v3_where,
+            $alias, $self->_root_alias, $params, $tgt_cols );
         push @predicates, @$w_only, @$w_corr;
     }
     push @predicates,
@@ -7569,8 +8046,9 @@ sub _authored_condition {
 sub _prefix_fields {
     my ( $value, $prefix ) = @_;
     if ( blessed($value) && $value->isa('Selecto::Expression') ) {
-        Selecto::Error->throw('invalid_query', 'inline value expressions cannot be rebased; use a target computed field')
-          if $value->kind eq 'value';
+        Selecto::Error->throw( 'invalid_query',
+'inline value expressions cannot be rebased; use a target computed field'
+        ) if $value->kind eq 'value';
         return Selecto::Expression->field( $prefix . $value->arguments->[0] )
           if $value->kind eq 'field'
           && defined( $value->arguments->[0] )
@@ -7605,8 +8083,11 @@ sub _require_value_expressions {
 # The precision is a structural integer, including inside derived queries.
 sub _round_sql {
     my ( $self, $value, $places ) = @_;
-    Selecto::Error->throw( 'invalid_value_expression', 'round takes 0 to 20 decimal places' )
-      unless defined($places) && !ref($places) && $places =~ /\A(?:[0-9]|1[0-9]|20)\z/;
+    Selecto::Error->throw( 'invalid_value_expression',
+        'round takes 0 to 20 decimal places' )
+      unless defined($places)
+      && !ref($places)
+      && $places =~ /\A(?:[0-9]|1[0-9]|20)\z/;
     return "ROUND($value, $places)";
 }
 
@@ -7660,7 +8141,8 @@ sub _compile_value_expression {
           . ')';
     }
     if ( $operator eq 'round' ) {
-        my $value = $self->_compile_value_expression( $domain, $arguments[0], $params );
+        my $value =
+          $self->_compile_value_expression( $domain, $arguments[0], $params );
         return $self->_round_sql( $value, $arguments[1] );
     }
     if ( $operator eq 'divide' ) {
@@ -7685,7 +8167,9 @@ sub _compile_value_expression {
         return 'CONCAT(' . join(
             ', ',
             map {
-                "CAST(" . $self->_shown_value_sql( $domain, $_, $params ) . " AS $text)"
+                    "CAST("
+                  . $self->_shown_value_sql( $domain, $_, $params )
+                  . " AS $text)"
             } @arguments
         ) . ')';
     }
@@ -7728,7 +8212,8 @@ sub _compile_value_expression {
     }
     if ( $operator eq 'case' ) {
         return $self->_compile_case( $domain, \@arguments, $params,
-            sub { $self->_compile_value_expression( $domain, $_[0], $params ) } );
+            sub { $self->_compile_value_expression( $domain, $_[0], $params ) }
+        );
     }
     Selecto::Error->throw( 'invalid_query',
         "unsupported value expression operator $operator" );
@@ -7761,7 +8246,8 @@ sub _compile_case {
             local $self->{_suppress_field_timezone} = 0;
             local $self->{_instant_fields}          = 0;
             local $self->{_selecto_on_raw}          = 0;
-            $self->_compile_authored_condition( $domain, $branch->[0], $params );
+            $self->_compile_authored_condition( $domain, $branch->[0],
+                $params );
         };
         push @parts, "WHEN $condition THEN " . $value->( $branch->[1] );
     }
@@ -7796,9 +8282,15 @@ sub _compile_temporal_operand {
       $node->[0] eq 'field'
       ? ( $self->{_selecto_field_prefix} // '' ) . $node->[1]
       : undef;
-    my $type = defined($path) ? $self->_value_field_type( $domain, $path ) : undef;
+    my $type =
+      defined($path) ? $self->_value_field_type( $domain, $path ) : undef;
     my $form = $self->_value_form( $domain, $node );
-    if ( defined($form) && ( $form eq 'instant' || $elapsed && $self->_derived_operand( $domain, $path ) ) ) {
+    if (
+        defined($form)
+        && (   $form eq 'instant'
+            || $elapsed && $self->_derived_operand( $domain, $path ) )
+      )
+    {
         my $sql = $self->_compile_instant_value( $domain, $node, $params );
         return $elapsed ? $sql : $self->_shown_instant_sql( $sql, $params );
     }
@@ -7813,7 +8305,8 @@ sub _compile_temporal_operand {
           unless !$elapsed && defined( $self->_read_timezone );
     }
     return $elapsed
-      ? $self->_duration_instant_sql( $sql, ( $form // '' ) eq 'wall' ? 'wall' : $type, $params )
+      ? $self->_duration_instant_sql( $sql,
+        ( $form // '' ) eq 'wall' ? 'wall' : $type, $params )
       : $sql;
 }
 
@@ -7905,7 +8398,9 @@ sub _epoch_instant_sql { return "TO_TIMESTAMP($_[1])"; }
 
 sub _duration_instant_sql {
     my ( $self, $sql, $type, $params ) = @_;
-    if ( ( $type // '' ) =~ /\A(?:date|wall)\z/ && defined( $self->_read_timezone ) ) {
+    if ( ( $type // '' ) =~ /\A(?:date|wall)\z/
+        && defined( $self->_read_timezone ) )
+    {
         push @$params, $self->_read_timezone;
         my $zone  = $self->placeholder( scalar @$params );
         my $local = "CAST($sql AS TIMESTAMP)";
@@ -7914,7 +8409,8 @@ sub _duration_instant_sql {
         # The database reads a midnight that a clock change repeats as the later
         # one. A day starts at the first, where the day before ends; but not a
         # day after one that the zone left out, which its own midnight tells.
-        return "LEAST(($local AT TIME ZONE $zone), "
+        return
+            "LEAST(($local AT TIME ZONE $zone), "
           . "((CAST($local - INTERVAL '1 microsecond' AS TIMESTAMP) AT TIME ZONE $zone)"
           . " + INTERVAL '1 microsecond'))";
     }
@@ -7955,8 +8451,7 @@ sub _json_path_readings {
     my ( $self, $segments ) = @_;
     my @readings = ( ['$'] );
     for my $segment (@$segments) {
-        my $index =
-          $segment =~ /\A0*([0-9]{1,9})\z/ ? int($1) : undef;
+        my $index = $segment =~ /\A0*([0-9]{1,9})\z/ ? int($1) : undef;
         @readings = map {
             my ( $path, @arrays ) = @$_;
             (
@@ -8064,7 +8559,7 @@ sub _operand_associations {
     my ( $self, $operand, $domain ) = @_;
     my @operands =
         ref($operand) eq 'ARRAY' ? grep { ref } @$operand
-      : ref($operand) eq 'HASH' ? map { $operand->{$_} } sort keys %$operand
+      : ref($operand) eq 'HASH'  ? map { $operand->{$_} } sort keys %$operand
       :   return $self->_expression_associations( $operand, $domain );
     return map { $self->_operand_associations( $_, $domain ) } @operands;
 }
@@ -8166,14 +8661,17 @@ sub _v3_owner_extra_scopes_sql {
     my $tgt_scopes = $association->target_scopes;
     return () unless ref($tgt_scopes) eq 'HASH' && keys(%$tgt_scopes) > 1;
     my $src_scopes = $association->source_scopes // {};
-    my $owner      = ( $self->{_selecto_tenant_owners} // {} )->{$parent_alias} // return ();
+    my $owner      = ( $self->{_selecto_tenant_owners} // {} )->{$parent_alias}
+      // return ();
     my @out;
     for my $sname ( sort keys %$tgt_scopes ) {
         next if $sname eq 'tenant';
         next if exists $src_scopes->{$sname};
         my $tcol = $tgt_scopes->{$sname};
         my $ocol = $owner->{columns}{$tcol} // next;
-        push @out, $self->_owner_column_sql( $owner, $ocol, $association, $tcol, $target_alias, $params );
+        push @out,
+          $self->_owner_column_sql( $owner, $ocol, $association, $tcol,
+            $target_alias, $params );
     }
     return @out;
 }
@@ -8187,7 +8685,8 @@ sub _held_columns_sql {
     my $own  = $association->target_tenant_field;
     return () unless $held && @$held && defined $own;
     my $fields = $association->fields;
-    my @key    = $association->can('_target_primary_keys')
+    my @key =
+        $association->can('_target_primary_keys')
       ? $association->_target_primary_keys
       : ();
     my $root = $self->{_tenant_root};
@@ -8196,13 +8695,18 @@ sub _held_columns_sql {
         my $name   = $_;
         my $stored = $root->fields;
         my $owner  = ( $self->{_selecto_tenant_owners} // {} )->{$parent_alias};
-        $owner = { alias => $self->_root_alias,
-            columns => { $name => { field => $name, type => $stored->{$name} } } }
-          if exists( $stored->{$name} ) && !( keys(%root) == 1 && $root{$name} );
+        $owner = {
+            alias   => $self->_root_alias,
+            columns => { $name => { field => $name, type => $stored->{$name} } }
+          }
+          if exists( $stored->{$name} )
+          && !( keys(%root) == 1 && $root{$name} );
         my $column = $owner ? $owner->{columns}{$name} : undef;
         Selecto::Error->throw(
             'missing_tenant_scope',
-            'relation ' . $association->name . " cannot be confined to the $name that the"
+            'relation '
+              . $association->name
+              . " cannot be confined to the $name that the"
               . ' query is limited on, which the table it starts from does not store',
             { association => $association->name, field => $name }
         ) unless $column;
@@ -8251,17 +8755,15 @@ sub _root_tenant_owner {
     my $fields = eval { $domain->fields } // {};
     my $family = $domain->{_tenant_family};
     my @names =
-        $family && $family->{root}
+      $family && $family->{root}
       ? @{$family}{qw(tenant site)}
       : $domain->tenant_field // return undef;
     return {
         alias   => $alias,
         columns => {
             map {
-                (
-                    ( $family ? "$_" : '' ) =>
-                      { field => "$_", type => $fields->{$_} }
-                )
+                ( ( $family ? "$_" : '' ) =>
+                      { field => "$_", type => $fields->{$_} } )
             } @names
         }
     };
@@ -8299,16 +8801,17 @@ sub _tenant_owner {
 
 sub _owner_tenant_sql {
     my ( $self, $association, $parent_alias, $target_alias, $params ) = @_;
-    my ( $owner, $column ) =
-      $self->_tenant_owner( $association, $parent_alias )
+    my ( $owner, $column ) = $self->_tenant_owner( $association, $parent_alias )
       or return ();
     return $self->_owner_column_sql( $owner, $column, $association,
-        $association->target_tenant_field, $target_alias, $params );
+        $association->target_tenant_field,
+        $target_alias, $params );
 }
 
 # The comparison of $field of a relation with $column of its owner.
 sub _owner_column_sql {
-    my ( $self, $owner, $column, $association, $field, $target_alias, $params ) = @_;
+    my ( $self, $owner, $column, $association, $field, $target_alias, $params )
+      = @_;
     local $self->{_selecto_pair_parent_types} =
       { $column->{field} => $column->{type} };
     my $target = $self->_qualified( $target_alias, $field );
@@ -8323,7 +8826,8 @@ sub _owner_column_sql {
         my $columns = $anchor->{columns};
         my ($known) = grep { $columns->[$_] eq $own } 0 .. $#$columns;
         push @$columns, $own unless defined $known;
-        $own = $self->_qualified( $anchor->{alias}, 't' . ( $known // $#$columns ) );
+        $own =
+          $self->_qualified( $anchor->{alias}, 't' . ( $known // $#$columns ) );
     }
     return $self->_identity_equal_sql( $own, $target, $exact );
 }
@@ -8335,13 +8839,17 @@ sub _joins_outer_columns { return 1; }
 
 sub _tenant_anchor {
     my ( $self, $alias, @inner ) = @_;
-    return undef if $self->_joins_outer_columns;
-    return { alias => $alias, inner => { map { ( $_ => 1 ) } @inner }, columns => [] };
+    return if $self->_joins_outer_columns;
+    return {
+        alias   => $alias,
+        inner   => { map { ( $_ => 1 ) } @inner },
+        columns => []
+    };
 }
 
 sub _tenant_anchor_sql {
     my ( $self, $anchor ) = @_;
-    return undef unless $anchor && @{ $anchor->{columns} };
+    return unless $anchor && @{ $anchor->{columns} };
     my $columns = $anchor->{columns};
     return '(SELECT '
       . join( ', ',
@@ -8426,7 +8934,8 @@ sub _write_scope_nodes {
     return {
         map { ( refaddr($_) => 1 ) } _expression_nodes(
             _host_scope($command),
-            ref($metadata) eq 'HASH' ? $metadata->{__selecto_post_image_scope}
+            ref($metadata) eq 'HASH'
+            ? $metadata->{__selecto_post_image_scope}
             : undef
         )
     };
@@ -8495,17 +9004,21 @@ my %CONDITION_OPERATOR = ( lt => '<', lte => '<=', gt => '>', gte => '>=' );
 # bound also matches a NULL target column. Conditions only narrow the join.
 sub _join_condition_sql {
     my ( $self, $association, $owner_alias, $target_alias ) = @_;
-    return if ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where };
+    return
+      if ref( $association->v3_where ) eq 'ARRAY'
+      && @{ $association->v3_where };
     my $conditions = $association->conditions or return;
     my $fields     = $association->fields;
     return map {
         my $condition = $_;
-        my $left  = $self->_qualified( $owner_alias,  $condition->{left} );
-        my $right = $self->_qualified( $target_alias, $condition->{right} );
-        $self->_condition_sql( $condition, $right,
+        my $left      = $self->_qualified( $owner_alias,  $condition->{left} );
+        my $right     = $self->_qualified( $target_alias, $condition->{right} );
+        $self->_condition_sql(
+            $condition, $right,
             $fields->{ $condition->{right} },
             sub { $self->_identity_equal_sql( $left, $right, $_[0] ) },
-            sub { $left } );
+            sub { $left }
+        );
     } @$conditions;
 }
 
@@ -8520,7 +9033,8 @@ sub _condition_sql {
     my $op = $condition->{op};
     if ( $op eq 'eq' || $op eq 'ne' ) {
         my $exact =
-            $condition->{tenant} ? $self->_guard_identity_exact( { tenant_type => $type } )
+            $condition->{tenant}
+          ? $self->_guard_identity_exact( { tenant_type => $type } )
           : $self->_exact_conditions && $self->_identity_type($type) == 1 ? 1
           :                                                                 0;
         my $sql = $equal->($exact);
@@ -8672,10 +9186,11 @@ sub _host_operand_exact {
     if ( $operand->kind eq 'field' ) {
         my $fname = $operand->arguments->[0];
         if ( defined( $self->{_v3_local_alias} ) && index( $fname, '.' ) < 0 ) {
-            if ( ref( $self->{_v3_local_columns} ) eq 'HASH'
+            if (   ref( $self->{_v3_local_columns} ) eq 'HASH'
                 && ref( $self->{_v3_local_columns}{$fname} ) eq 'HASH' )
             {
-                return $self->_identity_type( $self->{_v3_local_columns}{$fname}{type} );
+                return $self->_identity_type(
+                    $self->{_v3_local_columns}{$fname}{type} );
             }
             return 2;
         }
@@ -8693,7 +9208,7 @@ sub _host_operand_exact {
           : 2;
     }
     my $class = $self->_operand_class( $domain, $operand );
-    return $class eq 'string' ? 1 : 0 if defined $class;
+    return $class eq 'string'        ? 1 : 0 if defined $class;
     return $operand->kind eq 'value' ? 2 : 0;
 }
 
@@ -8702,10 +9217,13 @@ sub _host_operand_exact {
 sub _related_filter_exact {
     my ( $self, $domain, $path ) = @_;
     return $self->_identity_field_exact( $domain, $path )
-      || ( $self->{_selecto_in_host}
-        ? $self->_host_operand_exact( $domain,
-            Selecto::Expression->field($path) )
-        : 0 );
+      || (
+        $self->{_selecto_in_host}
+        ? $self->_host_operand_exact(
+            $domain, Selecto::Expression->field($path)
+          )
+        : 0
+      );
 }
 
 # Adapters can require byte-exact grouping and joins for derived identities.
@@ -8795,9 +9313,8 @@ sub _tenant_bound_sql {
         $self->_tenant_condition_sql(
             $self->_qualified( $target_alias, $field ),
             $condition, $params,
-            $self->_association_identity_exact( $association, $field )
-        )
-      } @conditions;
+            $self->_association_identity_exact( $association, $field ) )
+    } @conditions;
 }
 
 # The conditions that a join table with a tenant needs, as two lists: those that
@@ -8812,7 +9329,7 @@ sub _bridge_bound_sql {
     my ( $self, $domain, $path, $bridge_alias, $parent_alias, $target_alias,
         $params )
       = @_;
-    my $root = $self->{_tenant_root} // return ( [], [] );
+    my $root        = $self->{_tenant_root} // return ( [], [] );
     my $association = $domain->resolve_association($path)->{association};
     my $through     = $association->through;
     my ($before)    = $path =~ /\A(.+)\.[^.]+\z/;
@@ -8831,22 +9348,23 @@ sub _bridge_bound_sql {
         { association => $path }
       )
       if Selecto::TenantLimits->undescribed( $root, $association, $parent )
-      && ( ( $self->{_selecto_compile_engine} // {} )->{_public_reads}
+      && (
+        ( $self->{_selecto_compile_engine} // {} )->{_public_reads}
         || grep { Selecto::TenantLimits->held( $_, @engine ) }
         @{ $self->{_selecto_enclosing}        // [] },
-        @{ $self->{_selecto_statement_limits} // [] } );
-    my @bridges =
-      Selecto::TenantLimits->bridges( $root, $association, $parent )
+        @{ $self->{_selecto_statement_limits} // [] }
+      );
+    my @bridges = Selecto::TenantLimits->bridges( $root, $association, $parent )
       or return ( [], [] );
     my $limited = grep { Selecto::TenantLimits->limited( $_, @engine ) }
       @{ $self->{_selecto_enclosing} // [] },    # $root is the last of these
       @{ $self->{_selecto_statement_limits} // [] };
     my ( @inner, @outer );
     for my $bridge (@bridges) {
-        my $field  = $bridge->target_tenant_field;
+        my $field = $bridge->target_tenant_field;
         Selecto::Error->throw(
             'invalid_domain',
-            'schemas of the domain disagree about the tenant column of a join table',
+'schemas of the domain disagree about the tenant column of a join table',
             {
                 code        => 'ambiguous_join_table_tenant',
                 association => $path,
@@ -8860,8 +9378,7 @@ sub _bridge_bound_sql {
             || defined( $bridge->{after} ) );
         my $column = $self->_qualified( $bridge_alias, $field );
         my $scoped = ( $through->{through_scope_key} // '' ) eq $field;
-        push @inner,
-          $self->_tenant_bound_sql( $bridge, $bridge_alias, $params )
+        push @inner, $self->_tenant_bound_sql( $bridge, $bridge_alias, $params )
           if $limited;
         my $pair = sub {
             my ( $alias, $other, $authored, $types ) = @_;
@@ -8871,21 +9388,25 @@ sub _bridge_bound_sql {
             return $self->_identity_equal_sql(
                 $self->_qualified( $alias, $other ),
                 $column,
-                $self->_association_identity_exact( $bridge, $field, $other )
-            );
+                $self->_association_identity_exact( $bridge, $field, $other ) );
         };
         push @inner,
-          $pair->( $target_alias, $bridge->{after},
-            $through->{target_scope_key}, $association->fields );
+          $pair->(
+            $target_alias, $bridge->{after}, $through->{target_scope_key},
+            $association->fields
+          );
         my $types = $self->_association_parent_types( $domain, $path );
         push @outer, sub {
             my ($params) = @_;
-            my @held = $self->_held_columns_sql( $bridge, $parent_alias, $bridge_alias,
+            my @held =
+              $self->_held_columns_sql( $bridge, $parent_alias, $bridge_alias,
                 $params );
             return (
                 $pair->(
-                    $parent_alias, $bridge->source_tenant_field,
-                    $through->{source_scope_key}, $types
+                    $parent_alias,
+                    $bridge->source_tenant_field,
+                    $through->{source_scope_key},
+                    $types
                 ),
                 @held
             ) if defined $bridge->source_tenant_field;
@@ -8908,14 +9429,15 @@ sub _bridge_bound_sql {
 # as they are declared. A declared member reaches none.
 sub _assert_declared_relation {
     my ( $self, $association ) = @_;
-    my ( $root, @around ) = reverse @{ $self->{_selecto_enclosing} // [] };
+    my ( $root, @around )      = reverse @{ $self->{_selecto_enclosing} // [] };
     return unless @around;
     my $operands = $self->{_selecto_operands};
     my @beside =
       $operands && $operands->[1] == @around
       ? splice( @around, 0, $operands->[1] - $operands->[0] )
       : ();
-    push @beside, grep { refaddr($_) != refaddr($root) }
+    push @beside,
+      grep { refaddr($_) != refaddr($root) }
       @{ $self->{_selecto_statement_limits} // [] };
     Selecto::TenantLimits->assert_declared( $root, $association, \@around,
         \@beside, $self->_engine_tenant );
@@ -8925,7 +9447,7 @@ sub _assert_declared_relation {
 # Whether an eq, ne or in of a limit compares the bytes, by its place below NOTs. Every
 # adapter but PostgreSQL does so everywhere.
 sub _compares_bytes { return 1; }
-sub _sense_below    { return undef; }
+sub _sense_below    { return; }
 
 # A condition on one tenant column, as SQL on $column.
 my %TENANT_ORDER = ( gt => '>', gte => '>=', lt => '<', lte => '<=' );
@@ -8938,14 +9460,18 @@ sub _tenant_condition_sql {
     my $sql = sub {
         return $self->_tenant_condition_sql( $column, $_[0], $params, $exact );
     };
-    return '(' . join( $kind eq 'and' ? ' AND ' : ' OR ', map { $sql->($_) } @$first ) . ')'
+    return
+        '('
+      . join( $kind eq 'and' ? ' AND ' : ' OR ', map { $sql->($_) } @$first )
+      . ')'
       if $kind eq 'and' || $kind eq 'or';
     return 'NOT (' . $sql->($first) . ')' if $kind eq 'not';
     return "$column IS NULL"              if $kind eq 'is_null';
     return "$column IS NOT NULL"          if $kind eq 'not_null';
     my @values = map { ref($_) ? $_->arguments->[0] : $_ }
       map { ref($_) eq 'ARRAY' ? @$_ : $_ } @rest;
-    my $marker = sub { push @$params, $_[0]; $self->placeholder( scalar @$params ) };
+    my $marker =
+      sub { push @$params, $_[0]; $self->placeholder( scalar @$params ) };
     return "$column BETWEEN " . join ' AND ', map { $marker->($_) } @values
       if $kind eq 'between';
     return "$column $TENANT_ORDER{$kind} " . $marker->( $values[0] )
@@ -9013,15 +9539,15 @@ sub _constant_join_predicates {
 sub _constant_instant_sql {
     my ( $self, $column, $pin, $params ) = @_;
     local $self->{_timezone} = undef;
-    return $self->_instant_column_sql( $pin->{instant}, $column ) . ' = '
+    return
+      $self->_instant_column_sql( $pin->{instant}, $column ) . ' = '
       . $self->_compile_instant_bound( undef, $pin->{instant}, $pin->{value},
         $params );
 }
 
 sub _qualified {
     my ( $self, $alias, $field ) = @_;
-    return $self->_sql_name($alias) . '.'
-      . $self->_sql_name($field);
+    return $self->_sql_name($alias) . '.' . $self->_sql_name($field);
 }
 
 # ON CONFLICT ... DO UPDATE updates the conflicting row whatever its scope.
@@ -9085,7 +9611,7 @@ sub _note_bind_copies {
 # The bound values without the second copies; undef where there are none.
 sub _logical_params {
     my ( $self, $params ) = @_;
-    return undef unless ref($params) eq 'ARRAY';
+    return unless ref($params) eq 'ARRAY';
     my %copy;
     for my $entry ( @{ $self->{_selecto_bind_copies} } ) {
         my ( $owner, $start, $count ) = @$entry;
@@ -9100,7 +9626,7 @@ sub _logical_params {
             $copy{$at} = 1;
         }
     }
-    return undef unless %copy;
+    return unless %copy;
     return [ map { $params->[$_] } grep { !$copy{$_} } 0 .. $#$params ];
 }
 
@@ -9235,6 +9761,7 @@ sub _compile_write_sql {
             \@params,
         );
         my $guard = $self->_compile_foreign_key_guards( $command, \@params );
+
         # In brackets: an OR in the predicate must not lift the guard.
         $predicate = "($predicate) AND $guard" if defined $guard;
         return $self->_append_returning(
@@ -9269,35 +9796,45 @@ sub _compile_write_sql {
 # whose own clause leaves that guard out cannot take the write.
 sub _guarded_upsert_clause {
     my ( $self, $command, $conflict, $updates, $params ) = @_;
-    my $guard = $self->_conflict_guards_in_clause
-      ? $self->_compile_conflict_guards( $command,
+    my $guard =
+      $self->_conflict_guards_in_clause
+      ? $self->_compile_conflict_guards(
+        $command,
         $self->_sql_name( Selecto::Identifier::checked( $command->relation ) ),
-        $params )
+        $params
+      )
       : undef;
-    my $table = $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
-    my $types = $command->metadata->{__selecto_insert_types} // {};
+    my $table =
+      $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
+    my $types  = $command->metadata->{__selecto_insert_types} // {};
     my %target = map { ( $_ => 1 ) } @$conflict;
     local $self->{_selecto_stored_tenants} = [
         map {
             my $field = $self->_sql_name( Selecto::Identifier::checked($_) );
-            my $exact = $self->_guard_identity_exact( { tenant_type => $types->{$_} } );
-            !defined( Selecto::Engine::_literal_value( $command->assignments->{$_} ) ) ? "$table.$field IS NULL"
+            my $exact =
+              $self->_guard_identity_exact( { tenant_type => $types->{$_} } );
+            !defined(
+                Selecto::Engine::_literal_value( $command->assignments->{$_} ) )
+              ? "$table.$field IS NULL"
 
               # The conflict target found the row by it.
               : !$exact && $target{$_} ? ()
-              : $self->_identity_equal_sql( "$table.$field", "EXCLUDED.$field", $exact )
+              : $self->_identity_equal_sql( "$table.$field", "EXCLUDED.$field",
+                $exact )
         } @{ $command->metadata->{__selecto_stored_tenants} // [] }
     ];
     local $self->{_selecto_conflict_guard} = $guard;
     my $sql = $self->_compile_upsert_clause( $conflict, $updates );
-    Selecto::Error->throw( 'write_capability_missing',
+    Selecto::Error->throw(
+        'write_capability_missing',
         'adapter cannot keep the tenant of the row that an upsert finds',
-        { relation => $command->relation } )
-      if @{ $self->{_selecto_stored_tenants} // [] };
-    Selecto::Error->throw( 'write_capability_missing',
+        { relation => $command->relation }
+    ) if @{ $self->{_selecto_stored_tenants} // [] };
+    Selecto::Error->throw(
+        'write_capability_missing',
         'adapter cannot check a parent that a field of the row chooses',
-        { relation => $command->relation } )
-      if defined $self->{_selecto_conflict_guard};
+        { relation => $command->relation }
+    ) if defined $self->{_selecto_conflict_guard};
     return $sql;
 }
 
@@ -9316,10 +9853,11 @@ sub _with_bound_guards {
     for my $guard (@$guards) {
         if ( delete $guard->{bound} ) {
             my $field = $guard->{field};
-            Selecto::Error->throw( 'invalid_write_graph',
+            Selecto::Error->throw(
+                'invalid_write_graph',
                 'graph binding value of a guarded field is unavailable',
-                { field => $field } )
-              unless exists( $assignments->{$field} ) || $options{preview};
+                { field => $field }
+            ) unless exists( $assignments->{$field} ) || $options{preview};
             next unless defined $assignments->{$field};
             $guard->{value} = $assignments->{$field};
             my @more = grep { $_->{bound} } @{ $guard->{more_keys} // [] };
@@ -9338,14 +9876,16 @@ sub _with_bound_guards {
 # is checked when the row is written (_check_generated_key).
 sub _row_guards {
     my ($command) = @_;
-    return grep { !( ref($_) eq 'HASH' && $_->{generated} ) }
+    return
+      grep { !( ref($_) eq 'HASH' && $_->{generated} ) }
       @{ $command->foreign_key_guards };
 }
 
 sub _generated_guards {
     my ($command) = @_;
     return if $command->operation !~ /\A(?:insert|upsert)\z/;
-    return grep { ref($_) eq 'HASH' && $_->{generated} }
+    return
+      grep { ref($_) eq 'HASH' && $_->{generated} }
       @{ $command->foreign_key_guards };
 }
 
@@ -9364,10 +9904,14 @@ sub _shared_key_read      { return $_[1]->() }
 sub _shared_key_names {
     my ( $command, @guards ) = @_;
     my %names;
-    for my $guard ( grep { ref($_) eq 'HASH' && $_->{outside} && !$_->{optional} } @guards ) {
+    for
+      my $guard ( grep { ref($_) eq 'HASH' && $_->{outside} && !$_->{optional} }
+        @guards )
+    {
         my $value = lc( $guard->{value} // '' );
         $value =~ s/\A\s+|\s+\z//g;
-        $names{ join ' ', sort( $command->relation, $guard->{relation} ), $value } = 1;
+        $names{ join ' ', sort( $command->relation, $guard->{relation} ),
+            $value } = 1;
     }
     my @names = sort keys %names;
     return @names;
@@ -9432,9 +9976,10 @@ sub _check_shared_keys {
 # trusted tenants are bound.
 sub _compile_foreign_key_guards {
     my ( $self, $command, $params ) = @_;
-    my @guards = _row_guards($command);
+    my @guards  = _row_guards($command);
     my @choices = grep { ref($_) eq 'HASH' && $_->{parents} } @guards;
-    @guards = grep { !( ref($_) eq 'HASH' && $_->{parents} ) } @guards if @choices;
+    @guards = grep { !( ref($_) eq 'HASH' && $_->{parents} ) } @guards
+      if @choices;
     my @sql = $self->_compile_row_guards( $params, @guards );
     push @sql, $self->_compile_parent_choice( $command, $_, $params )
       for @choices;
@@ -9474,18 +10019,24 @@ sub _compile_row_guards {
         my $value = $self->placeholder( scalar @$params );
         my ( $more_sql, @stored ) = ('');
         for my $part ( @{ $guard->{more_keys} // [] } ) {
-            my $there = "$alias." . $self->_sql_name( Selecto::Identifier::checked( $part->{target_field} ) );
+            my $there =
+              "$alias."
+              . $self->_sql_name(
+                Selecto::Identifier::checked( $part->{target_field} ) );
             if ( defined $part->{stored} ) {
-                my $here = join '.', map { $self->_sql_name( Selecto::Identifier::checked($_) ) }
+                my $here = join '.',
+                  map { $self->_sql_name( Selecto::Identifier::checked($_) ) }
                   @{$part}{qw(stored field)};
                 push @stored, $here;
                 $more_sql .= " AND $there = $here";
                 next;
             }
-            Selecto::Error->throw( 'invalid_write', 'foreign-key guard must name its literal values' )
+            Selecto::Error->throw( 'invalid_write',
+                'foreign-key guard must name its literal values' )
               if !defined( $part->{value} ) || ref( $part->{value} );
             push @$params, $part->{value};
-            $more_sql .= " AND $there = " . $self->placeholder( scalar @$params );
+            $more_sql .=
+              " AND $there = " . $self->placeholder( scalar @$params );
         }
 
         # On a two-column root one referenced row can be guarded on each root
@@ -9500,51 +10051,53 @@ sub _compile_row_guards {
                 $condition->{tenants},
                 $params,
                 $self->_guard_identity_exact($condition)
-              );
+            );
           } ( exists( $guard->{tenant_field} ) ? ($guard) : () ),
           @{ $guard->{more_tenant_fields} // [] };
 
-        # An "outside" guard refuses a row that these conditions do not hold for,
-        # one without a tenant too, and asks for no row.
+       # An "outside" guard refuses a row that these conditions do not hold for,
+       # one without a tenant too, and asks for no row.
         Selecto::Error->throw( 'invalid_write',
             'foreign-key guard must name the tenants of its parent' )
           if $guard->{outside} && !@tenant_sql;
         my $tenant_sql =
-          !$guard->{outside} ? join( '', map { " AND $_" } @tenant_sql )
+          !$guard->{outside}
+          ? join( '', map { " AND $_" } @tenant_sql )
           : ' AND CASE WHEN '
           . join( ' AND ', @tenant_sql )
           . ' THEN 0 ELSE 1 END = 1';
         my $v3_where_sql = '';
         if ( ref( $guard->{v3_where} ) eq 'ARRAY' && @{ $guard->{v3_where} } ) {
-            my ( $w_only, $w_corr ) = $self->_compile_v3_assoc_where(
-                undef, $guard->{v3_where}, 'selecto_fk_parent', undef, $params
-            );
+            my ( $w_only, $w_corr ) =
+              $self->_compile_v3_assoc_where( undef, $guard->{v3_where},
+                'selecto_fk_parent', undef, $params );
             my @w = ( @$w_only, @$w_corr );
             $v3_where_sql = join( '', map { " AND $_" } @w ) if @w;
         }
-        my $select =
-            'SELECT 1 FROM '
-              . $self->_note_relation(
-                $self->_relation_sql(
-                    undef, Selecto::Identifier::checked( $guard->{relation} )
-                )
-              )
-              . " AS $alias"
-              . " WHERE $alias."
-              . $self->_sql_name(
-                Selecto::Identifier::checked( $guard->{target_field} )
-              )
-              . " = $value"
-              . $more_sql
-              . $tenant_sql
-              . $v3_where_sql;
+        my $select = 'SELECT 1 FROM '
+          . $self->_note_relation(
+            $self->_relation_sql(
+                undef, Selecto::Identifier::checked( $guard->{relation} )
+            )
+          )
+          . " AS $alias"
+          . " WHERE $alias."
+          . $self->_sql_name(
+            Selecto::Identifier::checked( $guard->{target_field} ) )
+          . " = $value"
+          . $more_sql
+          . $tenant_sql
+          . $v3_where_sql;
 
         # A stored column that is empty makes the row name nobody.
         @stored
           ? '('
-          . join( ' OR ', ( map { "$_ IS NULL" } @stored ), $self->_stored_key_exists_sql( $guard, $select ) )
+          . join( ' OR ',
+            ( map { "$_ IS NULL" } @stored ),
+            $self->_stored_key_exists_sql( $guard, $select ) )
           . ')'
-          : ( $guard->{outside} ? 'NOT ' : '' ) . $self->_foreign_key_exists_sql($select);
+          : ( $guard->{outside} ? 'NOT ' : '' )
+          . $self->_foreign_key_exists_sql($select);
     } @guards;
 }
 
@@ -9553,7 +10106,8 @@ sub _foreign_key_exists_sql { return "EXISTS ($_[1])"; }
 # The same for a check that also reads the row that is written.
 sub _stored_key_exists_sql {
     my ( $self, $guard, $select ) = @_;
-    my ($written) = grep { defined } map { $_->{stored} } @{ $guard->{more_keys} };
+    my ($written) =
+      grep { defined } map { $_->{stored} } @{ $guard->{more_keys} };
     return $self->_correlated_exists_sql( $select,
         Selecto::Identifier::same_table( $guard->{relation}, $written ) );
 }
@@ -9567,10 +10121,15 @@ sub _compile_parent_choice {
     my $table =
       $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
     if ( $command->operation eq 'update' ) {
-        return $self->_parent_choice_sql( $command, $guard, $table,
+        return $self->_parent_choice_sql(
+            $command,
+            $guard,
+            $table,
             $guard->{new_key}
             ? undef
-            : "$table." . $self->_sql_name( $guard->{field} ), $params );
+            : "$table." . $self->_sql_name( $guard->{field} ),
+            $params
+        );
     }
     return $self->_parent_choice_sql( $command, $guard, $table, undef,
         $params );
@@ -9600,7 +10159,8 @@ sub _parent_choice_sql {
     my $assignments = $command->assignments;
     my $given       = sub {
         my $value = $assignments->{ $_[0] };
-        return blessed($value) && $value->isa('Selecto::Write::Expression')
+        return blessed($value)
+          && $value->isa('Selecto::Write::Expression')
           ? $value->arguments->[0]
           : $value;
     };
@@ -9617,35 +10177,54 @@ sub _parent_choice_sql {
     my $exists   = sub {
         my ( $parent, $with_conditions ) = @_;
         my $table = Selecto::Identifier::checked( $parent->{relation} );
-        my $of    = sub { "$alias." . $self->_sql_name( Selecto::Identifier::checked( $_[0] ) ) };
-        my @where = ( $of->( $parent->{key} ) . ' = ' . ( $stored_key // $bind->($new_key) ) );
+        my $of    = sub {
+            "$alias."
+              . $self->_sql_name( Selecto::Identifier::checked( $_[0] ) );
+        };
+        my @where = ( $of->( $parent->{key} ) . ' = '
+              . ( $stored_key // $bind->($new_key) ) );
         push @where, map {
             $self->_identity_values_sql( $of->( $_->{tenant_field} ),
                 $_->{tenants}, $params, $self->_guard_identity_exact($_) )
-          } $with_conditions || $parent->{per_tenant}
+        } $with_conditions || $parent->{per_tenant}
           ? @{ $parent->{tenants} }
           : ();
         my $reads_row = defined $stored_key;
 
-        # The tenant of a row that has no tenant column is that of a row above it.
+      # The tenant of a row that has no tenant column is that of a row above it.
         for my $above ( $with_conditions ? @{ $parent->{above} // [] } : () ) {
             my $field = $above->{steps}[0]{child_key};
             my $value = $given->($field);
             $reads_row = 1 unless defined $value;
-            push @where, $self->_tenant_above_sql( $above,
-                defined($value) ? $bind->($value) : "$row." . $self->_sql_name( Selecto::Identifier::checked($field) ),
-                $of->( $above->{target} ) );
+            push @where,
+              $self->_tenant_above_sql(
+                $above,
+                defined($value)
+                ? $bind->($value)
+                : "$row."
+                  . $self->_sql_name( Selecto::Identifier::checked($field) ),
+                $of->( $above->{target} )
+              );
         }
-        for my $condition ( $with_conditions ? @{ $parent->{conditions} } : () ) {
+        for my $condition ( $with_conditions ? @{ $parent->{conditions} } : () )
+        {
             my $right = $of->( $condition->{right} );
             if ( $assigned || $condition->{from} eq 'stored' ) {
                 $reads_row = 1;
                 my $left =
                   $condition->{from} eq 'stored'
-                  ? "$row." . $self->_sql_name( Selecto::Identifier::checked( $condition->{left} ) )
+                  ? "$row."
+                  . $self->_sql_name(
+                    Selecto::Identifier::checked( $condition->{left} ) )
                   : $assigned->( $condition->{left} );
-                push @where, $self->_condition_sql( $condition, $right, $condition->{type},
-                    sub { $self->_identity_equal_sql( $left, $right, $_[0] ) }, sub { $left } );
+                push @where,
+                  $self->_condition_sql(
+                    $condition,
+                    $right,
+                    $condition->{type},
+                    sub { $self->_identity_equal_sql( $left, $right, $_[0] ) },
+                    sub { $left }
+                  );
                 next;
             }
             my $value = $given->( $condition->{left} );
@@ -9653,11 +10232,19 @@ sub _parent_choice_sql {
                 push @where, $condition->{open} ? "$right IS NULL" : '1 = 0';
                 next;
             }
-            push @where, $self->_condition_sql( $condition, $right, $condition->{type},
-                sub { $self->_identity_values_sql( $right, [$value], $params, $_[0] ) },
-                sub { $bind->($value) } );
+            push @where, $self->_condition_sql(
+                $condition,
+                $right,
+                $condition->{type},
+                sub {
+                    $self->_identity_values_sql( $right, [$value], $params,
+                        $_[0] );
+                },
+                sub { $bind->($value) }
+            );
         }
-        my $select = 'SELECT 1 FROM '
+        my $select =
+            'SELECT 1 FROM '
           . $self->_note_relation( $self->_relation_sql( undef, $table ) )
           . " AS $alias WHERE "
           . join( ' AND ', @where );
@@ -9668,7 +10255,9 @@ sub _parent_choice_sql {
     my @any;
     push @any, "$stored_key IS NULL" if defined $stored_key;
     push @any, $exists->( $_, 1 ) for @{ $guard->{parents} };
-    push @any, 'NOT (' . join( ' OR ', map { $exists->( $_, 0 ) } @{ $guard->{parents} } ) . ')'
+    push @any,
+      'NOT ('
+      . join( ' OR ', map { $exists->( $_, 0 ) } @{ $guard->{parents} } ) . ')'
       if $guard->{may_be_absent};
     return '(' . join( ' OR ', @any ) . ')';
 }
@@ -9678,15 +10267,39 @@ sub _parent_choice_sql {
 sub _tenant_above_sql {
     my ( $self, $above, $key, $tenant ) = @_;
     my @steps  = @{ $above->{steps} };
-    my $column = sub { $self->_sql_name("selecto_row_above_$_[0]") . '.' . $self->_sql_name( Selecto::Identifier::checked( $_[1] ) ) };
-    my @from   = map {
-        $self->_note_relation( $self->_relation_sql( undef, Selecto::Identifier::checked( $steps[$_]{relation} ) ) )
-          . ' AS ' . $self->_sql_name("selecto_row_above_$_")
-          . ( $_ ? ' ON ' . $column->( $_, $steps[$_]{key} ) . ' = ' . $column->( $_ - 1, $steps[$_]{child_key} ) : '' )
+    my $column = sub {
+        $self->_sql_name("selecto_row_above_$_[0]") . '.'
+          . $self->_sql_name( Selecto::Identifier::checked( $_[1] ) );
+    };
+    my @from = map {
+        $self->_note_relation(
+            $self->_relation_sql(
+                undef, Selecto::Identifier::checked( $steps[$_]{relation} )
+            )
+          )
+          . ' AS '
+          . $self->_sql_name("selecto_row_above_$_")
+          . (
+            $_
+            ? ' ON '
+              . $column->( $_,     $steps[$_]{key} ) . ' = '
+              . $column->( $_ - 1, $steps[$_]{child_key} )
+            : ''
+          )
     } 0 .. $#steps;
     my $of = $column->( $#steps, $above->{column} );
-    return 'EXISTS (SELECT 1 FROM ' . join( ' JOIN ', @from ) . ' WHERE ' . $column->( 0, $steps[0]{key} ) . " = $key AND "
-      . $self->_condition_sql( { op => 'eq', tenant => 1 }, $tenant, $above->{type}, sub { $self->_identity_equal_sql( $of, $tenant, $_[0] ) }, sub { $of } ) . ')';
+    return
+        'EXISTS (SELECT 1 FROM '
+      . join( ' JOIN ', @from )
+      . ' WHERE '
+      . $column->( 0, $steps[0]{key} )
+      . " = $key AND "
+      . $self->_condition_sql(
+        { op => 'eq', tenant => 1 },
+        $tenant, $above->{type},
+        sub { $self->_identity_equal_sql( $of, $tenant, $_[0] ) },
+        sub { $of }
+      ) . ')';
 }
 
 # Dialect hook: an EXISTS whose query names the row that the statement changes; with
@@ -9894,8 +10507,7 @@ sub _compile_write_predicate {
           map { push @$params, $_; $self->placeholder( scalar @$params ) }
           @$values;
         return $self->_in_list_sql(
-            $self->_sql_name( _write_field( $arguments->[0] ) ),
-            \@markers );
+            $self->_sql_name( _write_field( $arguments->[0] ) ), \@markers );
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
         my $nested = $arguments->[0];
@@ -9937,7 +10549,8 @@ sub _write_literal {
 }
 
 sub insert_admission_storage {
-    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&insert_admission_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     Selecto::Error->throw( 'query_rule_not_evaluable',
         'adapter cannot establish typed insert storage semantics' );
@@ -10322,15 +10935,15 @@ sub _execute_compiled_write_in_transaction {
     local $self->{_selecto_write_relation} = $command->relation;
     my @row_guards = _row_guards($command);
 
-    # An update that changes what the check of its rows reads of other rows of the
-    # table is checked when it is done: before, and while it runs, the check would
-    # see old rows. The rows are named first and looked up again by their keys.
+  # An update that changes what the check of its rows reads of other rows of the
+  # table is checked when it is done: before, and while it runs, the check would
+  # see old rows. The rows are named first and looked up again by their keys.
     my ( $named, $named_keys, @after );
     if ( _changes_parents( $command, @row_guards ) ) {
         ( $named, $named_keys ) =
           $self->_bounded_write_command( $command, by_key => 1 );
         if ($named_keys) {
-            @after = grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
+            @after   = grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
             $command = $named = $named->with_foreign_key_guards(
                 [
                     grep { !( ref($_) eq 'HASH' && $_->{parents} ) }
@@ -10341,18 +10954,25 @@ sub _execute_compiled_write_in_transaction {
         }
     }
 
-    # An update that leaves a row out because it would contradict its parent is
-    # refused by the count of its rows. With any other count than an exact one the
-    # statement returns for each row whether it fits, or, where RETURNING cannot
-    # tell, the rows that it will change are named and counted first.
-    my $chooses = !@after
+  # An update that leaves a row out because it would contradict its parent is
+  # refused by the count of its rows. With any other count than an exact one the
+  # statement returns for each row whether it fits, or, where RETURNING cannot
+  # tell, the rows that it will change are named and counted first.
+    my $chooses =
+        !@after
       && $command->operation eq 'update'
       && grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
     my $counted = $chooses
-      && !( defined( $bounds->{maximum} ) && $bounds->{minimum} == $bounds->{maximum} );
-    my $row_guards = grep { !( $chooses || @after ) || !( ref($_) eq 'HASH' && $_->{parents} ) } @row_guards;
-    $row_guards ||= $command->operation eq 'upsert' && $command->metadata->{__selecto_stored_tenants};
-    my @fits = $counted && $self->_returns_parent_choice($command)
+      && !( defined( $bounds->{maximum} )
+        && $bounds->{minimum} == $bounds->{maximum} );
+    my $row_guards = grep {
+           !( $chooses || @after )
+        || !( ref($_) eq 'HASH' && $_->{parents} )
+    } @row_guards;
+    $row_guards ||= $command->operation eq 'upsert'
+      && $command->metadata->{__selecto_stored_tenants};
+    my @fits =
+      $counted && $self->_returns_parent_choice($command)
       ? grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards
       : ();
     if (@fits) {
@@ -10365,7 +10985,8 @@ sub _execute_compiled_write_in_transaction {
         );
         $compiled = $self->_compile_write($command);
     }
-    $self->_check_parent_choices($command) if $counted && !$self->_locks_written_rows;
+    $self->_check_parent_choices($command)
+      if $counted && !$self->_locks_written_rows;
     if ( my @names = _shared_key_names( $command, @row_guards ) ) {
         eval { $self->_lock_shared_keys(@names); 1 }
           or die $self->normalize_error($@);
@@ -10384,15 +11005,19 @@ sub _execute_compiled_write_in_transaction {
     # RETURNING writes need neither that snapshot nor its budget/savepoint.
     $self->_admit_post_image_target($command)
       if $post_image && !$same_statement;
-    my ( $bounded, $identities ) = $named_keys
+    my ( $bounded, $identities ) =
+      $named_keys
       ? ( $named, $named_keys )
-      : $self->_bounded_write_command( $command,
-        $post_image && !$same_statement
-          || $counted && $self->_locks_written_rows ? ( force => 1 ) : () );
+      : $self->_bounded_write_command(
+        $command,
+        $post_image   && !$same_statement
+          || $counted && $self->_locks_written_rows ? ( force => 1 ) : ()
+      );
     $compiled = $self->_compile_write($bounded) if $bounded != $command;
     $command  = $bounded;
     $self->_lock_checked_rows($command)
-      if !$identities && grep { ref($_) eq 'HASH' && $_->{parents} } @row_guards;
+      if !$identities && grep { ref($_) eq 'HASH' && $_->{parents} }
+      @row_guards;
 
     # A generated key comes back with the row, unless the dialect returns none.
     my $asked     = $compiled->{returning} // [];
@@ -10498,19 +11123,25 @@ sub _execute_compiled_write_in_transaction {
       if $post_image && !$same_statement;
     $self->_check_written_parents( $command, $named_keys, @after ) if @after;
 
-    # Without an expected count too, a write that only its guards kept from changing a
-    # row is refused rather than reported as an empty success.
+# Without an expected count too, a write that only its guards kept from changing a
+# row is refused rather than reported as an empty success.
     $self->_refuse_guarded_nothing($command)
       if !$affected && $row_guards;
     if ( @generated && $affected ) {
         my $field = $generated[0]{field};
-        $self->_check_generated_key( $command,
-            $returns ? $values{$field} : $self->_generated_key( $command, $field ),
-            @generated );
+        $self->_check_generated_key(
+            $command,
+            $returns
+            ? $values{$field}
+            : $self->_generated_key( $command, $field ),
+            @generated
+        );
         delete $values{$field} unless grep { $_ eq $field } @$asked;
     }
     elsif ( $affected && $self->_rechecks_shared_keys ) {
-        my @shared = grep { ref($_) eq 'HASH' && $_->{outside} && !$_->{optional} } @row_guards;
+        my @shared =
+          grep { ref($_) eq 'HASH' && $_->{outside} && !$_->{optional} }
+          @row_guards;
         $self->_check_shared_keys( $command, @shared ) if @shared;
     }
     return Selecto::Write::Result->new(
@@ -10535,7 +11166,9 @@ sub _check_parent_choices {
     my @fits = map { $self->_compile_parent_choice( $command, $_, \@params ) }
       grep { ref($_) eq 'HASH' && $_->{parents} } _row_guards($command);
     my $sql =
-      "SELECT 1 FROM $from WHERE ($where) AND NOT (" . join( ' AND ', @fits ) . ') LIMIT 1';
+        "SELECT 1 FROM $from WHERE ($where) AND NOT ("
+      . join( ' AND ', @fits )
+      . ') LIMIT 1';
     my ($contradicts) = $self->_check_row( 'parent check', $sql, \@params );
     _guarded_cardinality($command) if $contradicts;
     return;
@@ -10555,8 +11188,12 @@ sub _matched_rows_sql {
         ),
         $params
     );
-    return ( $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) ),
-        $where );
+    return (
+        $self->_relation_sql(
+            undef, Selecto::Identifier::checked( $command->relation )
+        ),
+        $where
+    );
 }
 
 # A guarded write of no row was refused by its guards, unless it is an update that finds
@@ -10566,9 +11203,11 @@ sub _refuse_guarded_nothing {
     if ( $command->operation eq 'update' ) {
         my @params;
         my ( $from, $where ) = $self->_matched_rows_sql( $command, \@params );
-        my ($found) = $self->_check_row( 'reference check',
-            "SELECT CASE WHEN EXISTS (SELECT 1 FROM $from WHERE $where) THEN 1 ELSE 0 END",
-            \@params );
+        my ($found) = $self->_check_row(
+            'reference check',
+"SELECT CASE WHEN EXISTS (SELECT 1 FROM $from WHERE $where) THEN 1 ELSE 0 END",
+            \@params
+        );
         return unless $found;
     }
     _guarded_cardinality( $command, 0 );
@@ -10610,17 +11249,27 @@ sub _check_written_parents {
             new_key => 0,
             parents => [
                 map {
-                    { %$_, conditions => [ map { { %$_, from => 'stored' } } @{ $_->{conditions} } ] }
+                    {
+                        %$_, conditions => [
+                            map {
+                                { %$_, from => 'stored' }
+                            } @{ $_->{conditions} }
+                        ]
+                    }
                 } @{ $_->{parents} }
             ]
         };
         $self->_compile_parent_choice( $command, $guard, \@params )
     } @guards;
-    my ($fitting) = $self->_check_row( 'parent check',
+    my ($fitting) = $self->_check_row(
+        'parent check',
         'SELECT COUNT(*) FROM '
-          . $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) )
-          . " WHERE ($where) AND " . join( ' AND ', @fits ),
-        \@params );
+          . $self->_relation_sql( undef,
+            Selecto::Identifier::checked( $command->relation ) )
+          . " WHERE ($where) AND "
+          . join( ' AND ', @fits ),
+        \@params
+    );
     _guarded_cardinality($command) unless $fitting == @$identities;
     return;
 }
@@ -10632,16 +11281,20 @@ sub _check_written_parents {
 sub _lock_checked_rows {
     my ( $self, @commands ) = @_;
     return unless $self->name eq 'postgresql';
-    my @found = grep { defined } map { _checked_row_predicate( $self, $_ ) } @commands;
+    my @found =
+      grep { defined } map { _checked_row_predicate( $self, $_ ) } @commands;
     return unless @found;
     my @params;
     my $where = $self->_compile_write_predicate(
         @found == 1 ? $found[0] : Selecto::Expression->any(@found), \@params );
-    $self->_check_row( 'row lock',
+    $self->_check_row(
+        'row lock',
         'SELECT COUNT(*) FROM (SELECT 1 FROM '
-          . $self->_relation_sql( undef, Selecto::Identifier::checked( $commands[0]->relation ) )
+          . $self->_relation_sql( undef,
+            Selecto::Identifier::checked( $commands[0]->relation ) )
           . " WHERE $where FOR NO KEY UPDATE) AS selecto_locked",
-        \@params );
+        \@params
+    );
     return;
 }
 
@@ -10655,10 +11308,10 @@ sub _checked_row_predicate {
         ? $command->query_enforcement->predicate
         : undef,
     ) if $command->operation eq 'update';
-    return undef unless $command->operation eq 'upsert';
+    return unless $command->operation eq 'upsert';
     my $values = $self->_insert_candidate( $command->assignments );
     my @target = @{ $command->metadata->{conflict_target} // [] };
-    return undef if !@target || grep { !defined $values->{$_} } @target;
+    return if !@target || grep { !defined $values->{$_} } @target;
     return Selecto::Expression->all(
         map { Selecto::Expression->eq( $_, $values->{$_} ) } @target );
 }
@@ -10741,7 +11394,8 @@ sub _with_choice_returning {
 # while the update does, so there the rows are named and counted first.
 sub _returns_parent_choice {
     my ( $self, $command ) = @_;
-    return $self->name eq 'postgresql'
+    return
+         $self->name eq 'postgresql'
       && $self->_checks_written_rows
       && _post_image_predicate($command) ? 1 : 0;
 }
@@ -11003,7 +11657,7 @@ sub _bounded_write_command {
     my $ok = eval {
         $budget = $self->begin_query_budget( timeout_ms => 5000 )
           if $lockable;
-        $sth    = $self->dbh->prepare( $self->_statement_sql($sql) );
+        $sth = $self->dbh->prepare( $self->_statement_sql($sql) );
         die _dbi_error( $self->dbh, 'bounded write preparation failed' )
           unless $sth;
         defined( $self->_execute_statement( $sth, \@params ) )
@@ -11040,8 +11694,7 @@ sub _bounded_write_command {
     # exact locked keys. New matching rows can never join this mutation.
     my %by_oid;
     push @{ $by_oid{ $_->[0] } }, $_->[1] for $by_row ? @identities : ();
-    my $keys =
-      @identities && $by_row
+    my $keys = @identities && $by_row
       ? Selecto::Expression->any(
         map {
             Selecto::Expression->all(
@@ -11115,12 +11768,15 @@ sub _write_identity_bound {
 sub _unexpected_rows {
     my ($command) = @_;
     my $message = 'write affected an unexpected number of rows';
-    $message .= '; a row of another tenant may have this key in another table: '
+    $message .=
+        '; a row of another tenant may have this key in another table: '
       . 'if each tenant numbers its own rows, name the tenant columns of the two tables as source_scope_key and target_scope_key on the association'
-      if grep { ref($_) eq 'HASH' && ( $_->{outside} || $_->{may_be_absent} ) } @{ $command->foreign_key_guards };
+      if grep { ref($_) eq 'HASH' && ( $_->{outside} || $_->{may_be_absent} ) }
+      @{ $command->foreign_key_guards };
     return $message
       unless $command->metadata->{__selecto_stored_tenants};
-    return "$message; one possible reason is that the row belongs to another tenant:"
+    return
+      "$message; one possible reason is that the row belongs to another tenant:"
       . ' a write never moves a row, the host does that with its own SQL, or with a domain that does not declare the tenant';
 }
 
@@ -11228,13 +11884,15 @@ sub _own_transaction {
         die $error
           if $committing
           && eval { $error->code eq 'transaction_outcome_unknown' };
-        if (eval { $self->_rollback_transaction($error); 1 }) {
-            Selecto::Telemetry->write_terminal('rolled_back') if $Selecto::Telemetry::ACTIVE;
+        if ( eval { $self->_rollback_transaction($error); 1 } ) {
+            Selecto::Telemetry->write_terminal('rolled_back')
+              if $Selecto::Telemetry::ACTIVE;
             die $error;
         }
         die $self->_undo_failed($error);
     }
-    Selecto::Telemetry->write_terminal('committed') if $Selecto::Telemetry::ACTIVE;
+    Selecto::Telemetry->write_terminal('committed')
+      if $Selecto::Telemetry::ACTIVE;
     return $value;
 }
 
@@ -11316,8 +11974,9 @@ sub _savepoint_transaction {
         $error = $@;
     }
     if ( !$ok ) {
-        if ($self->_undo_savepoint($name, $error)) {
-            Selecto::Telemetry->write_terminal('rolled_back') if $Selecto::Telemetry::ACTIVE;
+        if ( $self->_undo_savepoint( $name, $error ) ) {
+            Selecto::Telemetry->write_terminal('rolled_back')
+              if $Selecto::Telemetry::ACTIVE;
             die $error;
         }
         die $self->_undo_failed($error);
@@ -11367,27 +12026,30 @@ sub _handler_transaction {
     my ( $self, $handler, $operation ) = @_;
     my ( $ran,  $value,   $failure )   = (0);
     my $handled = eval {
-        Selecto::DieScope::host($handler,
-            Selecto::DieScope::library_callback(sub {
-                $ran = 1;
-                my $ok = eval {
-                    Selecto::Error->throw(
-                        'transaction_unavailable',
+        Selecto::DieScope::host(
+            $handler,
+            Selecto::DieScope::library_callback(
+                sub {
+                    $ran = 1;
+                    my $ok = eval {
+                        Selecto::Error->throw(
+                            'transaction_unavailable',
 'transaction_handler ran the write outside a transaction',
-                        { reason => 'autocommit' }
-                    ) unless $self->_transaction_open;
+                            { reason => 'autocommit' }
+                        ) unless $self->_transaction_open;
 
                  # The write's own savepoint inside the handler's transaction: a
                  # write refused after its statement undoes itself even when the
                  # handler (or the host around it) goes on to commit.
-                    $value = $self->_handler_unit($operation);
-                    1;
-                };
-                $failure = $@ unless $ok;
-                die $failure  unless $ok;
-                return $value;
-            }
-        ));
+                        $value = $self->_handler_unit($operation);
+                        1;
+                    };
+                    $failure = $@ unless $ok;
+                    die $failure  unless $ok;
+                    return $value;
+                }
+            )
+        );
         1;
     };
     my $handler_error = $@;
@@ -11598,8 +12260,9 @@ sub _compile_period_range {
     my $cast_type = $type eq 'date' ? 'date' : 'datetime';
 
     # A period over a date or a naive time is the same in every zone.
-    my $instant  = $type eq 'utc_datetime' || $type eq 'epoch_datetime';
-    my $timezone = $instant
+    my $instant = $type eq 'utc_datetime' || $type eq 'epoch_datetime';
+    my $timezone =
+        $instant
       ? $self->_read_timezone // $fallback_timezone
       : undef;
     my $session_bounds =
@@ -11646,7 +12309,8 @@ sub _compile_period_range {
         my @parts;
         if ($stored) {
             my $text = $self->_stored_period_sql(
-                $self->_compile_expression( $domain, $operand, [] ), $range, $params );
+                $self->_compile_expression( $domain, $operand, [] ),
+                $range, $params );
             if ( defined $text ) {
                 push @sql, $text;
                 next;
@@ -11657,7 +12321,7 @@ sub _compile_period_range {
             # Compile each occurrence separately: computed operands may bind
             # parameters on dialects with anonymous placeholders.
             my $column =
-              $derived
+                $derived
               ? $self->_compile_instant_sql( $domain, $operand, $params )
               : $self->_compile_expression( $domain, $operand, $params );
             push @$params, $range->[$index];
@@ -11681,7 +12345,7 @@ sub _compile_period_range {
 
 # Whether a stored utc_datetime column is in a period, for a dialect that cannot
 # compare the column with the bounds as it is.
-sub _stored_period_sql { return undef }
+sub _stored_period_sql { return }
 
 sub _compile_date_shortcut {
     my ( $self, $domain, $expression, $params ) = @_;
@@ -11690,20 +12354,20 @@ sub _compile_date_shortcut {
     Selecto::Error->throw( 'invalid_query',
         'date shortcut requires a date or time field' )
       if $operand->kind =~ /\A(?:min|max)\z/;
-    if (
-        $self->_instant_operand( $domain, $operand )
+    if (   $self->_instant_operand( $domain, $operand )
         || $operand->kind eq 'field'
         && !$self->_bound_instant( $domain, $operand )
         && !$self->_source_column( $operand->arguments->[0] )
-        && $self->_holds_instant( $domain, $operand )
-      )
+        && $self->_holds_instant( $domain, $operand ) )
     {
         $self->_validate_instant_timezone( $self->_read_timezone );
-        $operand = $operand->arguments->[0] if $operand->kind eq 'epoch_datetime';
+        $operand = $operand->arguments->[0]
+          if $operand->kind eq 'epoch_datetime';
         my $plan = Selecto::DateShortcut->plan( $shortcut, $self->_as_of_date );
         if ( $plan->{kind} eq 'range' ) {
             my $period = Selecto::DateShortcut->period( $plan->{start} );
-            $period->{next} = Selecto::DateShortcut->period( $plan->{end} )->{start};
+            $period->{next} =
+              Selecto::DateShortcut->period( $plan->{end} )->{start};
             return $self->_compile_period_range( $domain, $operand, $period,
                 undef, $params );
         }
@@ -11800,9 +12464,7 @@ sub _compile_upsert_clause {
         ', ',
         map {
             my $field = Selecto::Identifier::checked($_);
-            $self->_sql_name($field)
-              . ' = EXCLUDED.'
-              . $self->_sql_name($field)
+            $self->_sql_name($field) . ' = EXCLUDED.' . $self->_sql_name($field)
         } @$updates
     );
     my @where = $self->_upsert_conditions($conflict);
@@ -11814,7 +12476,8 @@ sub _upsert_conditions {
     my ( $self, $conflict ) = @_;
     my @where = @{ delete $self->{_selecto_stored_tenants} // [] };
     if ( my $owners = $self->{_selecto_graph_upsert_owners} ) {
-        my $table = $self->_sql_name( Selecto::Identifier::checked( $owners->{relation} ) );
+        my $table = $self->_sql_name(
+            Selecto::Identifier::checked( $owners->{relation} ) );
         push @where, map {
             my $field = $self->_sql_name( Selecto::Identifier::checked($_) );
             "$table.$field = EXCLUDED.$field"

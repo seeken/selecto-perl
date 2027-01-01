@@ -19,7 +19,8 @@ my $SERIAL = 0;
 our ( %OWNED, %STREAMING );
 
 sub new {
-    return Selecto::DieScope::selecto(\&new, [{@_[1 .. $#_]}->{adapter}{dbh}], @_)
+    return Selecto::DieScope::selecto( \&new,
+        [ { @_[ 1 .. $#_ ] }->{adapter}{dbh} ], @_ )
       if $SIG{__DIE__};
     my ( $class, %args ) = @_;
     my $adapter = $args{adapter};
@@ -44,7 +45,8 @@ sub new {
     if ( $scope eq 'host' ) {
         $adapter->_refuse_hand_built_write( $args{statement} );
         $adapter->_pg_require_utf8;
-        $adapter->_pg_context_statement('', 0) if $adapter->_execution_db_context;
+        $adapter->_pg_context_statement( '', 0 )
+          if $adapter->_execution_db_context;
     }
     my $locks = Scalar::Util::blessed( $args{statement} )
       && $args{statement}{_selecto_row_lock} ? 1 : 0;
@@ -86,6 +88,7 @@ sub new {
             $self->{savepoint_attempted} = 1;
             $adapter->_pg_begin_budget_read( $self->{name} );
         }
+
         # The cursor owns its frame before the clock is sampled and compiled.
         $args{statement} = $args{compile}->() if $args{compile};
         $self->{columns} = $args{statement}->columns;
@@ -121,21 +124,27 @@ sub new {
 }
 
 sub next {
-    return Selecto::DieScope::selecto(\&next, [$_[0]{dbh}, $_[0]{sth}], @_)
+    return Selecto::DieScope::selecto( \&next, [ $_[0]{dbh}, $_[0]{sth} ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
-    if ($self->{_telemetry_parent}) {
+    if ( $self->{_telemetry_parent} ) {
         require Selecto::Telemetry::Stream;
-        return $self->_deliver( Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved }) );
+        return $self->_deliver(
+            Selecto::Telemetry::Stream->next(
+                $self, sub { $self->_next_unobserved }
+            )
+        );
     }
     return $self->_deliver( $self->_next_unobserved );
 }
+
 sub _next_unobserved {
     my ($self) = @_;
     return undef if $self->{closed};
     unless ( eval { $self->{adapter}->_assert_connection_usable; 1 } ) {
         my $error = $@;
-        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+        Selecto::DieScope::host( $self->{on_failure}, $error )
+          if $self->{on_failure};
         eval { $self->_finish(0) };
         die $error;
     }
@@ -147,18 +156,29 @@ sub _next_unobserved {
         Selecto::QueryBudget->before_blocking( $self->{dbh} );
         my $fetch = sub {
             my $sth = $self->{sth};
-            defined($sth->execute) or die 'cursor fetch failed';
-            $self->{types} //= [$self->{adapter}->_column_types($sth)];
-            $rows=$sth->fetchall_arrayref;
+            defined( $sth->execute ) or die 'cursor fetch failed';
+            $self->{types} //= [ $self->{adapter}->_column_types($sth) ];
+            $rows = $sth->fetchall_arrayref;
             die 'cursor row fetch failed' if !$rows || $sth->err;
             $sth->finish;
         };
-        my $t = $self->{_telemetry_parent} ? Selecto::Telemetry->current_telemetry : undef;
-        if ($t) {$t->run(execute=>{db_system=>'postgresql',db_operation=>'SELECT'},$fetch)}
-        else {$fetch->()}
-        if ($self->{canonical_values}) {
-            my $decode=sub {$self->{adapter}->_decode_rows($rows,$self->{types})};
-            if ($t) {$t->run(transform=>{},$decode)} else {$decode->()}
+        my $t =
+          $self->{_telemetry_parent}
+          ? Selecto::Telemetry->current_telemetry
+          : undef;
+        if ($t) {
+            $t->run(
+                execute =>
+                  { db_system => 'postgresql', db_operation => 'SELECT' },
+                $fetch
+            );
+        }
+        else { $fetch->() }
+        if ( $self->{canonical_values} ) {
+            my $decode =
+              sub { $self->{adapter}->_decode_rows( $rows, $self->{types} ) };
+            if ($t) { $t->run( transform => {}, $decode ) }
+            else    { $decode->() }
         }
         1;
     };
@@ -167,7 +187,8 @@ sub _next_unobserved {
     # (Read first, the failure before the handle's state: an eval resets $@, and
     # the cleanup clears the handle's error.)
         my $error = $self->{adapter}->normalize_error($@);
-        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+        Selecto::DieScope::host( $self->{on_failure}, $error )
+          if $self->{on_failure};
         my $state = eval { $self->{dbh}->state } // '';
         $self->_finish( 0, $state );
         die $error;
@@ -181,22 +202,25 @@ sub _next_unobserved {
 }
 
 sub close {
-    return Selecto::DieScope::selecto(\&close, [$_[0]{dbh}, $_[0]{sth}], @_)
+    return Selecto::DieScope::selecto( \&close, [ $_[0]{dbh}, $_[0]{sth} ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
-    if ($self->{_telemetry_parent}) {
+    if ( $self->{_telemetry_parent} ) {
         require Selecto::Telemetry::Stream;
-        return Selecto::Telemetry::Stream->close($self, sub { $self->_close_unobserved });
+        return Selecto::Telemetry::Stream->close( $self,
+            sub { $self->_close_unobserved } );
     }
     return $self->_close_unobserved;
 }
+
 sub _close_unobserved {
     my ($self) = @_;
     return $self if $self->{closed};
     $self->_refuse_host_state;
     my $error = $self->_finish(1);
     if ( defined $error ) {
-        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+        Selecto::DieScope::host( $self->{on_failure}, $error )
+          if $self->{on_failure};
         die $error;
     }
     return $self;
@@ -213,7 +237,8 @@ sub _refuse_host_state {
         1;
     } ? undef : $@;
     return unless defined $refused;
-    Selecto::DieScope::host($self->{on_failure}, $refused) if $self->{on_failure};
+    Selecto::DieScope::host( $self->{on_failure}, $refused )
+      if $self->{on_failure};
     $self->_finish(0);
     die $refused;
 }
@@ -308,7 +333,7 @@ q{SELECT pg_catalog.count(*) FROM pg_catalog.pg_cursors WHERE name OPERATOR(pg_c
 sub _finish_budget_savepoint {
     my ($self) = @_;
     return undef unless $self->{savepoint_attempted};
-    my $dbh = $self->{dbh};
+    my $dbh  = $self->{dbh};
     my $name = $self->{name};
     my $ended;
     my $ok = eval {

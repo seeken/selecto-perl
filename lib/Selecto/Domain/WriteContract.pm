@@ -4,15 +4,16 @@ use 5.034;
 use strict;
 use warnings;
 no overloading;
-use B                                    ();
-use JSON::PP                             ();
-use Scalar::Util                         qw(blessed reftype);
+use B                              ();
+use JSON::PP                       ();
+use Scalar::Util                   qw(blessed reftype);
 use Selecto::Domain::QueryContract ();
 use Selecto::OperationBudget       ();
 use Selecto::Error                 ();
 
-my %OP    = map { $_ => 1 } qw(insert update delete upsert);
-my @FLAGS = qw(insertable updatable immutable write_once server_managed required);
+my %OP = map { $_ => 1 } qw(insert update delete upsert);
+my @FLAGS =
+  qw(insertable updatable immutable write_once server_managed required);
 my @OWNERSHIP =
   qw(composition shared_association join_association derived deferred owned shared_reference join_only);
 my @MODES     = qw(append_only delta full_set replace_one link_delta);
@@ -199,7 +200,7 @@ sub _new_state {
     my ($given) = @_;
     $given = $given->_contract_view
       if blessed($given) && $given->isa('Selecto::Domain');
-    my $raw = _copy($given);
+    my $raw   = _copy($given);
     my $state = {
         errors => [],
         output =>
@@ -217,8 +218,7 @@ sub _new_state {
 sub _v3_compile {
     my ( $state, $domain ) = @_;
     return $domain unless ref($domain) eq 'HASH';
-    my $already_compiled =
-         $domain->{_v3_internal_child}
+    my $already_compiled = $domain->{_v3_internal_child}
       || ( ref( $domain->{source} ) eq 'HASH'
         && ref( $domain->{source}{fields} ) eq 'ARRAY'
         && ref( $domain->{joins} ) eq 'HASH' );
@@ -230,7 +230,10 @@ sub _v3_compile {
         require Selecto::Domain::V3::Check;
         require Selecto::Domain::V3::Compile;
         my $v3_check_input = $domain;
-        if ( exists( $domain->{rules} ) && ref( $domain->{rules} ) eq 'HASH' && !keys %{ $domain->{rules} } ) {
+        if (   exists( $domain->{rules} )
+            && ref( $domain->{rules} ) eq 'HASH'
+            && !keys %{ $domain->{rules} } )
+        {
             $v3_check_input = {%$domain};
             delete $v3_check_input->{rules};
         }
@@ -238,12 +241,20 @@ sub _v3_compile {
         if (@$errs) {
             require Selecto::Domain::Check;
             for my $e (@$errs) {
-                _error( $state, $e->{code}, Selecto::Domain::Check::_pointer_to_path( $e->{pointer} // '' ) );
+                _error(
+                    $state,
+                    $e->{code},
+                    Selecto::Domain::Check::_pointer_to_path(
+                        $e->{pointer} // ''
+                    )
+                );
             }
             return $domain;
         }
-        my $compiled = Selecto::Domain::V3::Compile->compile($v3_check_input)->{runtime_doc};
-        $compiled->{domain_fingerprint} = Selecto::Domain::V3::Decode->fingerprint($v3_check_input);
+        my $compiled =
+          Selecto::Domain::V3::Compile->compile($v3_check_input)->{runtime_doc};
+        $compiled->{domain_fingerprint} =
+          Selecto::Domain::V3::Decode->fingerprint($v3_check_input);
         return $compiled;
     }
     return _normalize( $state, $domain );
@@ -330,8 +341,9 @@ sub _fields {
         for my $mask (qw(required_on forbidden_on)) {
             next unless exists $spec->{$mask};
             my $ops = $spec->{$mask};
-            _error($state, 'invalid_write_field_operation', [@$path, $mask])
-                unless ref($ops) eq 'ARRAY' && !grep { !_enum($_, qw(insert update upsert)) } @$ops;
+            _error( $state, 'invalid_write_field_operation', [ @$path, $mask ] )
+              unless ref($ops) eq 'ARRAY'
+              && !grep { !_enum( $_, qw(insert update upsert) ) } @$ops;
         }
         my $column = $state->{domain}{source}{columns}{$field};
         _error( $state, 'computed_field_read_only', $path )
@@ -510,11 +522,19 @@ sub _relationship {
             }
         }
     }
-    _optional_bool($state, $spec, 'required', $path, 'invalid_write_relationship_option');
-    if (exists $spec->{unique_by}) {
+    _optional_bool( $state, $spec, 'required', $path,
+        'invalid_write_relationship_option' );
+    if ( exists $spec->{unique_by} ) {
         my $groups = $spec->{unique_by};
-        _rel_error($state, [@$path, 'unique_by']) unless ref($groups) eq 'ARRAY' && @$groups
-            && !grep { ref($_) ne 'ARRAY' || !@$_ || grep { !_string($_) } @$_ } @$groups;
+        _rel_error( $state, [ @$path, 'unique_by' ] )
+          unless ref($groups) eq 'ARRAY'
+          && @$groups
+          && !grep {
+                 ref($_) ne 'ARRAY'
+              || !@$_
+              || grep { !_string($_) }
+              @$_
+          } @$groups;
     }
     if ( defined( my $fields = $spec->{identity_fields} ) ) {
         _rel_error( $state, [ @$path, 'identity_fields' ] )
@@ -551,7 +571,7 @@ sub _relationship {
             {}
         );
     }
-    _policy($state, $spec, $path, [], { min_items => 0, max_items => 0 }, {});
+    _policy( $state, $spec, $path, [], { min_items => 0, max_items => 0 }, {} );
     my $write = $spec->{write};
     if ( defined $write ) {
         $write = _object(
@@ -609,16 +629,14 @@ sub _relationship {
     my $modes = ref($write) eq 'HASH'
       && ref( $write->{modes} ) eq 'ARRAY' ? $write->{modes} : [];
     if ( _true( $spec->{host_persisted} ) ) {
-        _error(
-            $state,
-            'invalid_write_relationship_option',
-            $path,
-            message => 'host_persisted relationship cannot enable native nested writes'
-          )
+        _error( $state, 'invalid_write_relationship_option', $path,
+            message =>
+              'host_persisted relationship cannot enable native nested writes' )
           if _true( $spec->{writable} )
           || _true( $spec->{enabled} )
           || defined( $spec->{write} )
-          || ( ref( $spec->{allowed_ops} ) eq 'ARRAY' && @{ $spec->{allowed_ops} } );
+          || ( ref( $spec->{allowed_ops} ) eq 'ARRAY'
+            && @{ $spec->{allowed_ops} } );
     }
     if ( _true( $spec->{writable} ) || _true( $spec->{enabled} ) || @$modes ) {
         _error( $state, 'missing_write_relationship_policy', [ @$path, $_ ] )
@@ -728,7 +746,11 @@ sub _constraints {
         message =>
 'unenforced constraint; use field rules or constraints.foreign_keys/optimistic_lock'
       )
-      if grep { $_ ne 'foreign_keys' && $_ ne 'composite_keys' && $_ ne 'optimistic_lock' }
+      if grep {
+             $_ ne 'foreign_keys'
+          && $_ ne 'composite_keys'
+          && $_ ne 'optimistic_lock'
+      }
       keys %$constraints;
     if ( defined $constraints->{optimistic_lock} ) {
         my $lock = _object(
@@ -886,6 +908,7 @@ sub _validate {
     _relation_fields( $state, $schemas->{$_}, [ 'schemas', $_ ] )
       for sort keys %$schemas;
     my %all_fields = %{ $state->{root_fields} // {} };
+
     for my $sname ( sort keys %$schemas ) {
         my $srel = $schemas->{$sname};
         next unless ref($srel) eq 'HASH' && ref( $srel->{columns} ) eq 'HASH';
@@ -1026,18 +1049,16 @@ sub compile {
             map  { $_ => $operations->{$_} }
             grep { _true( $operations->{$_}{enabled} ) } sort keys %$operations
         },
-        fields          => $fields,
-        scope           => $scope,
-        relationships   => $writes->{relationships} // {},
-        constraints     => $writes->{constraints}   // {},
-        transitions     => $writes->{transitions}   // {},
-        rules           => $raw->{rules}            // {},
-        fingerprint => $raw->{domain_fingerprint}
-          // (
-            blessed($given) && $given->can('fingerprint')
-            ? $given->fingerprint
+        fields        => $fields,
+        scope         => $scope,
+        relationships => $writes->{relationships}   // {},
+        constraints   => $writes->{constraints}     // {},
+        transitions   => $writes->{transitions}     // {},
+        rules         => $raw->{rules}              // {},
+        fingerprint   => $raw->{domain_fingerprint} // (
+            blessed($given) && $given->can('fingerprint') ? $given->fingerprint
             : undef
-          ),
+        ),
         fields_declared => _boolean( keys %$fields ),
         (
             exists( $writes->{row_revision} )

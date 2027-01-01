@@ -110,10 +110,10 @@ sub compile {
             groups        => [ @$groups[@$set] ],
 
             # Every level totals the same rows, also without a group's column.
-            joined        => [ @{ $query->_joined }, @$groups ],
-            orders        => [],
-            limit_value   => undef,
-            offset_value  => undef,
+            joined       => [ @{ $query->_joined }, @$groups ],
+            orders       => [],
+            limit_value  => undef,
+            offset_value => undef,
         );
         my $statement = $self->_compile_single(
             $domain, $branch, %options,
@@ -147,7 +147,7 @@ sub compile {
         Selecto::Error->throw( 'invalid_query',
             'rollup ordering must reference a selected output column' )
           unless defined $position;
-        my $raw_dir = lc( $order->[1] );
+        my $raw_dir  = lc( $order->[1] );
         my $base_dir = $raw_dir =~ /\Adesc/ ? 'DESC' : 'ASC';
         my $nulls_override =
             $raw_dir =~ /_nulls_first\z/ ? 'first'
@@ -161,9 +161,14 @@ sub compile {
           Selecto::SQL::_value_key($groups)
     } 0 .. $#$selections;
     if (@orders) {
-        my $default_nulls = @$groups == 1 && defined($marker) ? 'last' : 'first';
+        my $default_nulls =
+          @$groups == 1 && defined($marker) ? 'last' : 'first';
         my @terms = map {
-            $order_sql->( $_->[0] + 1, $columns[ $_->[0] ], $_->[1], $_->[2] // $default_nulls )
+            $order_sql->(
+                $_->[0] + 1,
+                $columns[ $_->[0] ],
+                $_->[1], $_->[2] // $default_nulls
+            )
         } @orders;
         if ( defined $marker ) {
             my $term =

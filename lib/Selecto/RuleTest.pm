@@ -2,17 +2,17 @@ package Selecto::RuleTest;
 use 5.034;
 use strict;
 use warnings;
-use JSON::PP         ();
-use Cpanel::JSON::XS ();
-use Math::BigRat     ();
-use Math::BigFloat   ();
+use JSON::PP           ();
+use Cpanel::JSON::XS   ();
+use Math::BigRat       ();
+use Math::BigFloat     ();
 use Selecto::ExactMath ();
-use Scalar::Util     qw(blessed reftype);
-use B                ();
-use bytes            ();
-use POSIX            ();
-use Selecto::Error   ();
-use Selecto::Pattern ();
+use Scalar::Util       qw(blessed reftype);
+use B                  ();
+use bytes              ();
+use POSIX              ();
+use Selecto::Error     ();
+use Selecto::Pattern   ();
 
 # Closed, driver-free portable AST. Work is shared by every binding, logical
 # branch, normalizer and exact arithmetic operation in one evaluation.
@@ -35,8 +35,8 @@ sub _with_projected_decimals {
           && !( $flags & ( B::SVf_POK() | B::SVf_IOK() ) );
     }
     my $previous = $NATIVE_DECIMALS;
-    $NATIVE_DECIMALS       = { fields => \%fields };
-    $_HAS_NATIVE_DECIMALS  = 1;
+    $NATIVE_DECIMALS      = { fields => \%fields };
+    $_HAS_NATIVE_DECIMALS = 1;
     my $scope = bless {
         restore => sub {
             $NATIVE_DECIMALS      = $previous;
@@ -685,12 +685,13 @@ sub evaluate {
             my $len = length($value);
             if ( my $bi = $prepared->{bounds_int} ) {
                 $ok =
-                  ( !exists( $bi->{exact} ) || $len == $bi->{exact} )
+                     ( !exists( $bi->{exact} ) || $len == $bi->{exact} )
                   && ( !exists( $bi->{min} ) || $len >= $bi->{min} )
                   && ( !exists( $bi->{max} ) || $len <= $bi->{max} );
             }
             else {
-                $ok = _within( $prepared->{bounds}, Selecto::ExactMath->rational($len) );
+                $ok = _within( $prepared->{bounds},
+                    Selecto::ExactMath->rational($len) );
             }
             $code = 'invalid_text_length';
         }
@@ -718,14 +719,16 @@ sub evaluate {
         return ( $ok ? 1 : 0, $ok ? undef : $code );
     }
     if ( $op =~ /\Anumber\./ ) {
-        if (   !ref($value)
+        if (
+               !ref($value)
             && !JSON::PP::is_bool($value)
             && (   $op eq 'number.integer'
                 || defined( $prepared->{bound_i} )
-                || ( $op eq 'number.range' && defined( $prepared->{min_i} ) ) ) )
+                || ( $op eq 'number.range' && defined( $prepared->{min_i} ) ) )
+          )
         {
             my $flags = B::svref_2object( \$value )->FLAGS;
-            if (   ( ( $flags & B::SVf_POK() ) || ( $flags & B::SVf_IOK() ) )
+            if ( ( ( $flags & B::SVf_POK() ) || ( $flags & B::SVf_IOK() ) )
                 && "$value" =~ /\A-?(?:0|[1-9][0-9]{0,14})\z/ )
             {
                 my $blen = do { use bytes; length($value) };
@@ -736,18 +739,20 @@ sub evaluate {
                         return ( 1, undef );
                     }
                     if ( $op eq 'number.range' ) {
-                        my $ok =
-                          ( !exists( $test->{include_min} )
+                        my $ok = (
+                            !exists( $test->{include_min} )
                               || $test->{include_min}
-                              ? $iv >= $prepared->{min_i}
-                              : $iv > $prepared->{min_i} )
-                          && ( !exists( $test->{include_max} )
-                            || $test->{include_max}
-                            ? $iv <= $prepared->{max_i}
-                            : $iv < $prepared->{max_i} );
+                            ? $iv >= $prepared->{min_i}
+                            : $iv > $prepared->{min_i}
+                          )
+                          && (
+                            !exists( $test->{include_max} )
+                            || $test->{include_max} ? $iv <= $prepared->{max_i}
+                            : $iv < $prepared->{max_i}
+                          );
                         return ( $ok ? 1 : 0, $ok ? undef : 'numeric_range' );
                     }
-                    my $b  = $prepared->{bound_i};
+                    my $b = $prepared->{bound_i};
                     my $ok =
                         $op eq 'number.gt'  ? $iv > $b
                       : $op eq 'number.gte' ? $iv >= $b
@@ -809,12 +814,13 @@ sub evaluate {
         my $ok;
         if ( my $bi = $prepared->{bounds_int} ) {
             $ok =
-              ( !exists( $bi->{exact} ) || $cnt == $bi->{exact} )
+                 ( !exists( $bi->{exact} ) || $cnt == $bi->{exact} )
               && ( !exists( $bi->{min} ) || $cnt >= $bi->{min} )
               && ( !exists( $bi->{max} ) || $cnt <= $bi->{max} );
         }
         else {
-            $ok = _within( $prepared->{bounds}, Selecto::ExactMath->rational($cnt) );
+            $ok = _within( $prepared->{bounds},
+                Selecto::ExactMath->rational($cnt) );
         }
         return ( $ok ? 1 : 0, $ok ? undef : 'invalid_collection_count' );
     }
@@ -835,6 +841,7 @@ sub evaluate {
         my $ok = _within( $prepared->{bounds}, $total );
         return ( $ok, $ok ? undef : 'invalid_collection_sum' );
     }
+
     # Each part keeps its exact number beside it. Inside native write
     # preparation (after physical projection) a native float, as SQLite
     # returns a stored fractional decimal, is compared by the shortest
@@ -850,8 +857,11 @@ sub evaluate {
             return ( 0, 'missing_unique_field' ) unless $found;
             my $number;
             if ( kind($part) eq 'number' ) {
-                $number = number( $part, $limits, $work, 0 )
-                  // ( $NATIVE_DECIMALS ? _native_decimal( $part, $limits, $work ) : undef );
+                $number = number( $part, $limits, $work, 0 ) // (
+                    $NATIVE_DECIMALS
+                    ? _native_decimal( $part, $limits, $work )
+                    : undef
+                );
                 return ( 0, 'invalid_type' ) unless defined $number;
             }
             push @tuple, [ $part, $number ];
@@ -862,7 +872,8 @@ sub evaluate {
             for ( 0 .. $#tuple ) {
                 my ( $left, $right ) = ( $tuple[$_], $prior->[$_] );
                 $same &&=
-                  defined( $left->[1] ) && defined( $right->[1] )
+                     defined( $left->[1] )
+                  && defined( $right->[1] )
                   ? $left->[1]->bcmp( $right->[1] ) == 0
                   : equal( $left->[0], $right->[0], $limits, $work );
             }
@@ -919,14 +930,14 @@ sub _related_at {
 
 sub _related_number {
     my ( $value, $limits, $work, $path, $root ) = @_;
-    return undef
-      if !defined($value)
+    return
+         if !defined($value)
       || defined( reftype($value) )
       || JSON::PP::is_bool($value);
     my $flags = B::svref_2object( \$value )->FLAGS;
     unless ( ( $flags & B::SVf_POK() ) || ( $flags & B::SVf_IOK() ) ) {
-        return undef
-          unless $NATIVE_DECIMALS
+        return
+             unless $NATIVE_DECIMALS
           && ref($path) eq 'ARRAY'
           && @$path == 1
           && exists( $NATIVE_DECIMALS->{fields}{ $path->[0] } )
@@ -954,7 +965,7 @@ sub _native_decimal {
             last;
         }
     }
-    return undef unless defined $decimal;
+    return unless defined $decimal;
     spend(
         $limits, $work,
         do { use bytes; length($decimal) }

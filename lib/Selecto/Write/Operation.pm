@@ -125,8 +125,7 @@ sub enforce_query {
 sub _with_evidence {
     my ( $self, $evidence ) = @_;
     my $first = $self->snapshot->{query_enforcement};
-    $evidence =
-      Selecto::Write::QueryEnforcement->and_also( $first, $evidence )
+    $evidence = Selecto::Write::QueryEnforcement->and_also( $first, $evidence )
       if $first;
     return $self->_with( query_enforcement => $evidence );
 }

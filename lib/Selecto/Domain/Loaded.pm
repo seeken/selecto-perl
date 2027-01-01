@@ -3,7 +3,7 @@ package Selecto::Domain::Loaded;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed refaddr reftype);
+use Scalar::Util   qw(blessed refaddr reftype);
 use Selecto::Error ();
 
 # Only tie identities are public. The owned data is lexical, not a second

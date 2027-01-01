@@ -3,13 +3,13 @@ package Selecto::Domain::Check;
 use 5.034;
 use strict;
 use warnings;
-use Encode                      qw(encode);
-use JSON::PP                    ();
-use Scalar::Util                qw(blessed);
-use Selecto::Domain::V3::Decode ();
-use Selecto::Domain::V3::Check  ();
+use Encode                       qw(encode);
+use JSON::PP                     ();
+use Scalar::Util                 qw(blessed);
+use Selecto::Domain::V3::Decode  ();
+use Selecto::Domain::V3::Check   ();
 use Selecto::Domain::V3::Compile ();
-use Selecto::Error              ();
+use Selecto::Error               ();
 
 use constant MAX_BYTES  => Selecto::Domain::V3::Decode::MAX_BYTES;
 use constant MAX_DEPTH  => Selecto::Domain::V3::Decode::MAX_DEPTH;
@@ -50,10 +50,13 @@ sub _pointer_to_path {
 
 sub diagnostic {
     my ( $class, $finding, $severity ) = @_;
-    my $code    = $finding->{code};
-    my $pointer = defined( $finding->{pointer} )
+    my $code = $finding->{code};
+    my $pointer =
+      defined( $finding->{pointer} )
       ? $finding->{pointer}
-      : join( '', map { '/' . Selecto::Domain::V3::Decode::escape_pointer($_) } @{ $finding->{path} // [] } );
+      : join( '',
+        map { '/' . Selecto::Domain::V3::Decode::escape_pointer($_) }
+          @{ $finding->{path} // [] } );
     my $path = $finding->{path} // _pointer_to_path($pointer);
     return {
         code       => $code,
@@ -86,9 +89,17 @@ sub adapter_findings {
         1;
     } or do {
         my $err  = $@;
-        my $code = blessed($err) && $err->isa('Selecto::Error') ? $err->code : 'invalid_domain';
-        my $path = blessed($err) && $err->isa('Selecto::Error') ? ( $err->details->{path} // [] ) : [];
-        return [ { code => $code, path => $path, message => blessed($err) ? $err->message : "$err" } ];
+        my $code = blessed($err)
+          && $err->isa('Selecto::Error') ? $err->code : 'invalid_domain';
+        my $path = blessed($err)
+          && $err->isa('Selecto::Error') ? ( $err->details->{path} // [] ) : [];
+        return [
+            {
+                code    => $code,
+                path    => $path,
+                message => blessed($err) ? $err->message : "$err"
+            }
+        ];
     };
     return [];
 }
@@ -102,21 +113,33 @@ sub check {
     my $raw;
     if ( !@errors ) {
         $raw = Selecto::Domain::V3::Decode->decode($document);
-        my $ext_ok = eval { Selecto::Domain::V3::Compile->check_extensions($raw); 1 };
+        my $ext_ok =
+          eval { Selecto::Domain::V3::Compile->check_extensions($raw); 1 };
         if ( !$ext_ok ) {
             my $err = $@;
-            push @errors, {
-                code    => blessed($err) && $err->isa('Selecto::Error') ? $err->code : 'unsupported_feature',
-                pointer => blessed($err) && $err->isa('Selecto::Error') ? ( $err->details->{pointer} // '' ) : '',
-                message => blessed($err) && $err->isa('Selecto::Error') ? $err->message : "$err",
-            };
+            push @errors,
+              {
+                code => blessed($err)
+                  && $err->isa('Selecto::Error') ? $err->code
+                : 'unsupported_feature',
+                pointer => blessed($err)
+                  && $err->isa('Selecto::Error')
+                ? ( $err->details->{pointer} // '' )
+                : '',
+                message => blessed($err)
+                  && $err->isa('Selecto::Error') ? $err->message : "$err",
+              };
         }
         if ( $options{check_explorer} ) {
             push @errors, @{ Selecto::Domain::V3::Check->check_explorer($raw) };
         }
         if ( exists $options{others} ) {
-            my @others = ref( $options{others} ) eq 'ARRAY' ? @{ $options{others} } : ( $options{others} );
-            push @warnings, @{ Selecto::Domain::V3::Check->beside( $raw, @others ) };
+            my @others =
+              ref( $options{others} ) eq 'ARRAY'
+              ? @{ $options{others} }
+              : ( $options{others} );
+            push @warnings,
+              @{ Selecto::Domain::V3::Check->beside( $raw, @others ) };
         }
     }
 
@@ -126,17 +149,20 @@ sub check {
       : ();
 
     my $domain_name = $raw && _name( $raw->{name} ) ? "$raw->{name}" : undef;
-    my $valid       = ( @errors || @adapter_errors ) ? JSON::PP::false : JSON::PP::true;
-    my $result      = {
+    my $valid =
+      ( @errors || @adapter_errors ) ? JSON::PP::false : JSON::PP::true;
+    my $result = {
         valid          => $valid,
         domain         => $domain_name,
         schema_version => $raw ? 3 : undef,
-        errors         => [ map { $class->diagnostic( $_, 'error' ) } @errors ],
-        warnings       => [ map { $class->diagnostic( $_, 'warning' ) } @warnings ],
+        errors   => [ map { $class->diagnostic( $_, 'error' ) } @errors ],
+        warnings => [ map { $class->diagnostic( $_, 'warning' ) } @warnings ],
     };
-    $result->{adapter_errors} = [ map { $class->diagnostic( $_, 'error' ) } @adapter_errors ]
+    $result->{adapter_errors} =
+      [ map { $class->diagnostic( $_, 'error' ) } @adapter_errors ]
       if exists $options{adapter_config};
-    $result->{fingerprint} = $v3->{fingerprint} if $valid && defined $v3->{fingerprint};
+    $result->{fingerprint} = $v3->{fingerprint}
+      if $valid && defined $v3->{fingerprint};
     return $result;
 }
 

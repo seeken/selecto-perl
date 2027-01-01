@@ -8,7 +8,7 @@ my %HANDLES;
 
 # Dynamic state belongs to this call stack, never to a connection or engine.
 # host() leaves ACTIVE set: reentry must remember the original host hook.
-our ($ACTIVE, $HOST_HOOK);
+our ( $ACTIVE, $HOST_HOOK );
 
 # Counts calls to host code, which may change what was checked before them.
 our $HOST_CALLS = 0;
@@ -16,27 +16,32 @@ our $HOST_CALLS = 0;
 # Entry methods call this only when a hook is installed. The second call to
 # the real method sees no hook, so nested library calls do just their check.
 sub selecto {
-    my ($work, $handles) = (shift, shift);
+    my ( $work, $handles ) = ( shift, shift );
     local $HOST_HOOK = $ACTIVE ? $HOST_HOOK : $SIG{__DIE__};
-    local $ACTIVE = 1;
+    local $ACTIVE    = 1;
     local $SIG{__DIE__};
     my @paused = grep { $_->{paused} } values %HANDLES;
     _install($_) for @paused;
     my @scopes;
     my %seen;
+
     for my $dbh (@$handles) {
         next unless $dbh;
         my $key = refaddr($dbh);
         next if $seen{$key}++ || $HANDLES{$key};
-        my $scope = {dbh => $dbh};
+        my $scope = { dbh => $dbh };
         push @scopes, $scope if _install($scope);
     }
     return $work->(@_) unless @scopes || @paused;
-    local @HANDLES{map { refaddr($_->{dbh}) } @scopes} = @scopes;
-    return _finally($work, sub {
-        _restore($_) for @scopes, @paused;
-        $_->{paused} = 1 for @paused;
-    }, @_);
+    local @HANDLES{ map { refaddr( $_->{dbh} ) } @scopes } = @scopes;
+    return _finally(
+        $work,
+        sub {
+            _restore($_) for @scopes, @paused;
+            $_->{paused} = 1 for @paused;
+        },
+        @_
+    );
 }
 
 sub host {
@@ -47,14 +52,14 @@ sub host {
     return $work->(@_) unless @handles;
     _restore($_) for @handles;
     $_->{paused} = 1 for @handles;
-    return _finally($work, sub { _install($_) for @handles }, @_);
+    return _finally( $work, sub { _install($_) for @handles }, @_ );
 }
 
 # Library work handed to a host reenters Selecto when the host invokes it.
 sub library_callback {
     my ($work) = @_;
     return sub {
-        return selecto($work, [], @_) if $SIG{__DIE__};
+        return selecto( $work, [], @_ ) if $SIG{__DIE__};
         return $work->(@_);
     };
 }
@@ -63,10 +68,10 @@ sub library_callback {
 # cleanup explicitly on normal return so an interrupt there propagates normally;
 # the guard is only the exception-unwinding fallback.
 sub _finally {
-    my $work = shift;
+    my $work    = shift;
     my $cleanup = shift;
-    my $guard = bless {work => $cleanup}, 'Selecto::DieScope::Cleanup';
-    if (!defined wantarray) { $work->(@_); $guard->finish; return }
+    my $guard   = bless { work => $cleanup }, 'Selecto::DieScope::Cleanup';
+    if ( !defined wantarray ) { $work->(@_); $guard->finish; return }
     if (wantarray) { my @value = $work->(@_); $guard->finish; return @value }
     my $value = $work->(@_);
     $guard->finish;
@@ -76,17 +81,19 @@ sub _finally {
 sub _install {
     my ($scope) = @_;
     local $SIG{__DIE__};
-    my $dbh = $scope->{dbh};
+    my $dbh       = $scope->{dbh};
     my $installed = 0;
     for my $attribute (qw(Callbacks HandleError HandleSetErr)) {
         my $original = $scope->{original}{$attribute} = $dbh->{$attribute};
         next unless ref($original);
         next if ref($original) eq 'HASH' && !keys %$original;
-        my $wrapped = ref($original) eq 'HASH' ? _callbacks($original)
-            : ref($original) eq 'CODE' ? sub { host($original, @_) } : $original;
+        my $wrapped =
+            ref($original) eq 'HASH' ? _callbacks($original)
+          : ref($original) eq 'CODE' ? sub { host( $original, @_ ) }
+          :                            $original;
         $scope->{wrapped}{$attribute} = $wrapped;
-        $dbh->{$attribute} = $wrapped;
-        $installed = 1;
+        $dbh->{$attribute}            = $wrapped;
+        $installed                    = 1;
     }
     $scope->{paused} = 0;
     return $installed;
@@ -100,22 +107,26 @@ sub _restore {
         my $wrapped = $scope->{wrapped}{$attribute};
         next unless ref($wrapped);
         $dbh->{$attribute} = $scope->{original}{$attribute}
-            if ref($dbh->{$attribute}) && refaddr($dbh->{$attribute}) == refaddr($wrapped);
+          if ref( $dbh->{$attribute} )
+          && refaddr( $dbh->{$attribute} ) == refaddr($wrapped);
     }
 }
 
 sub _callbacks {
     my ($callbacks) = @_;
-    return { map {
-        my $value = $callbacks->{$_};
-        $_ => ref($value) eq 'CODE' ? sub { host($value, @_) }
-          : ref($value) eq 'HASH' ? _callbacks($value) : $value
-    } keys %$callbacks };
+    return {
+        map {
+            my $value = $callbacks->{$_};
+            $_ => ref($value) eq 'CODE' ? sub { host( $value, @_ ) }
+              : ref($value) eq 'HASH' ? _callbacks($value)
+              : $value
+        } keys %$callbacks
+    };
 }
 
 package Selecto::DieScope::Cleanup;
-sub finish { my $work = delete $_[0]{work}; $work->() if $work }
-sub DESTROY { local $@; $_[0]->finish }
+sub finish  { my $work = delete $_[0]{work}; $work->() if $work }
+sub DESTROY { local $@;                      $_[0]->finish }
 
 1;
 

@@ -3,10 +3,10 @@ package Selecto::Retarget;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util   qw(blessed);
-use Storable       qw(dclone);
+use Scalar::Util          qw(blessed);
+use Storable              qw(dclone);
 use Selecto::TenantLimits ();
-use Selecto::Error ();
+use Selecto::Error        ();
 
 # Retarget moves a query's row grain from the domain root to the relation at
 # an association path. The query's earlier predicate becomes the context: an
@@ -110,8 +110,8 @@ sub target_domain {
     # of the root, which the context selects under the root's own limits.
     return Selecto::TenantLimits->bind_source(
         $domain, $relation_domain,
-        own    => 1,
-        label  => "retarget to $target->{path}",
+        own   => 1,
+        label => "retarget to $target->{path}",
         %options,
         target => 1
     );
@@ -128,7 +128,7 @@ sub relation_domain {
     my $tables    = $domain->{v3_tables} // {};
     my $queryable = $association->queryable;
     if ( defined($queryable) && ref( $tables->{$queryable} ) eq 'HASH' ) {
-        my $v3_doc = $domain->as_document;
+        my $v3_doc     = $domain->as_document;
         my $target_tbl = $tables->{$queryable};
 
         # Build a clean Domain v3 document rooted at the target table.
@@ -136,22 +136,28 @@ sub relation_domain {
             my ($t) = @_;
             my %out = (
                 source_table => $t->{source_table},
-                primary_key  => Selecto::Domain::V3::Decode->copy( $t->{primary_key} ),
-                rows         => Selecto::Domain::V3::Decode->copy( $t->{rows} ),
-                columns      => Selecto::Domain::V3::Decode->copy( $t->{columns} ),
+                primary_key  =>
+                  Selecto::Domain::V3::Decode->copy( $t->{primary_key} ),
+                rows    => Selecto::Domain::V3::Decode->copy( $t->{rows} ),
+                columns => Selecto::Domain::V3::Decode->copy( $t->{columns} ),
             );
-            $out{field_order} = Selecto::Domain::V3::Decode->copy( $t->{field_order} )
+            $out{field_order} =
+              Selecto::Domain::V3::Decode->copy( $t->{field_order} )
               if ref( $t->{field_order} ) eq 'ARRAY';
-            if ( ref( $t->{associations} ) eq 'HASH' && keys %{ $t->{associations} } ) {
+            if ( ref( $t->{associations} ) eq 'HASH'
+                && keys %{ $t->{associations} } )
+            {
                 my %assocs;
                 for my $aname ( sort keys %{ $t->{associations} } ) {
-                    my $a = $t->{associations}{$aname};
-                    my %ac = %{ Selecto::Domain::V3::Decode->copy($a) };
+                    my $a     = $t->{associations}{$aname};
+                    my %ac    = %{ Selecto::Domain::V3::Decode->copy($a) };
                     my $to_sn = delete $ac{to_schema};
                     delete $ac{to_id};
                     delete $ac{associations};
                     $ac{to} = $to_sn;
-                    if ( ref( $ac{through} ) eq 'HASH' && defined $ac{through}{schema_name} ) {
+                    if ( ref( $ac{through} ) eq 'HASH'
+                        && defined $ac{through}{schema_name} )
+                    {
                         $ac{through}{schema} = delete $ac{through}{schema_name};
                     }
                     $assocs{$aname} = \%ac;
@@ -162,6 +168,7 @@ sub relation_domain {
         };
 
         my $root_spec = $build_table->($target_tbl);
+
         # An owned target table becomes shared/tenanted from the context's rows
         my $owned_to_shared = 0;
         if ( !ref( $root_spec->{rows} ) && $root_spec->{rows} eq 'owned' ) {
@@ -175,14 +182,22 @@ sub relation_domain {
             my $t = $tables->{$sn};
             if ( $t->{is_derived} ) {
                 my %dt = (
-                    primary_key => Selecto::Domain::V3::Decode->copy( $t->{primary_key} ),
-                    columns     => Selecto::Domain::V3::Decode->copy( $t->{columns} ),
+                    primary_key =>
+                      Selecto::Domain::V3::Decode->copy( $t->{primary_key} ),
+                    columns =>
+                      Selecto::Domain::V3::Decode->copy( $t->{columns} ),
                 );
-                $dt{rows}    = Selecto::Domain::V3::Decode->copy( $t->{rows} )
+                $dt{rows} = Selecto::Domain::V3::Decode->copy( $t->{rows} )
                   unless ( $t->{derived}{kind} // '' ) eq 'values';
-                $dt{query}   = Selecto::Domain::V3::Decode->copy( $t->{derived}{query} )   if defined $t->{derived}{query};
-                $dt{values}  = Selecto::Domain::V3::Decode->copy( $t->{derived}{values} )  if defined $t->{derived}{values};
-                $dt{entries} = Selecto::Domain::V3::Decode->copy( $t->{derived}{entries} ) if defined $t->{derived}{entries};
+                $dt{query} =
+                  Selecto::Domain::V3::Decode->copy( $t->{derived}{query} )
+                  if defined $t->{derived}{query};
+                $dt{values} =
+                  Selecto::Domain::V3::Decode->copy( $t->{derived}{values} )
+                  if defined $t->{derived}{values};
+                $dt{entries} =
+                  Selecto::Domain::V3::Decode->copy( $t->{derived}{entries} )
+                  if defined $t->{derived}{entries};
                 $schemas{$sn} = \%dt;
             }
             else {
@@ -196,12 +211,17 @@ sub relation_domain {
         my %reachable;
         my @bfs = ($root_spec);
         while ( my $cur = shift @bfs ) {
-            my $assocs = ref( $cur->{associations} ) eq 'HASH' ? $cur->{associations} : {};
+            my $assocs =
+              ref( $cur->{associations} ) eq 'HASH' ? $cur->{associations} : {};
             for my $a ( values %$assocs ) {
                 next unless ref($a) eq 'HASH';
                 for my $ref_sn (
                     $a->{to},
-                    ( ref( $a->{through} ) eq 'HASH' ? $a->{through}{schema} : () )
+                    (
+                        ref( $a->{through} ) eq 'HASH'
+                        ? $a->{through}{schema}
+                        : ()
+                    )
                   )
                 {
                     next unless defined($ref_sn) && !ref($ref_sn);
@@ -215,23 +235,33 @@ sub relation_domain {
                 }
             }
         }
-        %schemas = map { exists( $schemas{$_} ) ? ( $_ => $schemas{$_} ) : () } keys %reachable;
+        %schemas = map { exists( $schemas{$_} ) ? ( $_ => $schemas{$_} ) : () }
+          keys %reachable;
 
         my %owned_turned_shared;
         if ($owned_to_shared) {
-            # Owned children under an owned target also become shared during retargeting
-            # so Check.pm does not reject shared-parent -> owned-child or owned-child -> tenant.
+
+# Owned children under an owned target also become shared during retargeting
+# so Check.pm does not reject shared-parent -> owned-child or owned-child -> tenant.
             $owned_turned_shared{source} = 1;
             my @queue = ($root_spec);
             my %visited;
             while ( my $cur = shift @queue ) {
-                my $assocs = ref( $cur->{associations} ) eq 'HASH' ? $cur->{associations} : {};
+                my $assocs =
+                  ref( $cur->{associations} ) eq 'HASH'
+                  ? $cur->{associations}
+                  : {};
                 for my $a ( values %$assocs ) {
-                    next unless ref($a) eq 'HASH' && Selecto::Domain::V3::Decode::is_bool( $a->{owned} ) && ${ $a->{owned} };
+                    next
+                      unless ref($a) eq 'HASH'
+                      && Selecto::Domain::V3::Decode::is_bool( $a->{owned} )
+                      && ${ $a->{owned} };
                     my $child_sn = $a->{to} // next;
                     next if $visited{$child_sn}++;
                     my $child_tbl = $schemas{$child_sn} // next;
-                    if ( !ref( $child_tbl->{rows} ) && ( $child_tbl->{rows} // '' ) eq 'owned' ) {
+                    if ( !ref( $child_tbl->{rows} )
+                        && ( $child_tbl->{rows} // '' ) eq 'owned' )
+                    {
                         $child_tbl->{rows} = 'shared';
                         $owned_turned_shared{$child_sn} = 1;
                         push @queue, $child_tbl;
@@ -246,19 +276,36 @@ sub relation_domain {
             source         => $root_spec,
             ( keys(%schemas) ? ( schemas => \%schemas ) : () ),
             (
-                ref( $v3_doc->{capabilities} ) eq 'HASH' && keys %{ $v3_doc->{capabilities} }
-                ? ( capabilities => Selecto::Domain::V3::Decode->copy( $v3_doc->{capabilities} ) )
+                ref( $v3_doc->{capabilities} ) eq 'HASH'
+                  && keys %{ $v3_doc->{capabilities} }
+                ? (
+                    capabilities => Selecto::Domain::V3::Decode->copy(
+                        $v3_doc->{capabilities}
+                    )
+                  )
                 : ()
             ),
-            ( $domain->all_tenants && ref( $root_spec->{rows} ) eq 'HASH' ? ( tenants => 'all' ) : () ),
+            (
+                $domain->all_tenants
+                  && ref( $root_spec->{rows} ) eq 'HASH' ? ( tenants => 'all' )
+                : ()
+            ),
         );
 
         my @nested_hidden;
-        for my $hp ( @{ ref( $v3_doc->{hidden_paths} ) eq 'ARRAY' ? $v3_doc->{hidden_paths} : [] } ) {
-            next unless defined($hp) && !ref($hp) && index( $hp, "$path." ) == 0;
+        for my $hp (
+            @{
+                ref( $v3_doc->{hidden_paths} ) eq 'ARRAY'
+                ? $v3_doc->{hidden_paths}
+                : []
+            }
+          )
+        {
+            next
+              unless defined($hp) && !ref($hp) && index( $hp, "$path." ) == 0;
             my $rel_path = substr( $hp, length($path) + 1 );
             if ( index( $rel_path, '.' ) < 0 ) {
-                if ( ref( $root_spec->{columns} ) eq 'HASH'
+                if (   ref( $root_spec->{columns} ) eq 'HASH'
                     && ref( $root_spec->{columns}{$rel_path} ) eq 'HASH' )
                 {
                     $root_spec->{columns}{$rel_path}{hidden} = JSON::PP::true;
@@ -271,7 +318,8 @@ sub relation_domain {
         $document{hidden_paths} = \@nested_hidden if @nested_hidden;
 
         local $Selecto::Domain::DERIVED_TENANT_FAMILY = $domain->tenant_family;
-        local $Selecto::Domain::V3::Check::RETARGET_OWNED_ROOT = $owned_to_shared ? \%owned_turned_shared : 0;
+        local $Selecto::Domain::V3::Check::RETARGET_OWNED_ROOT =
+          $owned_to_shared ? \%owned_turned_shared : 0;
         my $parsed = Selecto::Domain->_parse_part( \%document );
         if ( $owned_to_shared && !$domain->all_tenants ) {
             $parsed = $parsed->_with_metadata( all_tenants => 0 );
@@ -284,9 +332,14 @@ sub relation_domain {
     }
 
     my $fallback = Selecto::Domain->new(
-        name        => $domain->name,
-        table       => $association->table,
-        rows        => $association->target_shared ? 'shared' : ( keys( %{ $association->target_scopes } ) ? $association->target_scopes : 'shared' ),
+        name  => $domain->name,
+        table => $association->table,
+        rows  => $association->target_shared ? 'shared'
+        : (
+            keys( %{ $association->target_scopes } )
+            ? $association->target_scopes
+            : 'shared'
+        ),
         fields      => $association->fields,
         primary_key => $target->{primary_key},
     );
@@ -312,7 +365,8 @@ sub reroot_query {
       if @{ $query->groups };
     $out = $out->order_by( _reroot_expression( $_->[0], $path ), $_->[1] )
       for @{ $query->orders };
-    $out = $out->_with_joined( map { _reroot_expression( $_, $path ) }
+    $out =
+      $out->_with_joined( map { _reroot_expression( $_, $path ) }
           @{ $query->_joined } )
       if @{ $query->_joined };
     return $out;

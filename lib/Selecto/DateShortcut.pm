@@ -238,7 +238,9 @@ sub day_start_instant {
 sub first_midnight {
     my ( $class, $date, $timezone ) = @_;
     return undef
-      if !defined($date) || ref($date) || uc("$timezone") eq 'UTC'
+      if !defined($date)
+      || ref($date)
+      || uc("$timezone") eq 'UTC'
       || $date !~ /\A(\d{4})-(\d{2})-(\d{2})\z/;
     my ( $year, $month, $day ) = ( $1, $2, $3 );
     require DateTime;
@@ -256,7 +258,7 @@ sub first_midnight {
       if DateTime->from_epoch(
         epoch     => $midnight->epoch - 1,
         time_zone => "$timezone"
-    )->ymd ne $date;
+      )->ymd ne $date;
     return $class->day_start_instant( $date, $timezone );
 }
 

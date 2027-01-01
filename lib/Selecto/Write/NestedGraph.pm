@@ -111,7 +111,8 @@ sub nested {
 sub _relationship_key {
     my ( $contract, $key ) = @_;
     return 0 unless exists $contract->{relationships}{$key};
-    my $source = ref( $contract->{source} ) eq 'HASH' ? $contract->{source} : {};
+    my $source =
+      ref( $contract->{source} ) eq 'HASH' ? $contract->{source} : {};
     return 0
       if ref( $source->{columns} ) eq 'HASH' && exists $source->{columns}{$key};
     return 1;
@@ -119,7 +120,7 @@ sub _relationship_key {
 
 sub _primary {
     my ( $domain, $path ) = @_;
-    my $key = $domain->{source}{primary_key} // $domain->{primary_key} // 'id';
+    my $key  = $domain->{source}{primary_key} // $domain->{primary_key} // 'id';
     my @keys = ref($key) eq 'ARRAY' ? @$key : ($key);
     my %seen;
     _fail( 'invalid_graph', 'nested domain must declare a usable primary key',
@@ -132,23 +133,32 @@ sub _primary {
 # remaining key columns in its declared order, independent of PK order.
 sub _bindings {
     my ( $parent, $child, $spec, $from, $path ) = @_;
-    my @keys = _primary( $parent, $path );
+    my @keys   = _primary( $parent, $path );
     my $scopes = $parent->{source}{scopes} // {};
-    my $below  = $child->{source}{scopes} // {};
-    my %paired = map { $scopes->{$_} => 1 } grep { exists $below->{$_} } keys %$scopes;
+    my $below  = $child->{source}{scopes}  // {};
+    my %paired =
+      map { $scopes->{$_} => 1 } grep { exists $below->{$_} } keys %$scopes;
     @keys = grep { !$paired{$_} } @keys if @keys > 1;
-    my $owner = $spec->{parent_key} // \@keys;
-    my $foreign = $spec->{child_key} // $spec->{foreign_key};
-    my @owners = ref($owner) eq 'ARRAY' ? @$owner : ($owner);
-    my @fields = ref($foreign) eq 'ARRAY' ? @$foreign : ($foreign);
+    my $owner   = $spec->{parent_key} // \@keys;
+    my $foreign = $spec->{child_key}  // $spec->{foreign_key};
+    my @owners  = ref($owner) eq 'ARRAY'   ? @$owner   : ($owner);
+    my @fields  = ref($foreign) eq 'ARRAY' ? @$foreign : ($foreign);
     my %seen;
     my %wanted = map { $_ => 1 } @keys;
-    _fail( 'invalid_graph', 'nested relationship must bind the parent primary key', $path )
-      unless @owners && @owners == @keys && @owners == @fields
+    _fail( 'invalid_graph',
+        'nested relationship must bind the parent primary key', $path )
+      unless @owners
+      && @owners == @keys
+      && @owners == @fields
       && !grep { !_id($_) || !delete $wanted{$_} } @owners;
-    _fail( 'invalid_graph', 'nested relationship must declare an existing child_key', $path )
-      if grep { !_id($_) || $seen{$_}++ || !exists $child->{source}{columns}{$_} } @fields;
-    return [ map { +{ from => $from, key => $owners[$_], field => $fields[$_] } } 0 .. $#owners ];
+    _fail( 'invalid_graph',
+        'nested relationship must declare an existing child_key', $path )
+      if
+      grep { !_id($_) || $seen{$_}++ || !exists $child->{source}{columns}{$_} }
+      @fields;
+    return [
+        map { +{ from => $from, key => $owners[$_], field => $fields[$_] } }
+          0 .. $#owners ];
 }
 
 sub _operation {
@@ -181,7 +191,8 @@ sub _mode {
 sub _deletes_missing {
     my ($spec) = @_;
     my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
-    return ( $write->{omission} // '' ) eq 'delete_missing' || _true( $spec->{delete_missing} );
+    return ( $write->{omission} // '' ) eq 'delete_missing'
+      || _true( $spec->{delete_missing} );
 }
 
 sub _allowed {
@@ -295,10 +306,11 @@ sub _entries {
         _fail( 'invalid_graph',
             'nested payload has invalid collection cardinality', $path )
           unless ref($values) eq 'ARRAY';
-        my $min = $write->{min_items} // $spec->{min_items}
-          // 0;
+        my $min = $write->{min_items} // $spec->{min_items} // 0;
         $min = 1
-          if Selecto::Write::Policy->relationship_required($spec) && !ref($min) && $min eq '0';
+          if Selecto::Write::Policy->relationship_required($spec)
+          && !ref($min)
+          && $min eq '0';
         my $max = $write->{max_items} // $spec->{max_items}
           // ( $spec->{cardinality} eq 'one' ? 1 : undef );
         _fail( 'invalid_graph', 'nested relationship item bounds are invalid',
@@ -312,7 +324,9 @@ sub _entries {
             'nested relationship violates its item bounds',
             $path,
             { minimum => $min, maximum => $max, actual => scalar @$values }
-        ) if ($parent_type eq 'insert') && (@$values < $min || defined($max) && @$values > $max);
+          )
+          if ( $parent_type eq 'insert' )
+          && ( @$values < $min || defined($max) && @$values > $max );
         @entries = map {
             _entry( $mode eq 'full_set' ? 'auto' : 'create', $_, $spec, $path )
         } @$values;
@@ -348,8 +362,10 @@ sub _entries {
           ( _entry( $op, @ops ? $payload->{$op} : $payload, $spec, $path ) );
     }
     Selecto::Write::Limits->check_row_bounds(
-        $spec, \@entries,
-        $parent_type eq 'insert' || $mode eq 'full_set' && _deletes_missing($spec),
+        $spec,
+        \@entries,
+        $parent_type eq 'insert'
+          || $mode eq 'full_set' && _deletes_missing($spec),
         sub { _fail( 'invalid_graph', $_[0], $path, $_[1] // {} ) }
     );
     my %seen;
@@ -442,7 +458,8 @@ sub _validation {
       unless ref($unique) eq 'ARRAY' && !grep { !_id($_) } @$unique;
     my @unique_groups;
     push @unique_groups, $unique if @$unique;
-    my $v3_unique = $spec->{unique_by} // ( ref( $spec->{write} ) eq 'HASH' ? $spec->{write}{unique_by} : undef );
+    my $v3_unique = $spec->{unique_by} // (
+        ref( $spec->{write} ) eq 'HASH' ? $spec->{write}{unique_by} : undef );
     if ( ref($v3_unique) eq 'ARRAY' ) {
         for my $grp (@$v3_unique) {
             push @unique_groups, $grp if ref($grp) eq 'ARRAY' && @$grp;
@@ -508,7 +525,7 @@ sub _policy {
       unless Selecto::Write::Limits->writes_rows( $spec, \&_true,
         ref( $spec->{write} ) eq 'HASH' ? $spec->{write}{modes} : undef );
     my $owner       = $spec->{ownership} // '';
-    my $composition = $owner eq 'owned' || $owner eq 'composition';
+    my $composition = $owner eq 'owned'     || $owner eq 'composition';
     my $link        = $owner eq 'join_only' || $owner eq 'join_association';
     _fail(
         'write_operation_not_enabled',
@@ -536,11 +553,17 @@ sub _relationships {
     _fail( 'invalid_graph', 'nested write exceeds maximum relationship depth',
         $parent_path )
       if $depth > 32;
-    if ($parent_type eq 'insert') {
-        Selecto::Write::Policy->flat_relationships({relationships=>{
-            map { $_ => $contract->{relationships}{$_} }
-            grep { !exists $nested->{$_} } keys %{ $contract->{relationships} // {} }
-        }}, $parent_type);
+    if ( $parent_type eq 'insert' ) {
+        Selecto::Write::Policy->flat_relationships(
+            {
+                relationships => {
+                    map  { $_ => $contract->{relationships}{$_} }
+                    grep { !exists $nested->{$_} }
+                      keys %{ $contract->{relationships} // {} }
+                }
+            },
+            $parent_type
+        );
     }
     for my $relationship ( sort keys %$nested ) {
         my $path_bytes = do { use bytes; length($relationship) };
@@ -562,7 +585,8 @@ sub _relationships {
             'nested relationship requires complete child domain', $path )
           unless ref($domain) eq 'HASH';
         my $child_contract = Selecto::Domain::WriteContract->compile($domain);
-        my $bindings = _bindings( $contract, $child_contract, $spec, $parent_id, $path );
+        my $bindings =
+          _bindings( $contract, $child_contract, $spec, $parent_id, $path );
         my @child_keys = map { $_->{field} } @$bindings;
         my $fields = $spec->{identity_fields} // [ _primary( $domain, $path ) ];
         _fail( 'invalid_graph', 'nested identity fields are invalid', $path )
@@ -593,7 +617,8 @@ sub _relationships {
         my $delete_missing = $strategy eq 'sync'
           && ( ( $write->{omission} // '' ) eq 'delete_missing'
             || _true( $spec->{delete_missing} ) );
-        my $reject_missing = $strategy eq 'sync'
+        my $reject_missing =
+             $strategy eq 'sync'
           && !$delete_missing
           && ( ( $write->{omission} // '' ) eq 'reject_missing'
             || ( $spec->{omission} // '' ) eq 'reject_missing' );
@@ -660,32 +685,48 @@ sub _relationships {
                     _fail( 'invalid_graph',
                         'nested update requires writable scalar changes',
                         $row_path )
-                      unless keys %$values || ( $strategy eq 'sync' && $semantic eq 'auto' );
+                      unless keys %$values
+                      || ( $strategy eq 'sync' && $semantic eq 'auto' );
                 }
             }
-            my $sync_keep_only = ( $strategy eq 'sync' && $semantic eq 'auto' && $type eq 'update' && !keys %$values ) ? 1 : 0;
+            my $sync_keep_only =
+              (      $strategy eq 'sync'
+                  && $semantic eq 'auto'
+                  && $type eq 'update'
+                  && !keys %$values ) ? 1 : 0;
             my $sync_auto_insert;
-            if (   $strategy eq 'sync'
+            if (
+                   $strategy eq 'sync'
                 && $semantic eq 'auto'
                 && $type eq 'update'
                 && $allowed->{create}
-                && !grep { !_true( ( $child_contract->{fields}{$_} // {} )->{insertable} ) } @$fields )
+                && !grep {
+                    !_true(
+                        ( $child_contract->{fields}{$_} // {} )->{insertable} )
+                } @$fields
+              )
             {
                 my $ins_op =
                   Selecto::Write::Operation->new($domain)
                   ->operation( 'insert', $flat )
                   ->filters( [] );
                 my $ins_compiled = eval {
-                    Selecto::Write::PortableCommand->_with_graph_bound_fields(\@child_keys, sub {
-                        Selecto::Write::PortableCommand->compile_flat(
-                            $ins_op, %{ $state->{options} }, context => $state->{context}
-                        );
-                    });
+                    Selecto::Write::PortableCommand->_with_graph_bound_fields(
+                        \@child_keys,
+                        sub {
+                            Selecto::Write::PortableCommand->compile_flat(
+                                $ins_op,
+                                %{ $state->{options} },
+                                context => $state->{context}
+                            );
+                        }
+                    );
                 };
                 if ($ins_compiled) {
                     $sync_auto_insert = {
-                        assignments        => $ins_compiled->{command}->assignments,
-                        foreign_key_guards => $ins_compiled->{command}->metadata->{foreign_key_guards},
+                        assignments => $ins_compiled->{command}->assignments,
+                        foreign_key_guards => $ins_compiled->{command}
+                          ->metadata->{foreign_key_guards},
                     };
                 }
             }
@@ -707,11 +748,17 @@ sub _relationships {
               Selecto::Write::Operation->new($domain)
               ->operation( $type, $values )
               ->filters($filters);
-            my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields(\@child_keys, sub {
-                Selecto::Write::PortableCommand->compile_flat(
-                    $op, %{ $state->{options} }, context => $state->{context}
-                );
-            });
+            my $compiled =
+              Selecto::Write::PortableCommand->_with_graph_bound_fields(
+                \@child_keys,
+                sub {
+                    Selecto::Write::PortableCommand->compile_flat(
+                        $op,
+                        %{ $state->{options} },
+                        context => $state->{context}
+                    );
+                }
+              );
             _fail( 'tenant_mismatch',
                 'nested child context differs from root context', $row_path )
               unless _json( $compiled->{context} ) eq
@@ -780,7 +827,11 @@ sub _relationships {
                 parent       => $parent_id,
                 relationship => $relationship,
                 nodes        => \@children,
-                ( $delete_missing ? ( delete_missing => 1 ) : ( reject_missing => 1 ) ),
+                (
+                    $delete_missing
+                    ? ( delete_missing => 1 )
+                    : ( reject_missing => 1 )
+                ),
             };
             $state->{budget}
               ->check_tree( $set, label => 'cumulative owned sets' );
@@ -825,10 +876,13 @@ sub _compile {
     _fail( 'invalid_graph',
         'nested root update requires writable scalar changes', [] )
       if $snapshot->{type} eq 'update' && !keys %$flat;
-    my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields([], sub {
-        Selecto::Write::PortableCommand->compile_flat(
-            _operation( $operation, $snapshot, $flat ), %$admitted );
-    });
+    my $compiled = Selecto::Write::PortableCommand->_with_graph_bound_fields(
+        [],
+        sub {
+            Selecto::Write::PortableCommand->compile_flat(
+                _operation( $operation, $snapshot, $flat ), %$admitted );
+        }
+    );
     my @keys  = _primary( $contract, [] );
     my $root  = $compiled->{command};
     my $state = {
@@ -914,6 +968,7 @@ sub _compile_delta {
     my $contract = Selecto::Domain::WriteContract->compile($domain);
     my @keys     = _primary( $contract, [] );
     my %nested;
+
     for my $name ( keys %$deltas ) {
         my $spec = $contract->{relationships}{$name};
         _fail( 'invalid_graph', 'nested delta names no relationship', [$name] )
@@ -924,7 +979,7 @@ sub _compile_delta {
     }
     my $snapshot = Selecto::Write::Operation::snapshot(
         Selecto::Write::Operation->new($domain)->update( {} ) );
-    my $ctx_opts = { %$plain };
+    my $ctx_opts = {%$plain};
     delete $ctx_opts->{capabilities};
     my $state = {
         nodes => [

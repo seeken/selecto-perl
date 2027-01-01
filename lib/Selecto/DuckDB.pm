@@ -21,9 +21,8 @@ sub _stop_extension_downloads {
     return unless eval { $dbh->isa('DBI::db') };
     return if $dbh->{private_selecto_no_extension_downloads};
     local $dbh->{PrintError} = 0;
-    my $off = eval {
-        defined $dbh->do('SET autoinstall_known_extensions = false');
-    };
+    my $off =
+      eval { defined $dbh->do('SET autoinstall_known_extensions = false'); };
     if ( !$off ) {
         my $error = $@;
         die $error if defined blessed($error);
@@ -37,10 +36,11 @@ q{SELECT CAST(current_setting('autoinstall_known_extensions') AS VARCHAR)}
         my $failed = $@;
         die $failed if defined blessed($failed);
 
-        # The statement itself says so in a failed transaction, and runs nothing.
+       # The statement itself says so in a failed transaction, and runs nothing.
         return if "$failed" =~ /Current transaction is aborted/;
-        Selecto::Error->throw( 'invalid_connection',
-"DuckDB's automatic download of extensions could not be turned off",
+        Selecto::Error->throw(
+            'invalid_connection',
+            "DuckDB's automatic download of extensions could not be turned off",
             { setting => 'autoinstall_known_extensions' }
         ) unless defined($on) && lc("$on") eq 'false';
     }
@@ -93,7 +93,8 @@ sub _days_between_sql {
 }
 
 sub supports {
-    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&supports,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
     return
@@ -456,7 +457,7 @@ my $REFUSED_SCALE = _refusal_sql( 'decimal_scale',
 
 sub _exact_identity_compare { return 1; }
 
-sub _spelling_sql { return "(CAST($_[1] AS VARCHAR) COLLATE posix)"; }
+sub _spelling_sql       { return "(CAST($_[1] AS VARCHAR) COLLATE posix)"; }
 sub _identity_bytes_sql { return "encode(CAST($_[1] AS VARCHAR))"; }
 sub _exact_text_sql     { return "decode(encode(CAST($_[1] AS VARCHAR)))"; }
 
@@ -472,19 +473,27 @@ sub _conflict_guards_in_clause { return 0; }
 
 sub _compile_foreign_key_guards {
     my ( $self, $command, $params ) = @_;
-    my @sql = grep { defined } $self->SUPER::_compile_foreign_key_guards( $command, $params );
+    my @sql = grep { defined }
+      $self->SUPER::_compile_foreign_key_guards( $command, $params );
     if ( $command->operation eq 'upsert'
-        && grep { ref($_) eq 'HASH' && $_->{conflict} } @{ $command->foreign_key_guards } )
+        && grep { ref($_) eq 'HASH' && $_->{conflict} }
+        @{ $command->foreign_key_guards } )
     {
         my $row    = $self->_sql_name('selecto_stored');
         my $values = $command->assignments;
         my @found  = map {
-            "$row." . $self->_sql_name( Selecto::Identifier::checked($_) ) . ' = '
-              . $self->_compile_assignment_value( $values->{$_}, $params, 'upsert', 1 );
+                "$row."
+              . $self->_sql_name( Selecto::Identifier::checked($_) ) . ' = '
+              . $self->_compile_assignment_value( $values->{$_}, $params,
+                'upsert', 1 );
         } @{ $command->metadata->{conflict_target} };
-        my $table = $self->_relation_sql( undef, Selecto::Identifier::checked( $command->relation ) );
-        push @sql, "NOT EXISTS (SELECT 1 FROM $table AS $row WHERE " . join( ' AND ', @found )
-          . ' AND NOT (' . $self->_compile_conflict_guards( $command, $row, $params ) . '))';
+        my $table = $self->_relation_sql( undef,
+            Selecto::Identifier::checked( $command->relation ) );
+        push @sql,
+            "NOT EXISTS (SELECT 1 FROM $table AS $row WHERE "
+          . join( ' AND ', @found )
+          . ' AND NOT ('
+          . $self->_compile_conflict_guards( $command, $row, $params ) . '))';
     }
     return @sql ? join( ' AND ', @sql ) : undef;
 }
@@ -891,7 +900,7 @@ sub _identity_predicate_sql {
     my $kind = $expression->kind;
     my $text_match =
       $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ? 1 : 0;
-    return undef
+    return
       unless $text_match || $kind =~ /\A(?:eq|ne|in|gt|gte|lt|lte|between)\z/;
     my $host =
       (      $self->{_selecto_host_conjuncts}
@@ -917,7 +926,7 @@ sub _identity_predicate_sql {
       && $arguments->[1]->kind eq 'field';
 
     # An instant has no spelling to keep: it is compared as by any filter.
-    return undef if !$text_match && $self->_holds_instant( $domain, $subject );
+    return if !$text_match && $self->_holds_instant( $domain, $subject );
     my $declared = $self->_declared_type( $domain, $subject );
     local $self->{_selecto_declared_integer} =
          defined($declared)
@@ -941,7 +950,7 @@ sub _identity_predicate_sql {
     };
     if ( $kind eq 'in' ) {
         my ( $left, $values ) = @$arguments;
-        return undef
+        return
           unless ref($values) eq 'ARRAY'
           && $self->_identity_operand( $domain, $left, $host );
         return $self->_identity_values_sql(
@@ -950,13 +959,13 @@ sub _identity_predicate_sql {
     }
     if ( $kind eq 'between' ) {
         my ( $operand, $low, $high ) = @$arguments;
-        return undef
+        return
           unless $self->_identity_operand( $domain, $operand, $host );
         my $type   = $self->_declared_type( $domain, $operand );
         my $column = $self->_compile_expression( $domain, $operand, $params );
         my @bounds = map { $literal->($_) ? $_->arguments->[0] : $_ } $low,
           $high;
-        return undef if grep { ref($_) } @bounds;
+        return if grep { ref($_) } @bounds;
         return '('
           . $self->_identity_range_sql( $column, '>=', $bounds[0], $type,
             $params )
@@ -967,7 +976,7 @@ sub _identity_predicate_sql {
     my ( $left, $right ) = @$arguments;
     my ( $left_identity, $right_identity ) =
       map { $self->_identity_operand( $domain, $_, $host ) } $left, $right;
-    return undef unless $left_identity || $right_identity;
+    return unless $left_identity || $right_identity;
     if ( $kind eq 'eq' || $kind eq 'ne' ) {
         my $sql;
         if ( $field->($left) && $field->($right) ) {
@@ -980,7 +989,7 @@ sub _identity_predicate_sql {
             my ( $operand, $value ) =
                 $literal->($right) ? ( $left,  $right )
               : $literal->($left)  ? ( $right, $left )
-              :                      return undef;
+              :                      return;
             $sql = $self->_identity_values_sql(
                 $self->_compile_expression( $domain, $operand, $params ),
                 [ $value->arguments->[0] ],
@@ -994,8 +1003,8 @@ sub _identity_predicate_sql {
     my ( $operand, $value, $operator ) =
         $literal->($right) ? ( $left,  $right, $kind )
       : $literal->($left)  ? ( $right, $left,  $FLIP{$kind} )
-      :                      return undef;
-    return undef unless $field->($operand);
+      :                      return;
+    return unless $field->($operand);
     return $self->_identity_range_sql(
         $self->_compile_expression( $domain, $operand, $params ),
         $RANGE{$operator},
@@ -1256,7 +1265,8 @@ sub _refusal_error {
 }
 
 sub normalize_error {
-    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&normalize_error,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
@@ -1274,7 +1284,7 @@ sub normalize_error {
     if ( $type =~ /\A(?:Constraint|TransactionContext|)\z/ ) {
         return $self->_unique_violation( $self->_duplicate_key_fields($1) )
           if $message =~
-/\ADuplicate key "(.*)" violates (?:unique|primary key) constraint/is;
+          /\ADuplicate key "(.*)" violates (?:unique|primary key) constraint/is;
         return $self->_unique_violation( [] )
           if $message =~
           /\APRIMARY KEY or UNIQUE constraint violat(?:ion|ed)\b/i;
@@ -1478,7 +1488,7 @@ sub _compile_dialect_expression {
           && !$self->_bound_instant( $domain, $field )
           && $self->_holds_instant( $domain, $field )
           ? sub {
-            local $self->{_timezone} = $read_timezone;
+            local $self->{_timezone}                = $read_timezone;
             local $self->{_suppress_field_timezone} = 0;
             return $self->_compile_instant_sql( $domain, $field, $params );
           }
@@ -1542,7 +1552,8 @@ sub _compile_dialect_expression {
             # Each occurrence is compiled with its own ordered bindings.
             # Group-expression reuse is handled by the shared compiler.
             my $instant_sql = sub {
-                my $sql = $computed
+                my $sql =
+                    $computed
                   ? $computed->()
                   : $self->_compile_expression( $domain, $field, $params );
 
@@ -1550,7 +1561,7 @@ sub _compile_dialect_expression {
                 # EPOCH does not take; from TIMESTAMP it is the same instant on
                 # every version.
                 $sql = "CAST($sql AS TIMESTAMP)" if $resolved->{type} eq 'date';
-                if ( !$computed
+                if (  !$computed
                     && $resolved->{type} ne 'utc_datetime'
                     && $resolved->{type} ne 'epoch_datetime' )
                 {
@@ -1623,8 +1634,9 @@ sub _compile_timezone_sql {
 sub _numeric_epoch_bound_sql {
     my ( $self, $bound, $value ) = @_;
     return $bound if $value =~ /\A-?\d+\z/;
-    my ($whole, $fraction) = $value =~ /\A-?(\d+)\.(\d+)\z/;
-    Selecto::Error->throw('invalid_query', 'epoch bound exceeds exact decimal precision')
+    my ( $whole, $fraction ) = $value =~ /\A-?(\d+)\.(\d+)\z/;
+    Selecto::Error->throw( 'invalid_query',
+        'epoch bound exceeds exact decimal precision' )
       unless defined($fraction) && length($whole) + length($fraction) <= 38;
     return 'CAST(' . $bound . ' AS DECIMAL(38,' . length($fraction) . '))';
 }
@@ -1635,7 +1647,9 @@ sub _zoned_timestamps { return 1; }
 
 sub _text_instant_sql {
     my ( $self, $text, $params ) = @_;
-    return $self->_zoned_text_instant_sql( sub { return "REGEXP_MATCHES($_[0], $_[1])"; }, $text, $params );
+    return $self->_zoned_text_instant_sql(
+        sub { return "REGEXP_MATCHES($_[0], $_[1])"; },
+        $text, $params );
 }
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
@@ -1739,7 +1753,7 @@ sub _related_collection_text_sql {
 # DuckDB's own BEGIN, COMMIT and ROLLBACK statements control a managed
 # write. A BEGIN that fails (the host opened a transaction with raw SQL) is
 # not rolled back.
-sub _begin_transaction    { return $_[0]->_transaction_statement('BEGIN'); }
+sub _begin_transaction { return $_[0]->_transaction_statement('BEGIN'); }
 
 # DuckDB turns the COMMIT of a failed transaction into a ROLLBACK and reports
 # success, so the transaction is asked first.
@@ -1769,7 +1783,7 @@ sub _commit_refused {
     my ( $self, $error, $cause ) = @_;
     return 1 if $self->SUPER::_commit_refused($error);
     my ( $type, $message ) = _error_parts($cause);
-    return $type =~ /\A(?:Constraint|TransactionContext)\z/
+    return $type  =~ /\A(?:Constraint|TransactionContext)\z/
       && $message !~ /\b(?:IO|Fatal|Internal) Error\b|\bCould not\b/i ? 1 : 0;
 }
 
@@ -1876,24 +1890,30 @@ sub _read_inside_transaction {
 }
 
 sub execute_query {
-    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
-    local $self->{_selecto_db_context} = exists($context_options{db_context})
-      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $context_options{db_context} )
+      ? Selecto::DBContext->validate( $self, $context_options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     return $self->_read_transaction( $statement,
         sub { $self->SUPER::execute_query( $statement, @options ) } );
 }
 
 sub stream_query {
-    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&stream_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
-    local $self->{_selecto_db_context} = exists($context_options{db_context})
-      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $context_options{db_context} )
+      ? Selecto::DBContext->validate( $self, $context_options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     return $self->_read_transaction( $statement,
         sub { $self->SUPER::stream_query( $statement, @options ) } );
@@ -2077,7 +2097,8 @@ sub _refuse_unverifiable_external {
 }
 
 sub execute_write_unsafe {
-    return Selecto::DieScope::selecto(\&execute_write_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_write_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
@@ -2088,7 +2109,8 @@ sub execute_write_unsafe {
 }
 
 sub execute_batch_unsafe {
-    return Selecto::DieScope::selecto(\&execute_batch_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_batch_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $batch ) = @_;
     $self->_assert_connection_usable;
@@ -2099,7 +2121,8 @@ sub execute_batch_unsafe {
 }
 
 sub execute_graph_unsafe {
-    return Selecto::DieScope::selecto(\&execute_graph_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_graph_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $graph ) = @_;
     $self->_assert_connection_usable;

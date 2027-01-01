@@ -23,25 +23,37 @@ sub pairs {
     my ( $above, $own ) = map { _columns($_) } $parent, $child;
     my %own    = map { ( $_ => 1 ) } @$own;
     my $stored = sub { exists $child->fields->{ $_[0] } };
-    my @pairs  = map { [ $_, $_ ] } grep { $own{$_} || @$above > 1 && $stored->($_) } @$above;
+    my @pairs  = map { [ $_, $_ ] }
+      grep { $own{$_} || @$above > 1 && $stored->($_) } @$above;
     if ( !@pairs && @$above == 1 && @$own == 1 && @{ _columns($root) } < 2 ) {
         @pairs = [ $above->[0], $own->[0] ];
     }
     Selecto::Error->throw(
         'invalid_domain',
-        join( ' and ', @$own ) . ' of ' . $child->table . ' and ' . join( ' and ', @$above ) . ' of ' . $parent->table
+        join( ' and ', @$own ) . ' of '
+          . $child->table . ' and '
+          . join( ' and ', @$above ) . ' of '
+          . $parent->table
           . ' declare tenants; one of the columns has to have the same name in both',
         { relation => $child->table, fields => $own, parent_fields => $above }
     ) if !@pairs && @$above && @$own && !$bound;
-    return map { { key => $_->[0], field => $_->[1], type => $child->fields->{ $_->[1] } } } @pairs;
+    return map {
+        {
+            key   => $_->[0],
+            field => $_->[1],
+            type  => $child->fields->{ $_->[1] }
+        }
+    } @pairs;
 }
 
 sub _columns {
     my ($domain) = @_;
     my $scope = $domain->_write_limit_scope;
     my %seen;
-    return [ sort grep { defined && !ref && !$seen{$_}++ } $domain->tenant_field,
-        $scope ? $scope->{field} : undef ];
+    return [
+        sort grep { defined && !ref && !$seen{$_}++ } $domain->tenant_field,
+        $scope ? $scope->{field} : undef
+    ];
 }
 
 sub of { return @{ $_[1]->metadata->{__selecto_parent_tenants} // [] } }
@@ -51,7 +63,10 @@ sub of { return @{ $_[1]->metadata->{__selecto_parent_tenants} // [] } }
 sub scope {
     my ( $class, $pairs, $parent ) = @_;
     return Selecto::QueryEnforcement::combine(
-        map { Selecto::SQL::_key_comparison( $_->{field}, _value( $_, $parent ) ) } @$pairs );
+        map {
+            Selecto::SQL::_key_comparison( $_->{field}, _value( $_, $parent ) )
+        } @$pairs
+    );
 }
 
 # Refuses a child whose write names another tenant than that of its parent's row, and
@@ -73,9 +88,12 @@ sub check {
         }
         my $given = $assignments->{ $pair->{field} };
         $given = $given->arguments->[0]
-          if blessed($given) && $given->isa('Selecto::Write::Expression') && $given->kind eq 'literal';
+          if blessed($given)
+          && $given->isa('Selecto::Write::Expression')
+          && $given->kind eq 'literal';
         my ( $left, $right ) =
-          map { ( $pair->{type} // '' ) eq 'uuid' ? lc : "$_" } $given // '', $value;
+          map { ( $pair->{type} // '' ) eq 'uuid' ? lc : "$_" } $given // '',
+          $value;
         Selecto::Error->throw(
             'tenant_mismatch',
             "a nested row has the tenant of its parent's row",

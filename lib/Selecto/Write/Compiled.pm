@@ -34,8 +34,8 @@ sub filled { return $FILLED{ $_[1] } // {}; }
 sub inherit {
     my ( $class, $old, $new ) = @_;
     my $facts = $COMPILED{$old};
-    $COMPILED{$new} = $facts if $facts;
-    $FILLED{$new} = $FILLED{$old} if $FILLED{$old};
+    $COMPILED{$new} = $facts        if $facts;
+    $FILLED{$new}   = $FILLED{$old} if $FILLED{$old};
     return $new;
 }
 

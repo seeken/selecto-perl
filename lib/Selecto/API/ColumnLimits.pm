@@ -74,7 +74,9 @@ sub _allowed {
 sub _lists {
     my ( $metadata, @keys ) = @_;
     return map {
-        ref($_) eq 'ARRAY' ? [ grep { defined($_) && !ref($_) } @$_ ] : []
+        ref($_) eq 'ARRAY'
+          ? [ grep { defined($_) && !ref($_) } @$_ ]
+          : []
     } grep { defined } @{$metadata}{@keys};
 }
 

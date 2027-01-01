@@ -26,10 +26,10 @@ sub _within_host {
 # column's collation.
 sub _identity_predicate_sql {
     my ( $self, $domain, $expression, $params ) = @_;
-    return undef
+    return
       unless blessed($expression) && $expression->isa('Selecto::Expression');
     my $kind = $expression->kind;
-    return undef unless $kind eq 'eq' || $kind eq 'ne' || $kind eq 'in';
+    return unless $kind eq 'eq' || $kind eq 'ne' || $kind eq 'in';
     if ( $kind eq 'ne' ) {
         my $equal =
           Selecto::Expression->new( 'eq', @{ $expression->arguments } );
@@ -56,15 +56,15 @@ sub _identity_predicate_sql {
           || ( $host ? $self->_host_operand_exact( $domain, $expr ) : 0 );
     };
     if ( $kind eq 'in' ) {
-        my $column_exact = $exact->($left) or return undef;
-        return undef unless ref($right) eq 'ARRAY' && @$right;
+        my $column_exact = $exact->($left) or return;
+        return unless ref($right) eq 'ARRAY' && @$right;
         my ( $column, $column_params ) = $operand->($left);
         return $self->_identity_values_sql( $column, [@$right], $params,
             $column_exact, $column_params );
     }
     my $left_exact  = $exact->($left);
     my $right_exact = $exact->($right);
-    return undef unless $left_exact || $right_exact;
+    return unless $left_exact || $right_exact;
     my ( $field, $other ) = $left_exact ? ( $left, $right ) : ( $right, $left );
     my $is = sub {
         blessed( $_[0] )
@@ -78,7 +78,7 @@ sub _identity_predicate_sql {
             $left_exact == 1 || $right_exact == 1 ? 1 : 2,
             $params, $left_params, $right_params );
     }
-    return undef unless $is->( $other, 'literal' );
+    return unless $is->( $other, 'literal' );
     my ( $column, $column_params ) = $operand->($field);
     return $self->_identity_values_sql(
         $column, [ $other->arguments->[0] ],
@@ -161,15 +161,17 @@ sub _compile_write_predicate {
         my ( $left, $right ) = @{ $expression->arguments };
         my $field = Selecto::SQL::_write_field($left);
         my $values =
-          $expression->kind eq 'in'
+            $expression->kind eq 'in'
           ? $right
           : [ Selecto::SQL::_write_literal($right) ];
         my $scope = $self->{_selecto_write_scope} // {};
         my $exact = ( $self->{_selecto_identity_columns} // {} )->{$field}
-          || ( $scope->{nodes}{ refaddr($expression) }
+          || (
+            $scope->{nodes}{ refaddr($expression) }
             && !Selecto::SQL::_is_key_comparison($expression)
             ? $self->_identity_type( $scope->{types}{$field} )
-            : 0 );
+            : 0
+          );
         $exact = 0 unless $self->_compares_bytes( $expression->kind );
         if ( $exact && ref($values) eq 'ARRAY' && @$values ) {
             my $sql = $self->_identity_values_sql( $self->_sql_name($field),

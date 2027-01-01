@@ -53,7 +53,8 @@ sub _read_clock_sql {
 }
 
 sub new {
-    return Selecto::DieScope::selecto(\&new, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&new,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $class, @args ) = @_;
     my $self = $class->SUPER::new(@args);
@@ -71,7 +72,8 @@ sub name    { return 'postgresql'; }
 sub dialect { return __PACKAGE__; }
 
 sub edit_transaction_identity {
-    return Selecto::DieScope::selecto(\&edit_transaction_identity, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&edit_transaction_identity,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
@@ -111,7 +113,8 @@ sub _spelling_sql { return qq{(CAST($_[1] AS TEXT) COLLATE "C")}; }
 sub prefers_additive_rollup { return 1; }
 
 sub bounded_stream_supported {
-    return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_stream_supported,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     return
@@ -124,7 +127,8 @@ sub bounded_stream_supported {
 # statement inside the host's transaction, under a savepoint budget (see
 # Selecto::QueryBudget): no cursor and no extra FETCH.
 sub bounded_direct_supported {
-    return Selecto::DieScope::selecto(\&bounded_direct_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_direct_supported,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
@@ -135,7 +139,8 @@ sub bounded_direct_supported {
 # its own (combining BEGIN, timeout, optional session zone and query, pipelined
 # in one round trip when pg_pipeline is available), without a cursor or savepoint.
 sub bounded_direct_own_supported {
-    return Selecto::DieScope::selecto(\&bounded_direct_own_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_direct_own_supported,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
@@ -176,8 +181,7 @@ sub _bounded_direct_own_query {
 'the handle belongs to an open bounded stream until it closes: call begin_work before the stream to use the '
           . 'handle between fetches',
         { method => 'selecto' }
-      )
-      if $Selecto::PostgreSQL::Stream::OWNED{ refaddr($dbh) // 0 };
+    ) if $Selecto::PostgreSQL::Stream::OWNED{ refaddr($dbh) // 0 };
     $self->_refuse_pending_result;
     require Selecto::QueryBudget;
     Selecto::Error->throw( 'query_budget_busy',
@@ -199,7 +203,7 @@ sub _bounded_direct_own_query {
         && $self->can('execute_query') == \&execute_query )
     {
         my $status = $dbh->pg_transaction_status;
-        return undef if $status == 2;    # host raw BEGIN -> savepoint path
+        return if $status == 2;    # host raw BEGIN -> savepoint path
         _refuse_connection_state( { 1 => 'active', 3 => 'inerror' }->{$status}
               // 'unknown' )
           if $status != 0;
@@ -209,27 +213,28 @@ sub _bounded_direct_own_query {
         local $self->{_selecto_pg_read_guard}       = 1;
         my $result = $dispatch->();
         return {
-            result   => $result,
-            zone     => $want_zone ? _normalize_iana_zone( $state->{zone} ) : undef,
+            result => $result,
+            zone => $want_zone ? _normalize_iana_zone( $state->{zone} ) : undef,
             deadline => $deadline,
         };
     }
 
-    # Sequential path (stock DBD::Pg 3.21.2 or pipeline disabled / hooked):
-    # combine BEGIN + raw-BEGIN detection + non-loosening timeout (+ zone) into
-    # one simple query, run the parameterized statement, then ROLLBACK (3 RTs).
-    # The BEGIN is bare, as in $BEGIN_OR_JOIN: with transaction modes it would
-    # change or abort a transaction the host opened with a raw BEGIN. The
-    # SELECT sets READ ONLY, and only in a transaction of its own; it has taken
-    # its snapshot by then, so a host's default DEFERRABLE does not make it wait.
+   # Sequential path (stock DBD::Pg 3.21.2 or pipeline disabled / hooked):
+   # combine BEGIN + raw-BEGIN detection + non-loosening timeout (+ zone) into
+   # one simple query, run the parameterized statement, then ROLLBACK (3 RTs).
+   # The BEGIN is bare, as in $BEGIN_OR_JOIN: with transaction modes it would
+   # change or abort a transaction the host opened with a raw BEGIN. The
+   # SELECT sets READ ONLY, and only in a transaction of its own; it has taken
+   # its snapshot by then, so a host's default DEFERRABLE does not make it wait.
     if ( $dbh->can('pg_transaction_status') ) {
         my $status = $dbh->pg_transaction_status;
-        return undef if $status == 2;    # host raw BEGIN -> savepoint path
+        return if $status == 2;    # host raw BEGIN -> savepoint path
         _refuse_connection_state( { 1 => 'active', 3 => 'inerror' }->{$status}
               // 'unknown' )
           if $status != 0;
     }
-    my $zone_col = $want_zone ? q{, pg_catalog.current_setting('TimeZone')} : '';
+    my $zone_col =
+      $want_zone ? q{, pg_catalog.current_setting('TimeZone')} : '';
     my $begin_sql =
         q{BEGIN; WITH state AS MATERIALIZED (}
       . q{SELECT pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) pg_catalog.transaction_timestamp() AS own, }
@@ -275,10 +280,11 @@ sub _bounded_direct_own_query {
     }
     my ( $own, undef, $raw_zone ) = @row;
     if ( !$own ) {
+
         # Host already had a raw BEGIN open; set_config was skipped.
         ${ $options{zone_out} } = _normalize_iana_zone($raw_zone)
           if $want_zone && ref( $options{zone_out} ) eq 'SCALAR';
-        return undef;
+        return;
     }
 
     my $deadline = clock_gettime(CLOCK_MONOTONIC) + $ms / 1000;
@@ -317,7 +323,8 @@ sub _bounded_direct_own_query {
 # follow the outer statement's. The outer rows keep their order, as the bounded
 # result guard's own wrapping relies on.
 sub scalar_column_statement {
-    return Selecto::DieScope::selecto(\&scalar_column_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&scalar_column_statement,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, $scalar, $alias ) = @_;
     Selecto::Error->throw( 'invalid_query',
@@ -372,7 +379,8 @@ sub _with_relations {
 # server date/interval text. Keep these changes local to an existing host read
 # transaction, so rollback restores even deliberately non-default sessions.
 sub prepare_read_values {
-    return Selecto::DieScope::selecto(\&prepare_read_values, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&prepare_read_values,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
@@ -380,17 +388,20 @@ sub prepare_read_values {
         'read value formats require an open transaction' )
       unless $self->_transaction_open;
     $self->dbh->do(
-        q{SET LOCAL DateStyle TO 'ISO, YMD'; SET LOCAL IntervalStyle TO 'postgres'}
+q{SET LOCAL DateStyle TO 'ISO, YMD'; SET LOCAL IntervalStyle TO 'postgres'}
     );
     return $self;
 }
 
 sub stream_query {
-    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&stream_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
-    local $self->{_selecto_db_context} = exists($options{db_context})
-      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $options{db_context} )
+      ? Selecto::DBContext->validate( $self, $options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     $self->_assert_connection_usable;
     unless ( $options{bounded} ) {
@@ -422,12 +433,13 @@ sub stream_query {
         statement => $canonical && !$options{export_scalars}
         ? $self->_canonical_statement($statement)
         : $statement,
-        compile => $self->{_selecto_stream_compile}
-          ? sub {
-              my $compiled = $self->{_selecto_stream_compile}->();
-              return $canonical && !$options{export_scalars}
-                ? $self->_canonical_statement($compiled) : $compiled;
-          } : undef,
+        compile => $self->{_selecto_stream_compile} ? sub {
+            my $compiled = $self->{_selecto_stream_compile}->();
+            return $canonical && !$options{export_scalars}
+              ? $self->_canonical_statement($compiled)
+              : $compiled;
+        }
+        : undef,
         fetch_size       => $size,
         canonical_values => $canonical
     );
@@ -456,7 +468,8 @@ sub _canonical_requested {
 # it, and adds a sentinel that the bounded consumer must reject. No truncation
 # is presented as a successful value. Placeholders and their order are unchanged.
 sub bounded_result_statement {
-    return Selecto::DieScope::selecto(\&bounded_result_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_result_statement,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %args ) = @_;
     my ( $cap, $rows ) = @args{qw(max_cell_bytes max_rows)};
@@ -550,18 +563,23 @@ sub normalize_type {
 # so does any other handle.
 sub _begin_transaction {
     my ($self) = @_;
-    if ($self->_execution_db_context) {
+    if ( $self->_execution_db_context ) {
         my $library = $self->{_selecto_library_transaction};
         $self->SUPER::_begin_transaction unless $library;
         $self->{_selecto_pg_own_transaction} = 1 if $library;
         my $ok = eval {
-            $self->_pg_context_statement($library ? 'BEGIN ISOLATION LEVEL READ COMMITTED; '
-              : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED; ', 1);
+            $self->_pg_context_statement(
+                $library
+                ? 'BEGIN ISOLATION LEVEL READ COMMITTED; '
+                : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED; ',
+                1
+            );
             1;
         };
         unless ($ok) {
             my $error = $@;
-            eval { $self->_rollback_transaction; 1 } or die $self->_undo_failed($error);
+            eval { $self->_rollback_transaction; 1 }
+              or die $self->_undo_failed($error);
             die $error;
         }
         return;
@@ -601,38 +619,42 @@ my $BEGIN_OR_JOIN =
 
 sub _managed_transaction {
     my ( $self, $operation ) = @_;
-    if ($self->_execution_db_context) {
-        if ($self->{_selecto_library_transaction} && $self->_pg_session_checked
-            && $self->dbh->{AutoCommit} && !$self->{_selecto_pg_own_transaction}
-            && !$self->{_selecto_pg_isolation_default}) {
+    if ( $self->_execution_db_context ) {
+        if (   $self->{_selecto_library_transaction}
+            && $self->_pg_session_checked
+            && $self->dbh->{AutoCommit}
+            && !$self->{_selecto_pg_own_transaction}
+            && !$self->{_selecto_pg_isolation_default} )
+        {
             local $self->{_selecto_pg_context_begun};
             my $state;
             my $ok = eval {
                 local $self->dbh->{PrintWarn} = 0;
-                $state = $self->_pg_context_statement('BEGIN; ', 'detect');
+                $state = $self->_pg_context_statement( 'BEGIN; ', 'detect' );
                 1;
             };
             unless ($ok) {
                 my $error = $@;
-                return $self->_unjoined_transaction($operation, $error)
+                return $self->_unjoined_transaction( $operation, $error )
                   unless defined $self->{_selecto_pg_context_begun};
-                if ($self->{_selecto_pg_context_begun}) {
+                if ( $self->{_selecto_pg_context_begun} ) {
                     $self->{_selecto_pg_own_transaction} = 1;
-                    eval { $self->_rollback_transaction; 1 } or die $self->_undo_failed($error);
+                    eval { $self->_rollback_transaction; 1 }
+                      or die $self->_undo_failed($error);
                 }
                 die $error;
             }
             return $self->_savepoint_transaction($operation) unless $state->[0];
             $self->{_selecto_pg_own_transaction} = 1;
-            if ($state->[1] ne 'read committed') {
+            if ( $state->[1] ne 'read committed' ) {
                 $self->{_selecto_pg_isolation_default} = 1;
                 $self->_rollback_transaction;
                 return $self->_own_transaction($operation);
             }
-            return $self->_own_transaction($operation, 1);
+            return $self->_own_transaction( $operation, 1 );
         }
-        if ($self->_transaction_open) {
-            $self->_pg_context_statement('', 0);
+        if ( $self->_transaction_open ) {
+            $self->_pg_context_statement( '', 0 );
             return $self->_savepoint_transaction($operation);
         }
         return $self->_own_transaction($operation);
@@ -731,8 +753,8 @@ sub _begin_transaction_through_dbi {
 
 sub _commit_transaction {
     my ($self) = @_;
-    my $dbh = $self->{dbh};
-    my $own = $self->{_selecto_pg_own_transaction};
+    my $dbh    = $self->{dbh};
+    my $own    = $self->{_selecto_pg_own_transaction};
 
     # PostgreSQL answers the COMMIT of a failed transaction with ROLLBACK and no
     # error, and DBD::Pg reports success: only the command tag tells. (DBD::Pg
@@ -820,7 +842,8 @@ sub _rollback_transaction {
 }
 
 sub insert_admission_storage {
-    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&insert_admission_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command, $types ) = @_;
     $self->_assert_connection_usable;
@@ -831,10 +854,10 @@ sub insert_admission_storage {
     };
     $fail->()
       unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'Pg' };
-    my $table = $self->_sql_name(
-        Selecto::Identifier::checked( $command->relation ) );
+    my $table =
+      $self->_sql_name( Selecto::Identifier::checked( $command->relation ) );
 
-    # A graph reads each table's columns once (Selecto::SQL::execute_graph_unsafe).
+ # A graph reads each table's columns once (Selecto::SQL::execute_graph_unsafe).
     my $read    = $self->{_selecto_insert_storage};
     my $columns = $read && $read->{$table};
     $columns //= $self->_insert_admission_columns( $table, $fail );
@@ -973,7 +996,8 @@ sub _insert_admission_columns {
 }
 
 sub normalize_error {
-    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&normalize_error,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
@@ -997,6 +1021,7 @@ sub normalize_error {
       if $state eq ''
       && $text =~
 /\ADBD::Pg::\w+ \w+ failed: ERROR:\s+canceling statement due to (?:user request|statement timeout)\b/;
+
     # The SQLSTATE decides the kind whenever the driver reports one: an
     # integrity state (class 23) names it, and any other state is never a
     # constraint kind, whatever the text says (PostgreSQL quotes caller
@@ -1030,21 +1055,26 @@ sub normalize_error {
       : ();
     my $kind = sub {
         my ( $sqlstate, $pattern ) = @_;
-        return $state eq $sqlstate ? 1 : 0 if length $state;
+        return $state eq $sqlstate  ? 1 : 0 if length $state;
         return $primary =~ $pattern ? 1 : 0;
     };
-    if ( $kind->( '23502',
-        qr/\Anull value in column "[^"]+"[^\n]*violates not-null constraint/i ) )
+    if (
+        $kind->(
+            '23502',
+qr/\Anull value in column "[^"]+"[^\n]*violates not-null constraint/i
+        )
+      )
     {
         my ($field) =
           $primary =~ /\Anull value in column "([A-Za-z_][A-Za-z0-9_]*)"/i;
         my ($relation) =
-          $primary =~ /\Anull value in column "[^"]+" of relation "([A-Za-z_][A-Za-z0-9_]*)"/i;
+          $primary =~
+/\Anull value in column "[^"]+" of relation "([A-Za-z_][A-Za-z0-9_]*)"/i;
         ( $field, $relation ) = () unless $own;
         my %details = ( constraint => 'not_null' );
         $details{field}    = $field    if defined $field;
         $details{relation} = $relation if defined $relation;
-        %details = ( %details, %where );
+        %details           = ( %details, %where );
         return Selecto::Error->new(
             code    => 'database_not_null_violation',
             message => defined($field)
@@ -1053,7 +1083,12 @@ sub normalize_error {
             details => \%details,
         );
     }
-    if ( $kind->( '23505', qr/\Aduplicate key value violates unique constraint/i ) ) {
+    if (
+        $kind->(
+            '23505', qr/\Aduplicate key value violates unique constraint/i
+        )
+      )
+    {
         # DETAIL starts "Key (columns)=(values)": the columns come first.
         # Only the first DETAIL line is the server's, and it is read from
         # its start: a key value can hold a line break and text shaped like
@@ -1065,20 +1100,27 @@ sub normalize_error {
         my ($field_list) =
           ( $detail // '' ) =~ /\ADETAIL:\s+Key \(($column(?:, $column)*)\)=/;
         my @fields =
-          defined($field_list) ? map { tr/"//dr } split( /, /, $field_list ) : ();
+          defined($field_list)
+          ? map { tr/"//dr } split( /, /, $field_list )
+          : ();
         my ($key) =
           $primary =~ /violates unique constraint "([A-Za-z_][A-Za-z0-9_]*)"/;
         return $self->_unique_violation( [] ) unless $own;
         return $self->_unique_violation( \@fields, $key, \%where );
     }
+
     # PostgreSQL 18 reports a foreign key declared RESTRICT (ON DELETE or ON
     # UPDATE) with a state and a wording of its own, 23001; older servers
     # report it, like every other foreign key, as 23503.
     if (
-        $kind->( '23503',
-            qr/\A(?:insert or update|update or delete) on table "[^"]+" violates foreign key constraint "/i )
-        || $kind->( '23001',
-            qr/\Aupdate or delete on table "[^"]+" violates RESTRICT setting of foreign key constraint "/i )
+        $kind->(
+            '23503',
+qr/\A(?:insert or update|update or delete) on table "[^"]+" violates foreign key constraint "/i
+        )
+        || $kind->(
+            '23001',
+qr/\Aupdate or delete on table "[^"]+" violates RESTRICT setting of foreign key constraint "/i
+        )
       )
     {
         return Selecto::Error->new(
@@ -1088,8 +1130,12 @@ sub normalize_error {
             details => { constraint => 'foreign_key' },
         );
     }
-    if ( $kind->( '23514',
-        qr/\A(?:new row for relation "[^"]+"|value for domain [A-Za-z_][A-Za-z0-9_.]*) violates check constraint "/i ) )
+    if (
+        $kind->(
+            '23514',
+qr/\A(?:new row for relation "[^"]+"|value for domain [A-Za-z_][A-Za-z0-9_.]*) violates check constraint "/i
+        )
+      )
     {
         return Selecto::Error->new(
             code    => 'database_check_violation',
@@ -1108,19 +1154,20 @@ sub normalize_error {
 sub _error_origin {
     my ( $self, $text ) = @_;
     my $dbh = $self->{dbh};
-    return undef unless blessed($dbh) && $dbh->can('pg_error_field');
+    return unless blessed($dbh) && $dbh->can('pg_error_field');
     my %field = map {
         my $value = eval { $dbh->pg_error_field($_) };
         ( $_ => defined($value) && length($value) ? "$value" : undef )
     } qw(message_primary schema_name table_name context);
-    return undef
+    return
       unless defined( $field{message_primary} )
       && index( $text, $field{message_primary} ) >= 0;
     return \%field;
 }
 
 sub supports {
-    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&supports,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
 
@@ -1167,11 +1214,14 @@ sub supports {
 # scale), a boolean is a JSON::PP boolean and json/jsonb is the decoded JSON
 # value; every other value is canonical. Export scalars are decoded in Perl.
 sub execute_query {
-    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
-    local $self->{_selecto_db_context} = exists($options{db_context})
-      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $options{db_context} )
+      ? Selecto::DBContext->validate( $self, $options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     $self->_assert_connection_usable;
 
@@ -1252,11 +1302,12 @@ sub _execute_read_rows {
 
 sub _execute_pipeline_bounded_rows {
     my ( $self, $statement, $bounded ) = @_;
-    my $dbh      = $self->{dbh};
-    my $ms       = $bounded->{timeout_ms};
-    my $zone_col = $bounded->{want_zone} ? q{, pg_catalog.current_setting('TimeZone')} : '';
+    my $dbh = $self->{dbh};
+    my $ms  = $bounded->{timeout_ms};
+    my $zone_col =
+      $bounded->{want_zone} ? q{, pg_catalog.current_setting('TimeZone')} : '';
     my $timeout_sql =
-        q{SELECT current_ceiling.prior, pg_catalog.set_config('statement_timeout', }
+q{SELECT current_ceiling.prior, pg_catalog.set_config('statement_timeout', }
       . q{CAST(CASE WHEN current_ceiling.ms OPERATOR(pg_catalog.>) 0 AND current_ceiling.ms OPERATOR(pg_catalog.<) }
       . qq{CAST($ms AS pg_catalog.int8) THEN current_ceiling.ms ELSE CAST($ms AS pg_catalog.int8) END AS pg_catalog.text) }
       . q{OPERATOR(pg_catalog.||) 'ms', true)}
@@ -1295,7 +1346,8 @@ sub _execute_pipeline_bounded_rows {
         }
         elsif ( $frame->[2]{error} ) {
             $error =
-              $self->normalize_error( $dbh->errstr || 'query execution failed' );
+              $self->normalize_error( $dbh->errstr
+                  || 'query execution failed' );
         }
     }
 
@@ -1309,7 +1361,11 @@ sub _execute_pipeline_bounded_rows {
             'the pipelined read could not be ended');
         Selecto::Adapter::_quarantine_handle($dbh);
         eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-        die( defined($error) ? $error : defined($budget_error) ? $budget_error : $ending );
+        die(
+              defined($error)        ? $error
+            : defined($budget_error) ? $budget_error
+            :                          $ending
+        );
     }
     die $budget_error if defined $budget_error;
     die $error        if defined $error;
@@ -1684,7 +1740,8 @@ sub _date_trunc_instant_sql {
     return $self->_date_trunc_sql( $unit, $sql ) unless defined $timezone;
     push @$params, $timezone;
     return
-      "DATE_TRUNC('$unit', $sql, " . $self->placeholder( scalar @$params ) . ')';
+      "DATE_TRUNC('$unit', $sql, "
+      . $self->placeholder( scalar @$params ) . ')';
 }
 
 sub _compile_read_anchor {
@@ -1701,7 +1758,8 @@ sub _compile_row_lock {
 }
 
 sub projection_sum_statement {
-    return Selecto::DieScope::selecto(\&projection_sum_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&projection_sum_statement,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, $column ) = @_;
     Selecto::Error->throw( 'invalid_query',
@@ -1758,35 +1816,41 @@ sub _rollup_sort_fix_enabled {
 # SERIALIZABLE transaction supplies its own serialization guarantee; a fixed
 # REPEATABLE READ snapshot cannot establish complete current membership.
 sub _protect_collection_candidates {
-    my ($self) = @_;
+    my ($self)  = @_;
     my ($level) = $self->dbh->selectrow_array('SHOW transaction_isolation');
-    Selecto::Error->throw('required_data_rule_pending',
-        'transaction cannot protect complete collection candidates')
-        unless $self->_transaction_open && $level =~ /\A(?:read committed|serializable)\z/;
+    Selecto::Error->throw( 'required_data_rule_pending',
+        'transaction cannot protect complete collection candidates' )
+      unless $self->_transaction_open
+      && $level =~ /\A(?:read committed|serializable)\z/;
 }
 
 sub rule_lock_relation {
-    return Selecto::DieScope::selecto(\&rule_lock_relation, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&rule_lock_relation,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
-    my ($self, $relation) = @_;
+    my ( $self, $relation ) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
-    return Selecto::PostgreSQL::RuleCandidates->lock_relation($self, $relation);
+    return Selecto::PostgreSQL::RuleCandidates->lock_relation( $self,
+        $relation );
 }
 
 sub rule_candidate_storage {
-    return Selecto::DieScope::selecto(\&rule_candidate_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&rule_candidate_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
-    my ($self, $command, $types, %options) = @_;
+    my ( $self, $command, $types, %options ) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
-    Selecto::PostgreSQL::RuleCandidates->storage($self, $command, $types, %options);
+    Selecto::PostgreSQL::RuleCandidates->storage( $self, $command, $types,
+        %options );
 }
 
 sub rule_project_subject {
-    return Selecto::DieScope::selecto(\&rule_project_subject, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&rule_project_subject,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
-    my ($self, @args) = @_;
+    my ( $self, @args ) = @_;
     require Selecto::PostgreSQL::RuleCandidates;
-    return Selecto::PostgreSQL::RuleCandidates->project($self, @args);
+    return Selecto::PostgreSQL::RuleCandidates->project( $self, @args );
 }
 
 sub write_capabilities {
@@ -1886,7 +1950,7 @@ sub _compile_dialect_expression {
           && !$self->_bound_instant( $domain, $field )
           && $self->_holds_instant( $domain, $field )
           ? sub {
-            local $self->{_timezone} = $read_timezone;
+            local $self->{_timezone}                = $read_timezone;
             local $self->{_suppress_field_timezone} = 0;
             return $self->_compile_instant_sql( $domain, $field, $params );
           }
@@ -1928,7 +1992,8 @@ sub _compile_dialect_expression {
                 my $timezone = $self->_read_timezone;
                 local $self->{_suppress_field_timezone} = 1;
                 local $self->{_timezone};
-                my $instant_sql = $computed
+                my $instant_sql =
+                    $computed
                   ? $computed->()
                   : $self->_compile_expression( $domain, $field, $params );
                 return $self->_compile_iso8601_instant_sql( $instant_sql,
@@ -1946,10 +2011,11 @@ sub _compile_dialect_expression {
             my $timezone = $self->_read_timezone;
             local $self->{_suppress_field_timezone} = 1;
             local $self->{_timezone};
-            my $instant_sql = $computed
+            my $instant_sql =
+                $computed
               ? $computed->()
               : $self->_compile_expression( $domain, $field, $params );
-            if ( !$computed
+            if (  !$computed
                 && $resolved->{type} ne 'utc_datetime'
                 && $resolved->{type} ne 'epoch_datetime' )
             {
@@ -1984,13 +2050,13 @@ sub _compile_dialect_expression {
             return $self->_compile_rfc3339_instant_sql( $instant_sql,
                 $timezone, $params, 1, );
         }
-        return
-            'TO_CHAR('
+        return 'TO_CHAR('
           . (
-            $computed
+              $computed
             ? $self->_shown_instant_sql( $computed->(), $params )
             : $self->_compile_expression( $domain, $field, $params )
-          ) . ", '"
+          )
+          . ", '"
           . $formats{$format} . "')";
     }
     if ( $kind eq 'text_search' || $kind eq 'text_rank' ) {
@@ -2009,9 +2075,8 @@ sub _compile_dialect_expression {
           && defined( $query->arguments->[0] )
           && !ref( $query->arguments->[0] )
           && "$query->arguments->[0]" ne '';
-        my $configuration =
-          Selecto::SQL::_text_search_configuration($options);
-        my %modes = (
+        my $configuration = Selecto::SQL::_text_search_configuration($options);
+        my %modes         = (
             plain     => 'PLAINTO_TSQUERY',
             phrase    => 'PHRASETO_TSQUERY',
             websearch => 'WEBSEARCH_TO_TSQUERY',
@@ -2111,16 +2176,20 @@ sub _numeric_epoch_bound_sql {
 sub _instant_range_guard {
     my ( $self, $domain, $operand, $value, $column, $bound, $operator ) = @_;
     my $instant = $self->_instant_operand( $domain, $operand );
-    return unless $instant && $instant->{type} eq 'epoch_datetime'
-      && defined($value) && !ref($value)
-      && ($value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d*[1-9]/
-        || Scalar::Util::looks_like_number($value) && $value =~ /\./);
+    return
+         unless $instant
+      && $instant->{type} eq 'epoch_datetime'
+      && defined($value)
+      && !ref($value)
+      && ( $value =~ /[T ]\d{2}:\d{2}:\d{2}\.\d*[1-9]/
+        || Scalar::Util::looks_like_number($value) && $value =~ /\./ );
     return "($column >= CAST(FLOOR($bound) AS BIGINT))"
       if $operator eq '>' || $operator eq '>=';
     return "($column <= CAST(CEIL($bound) AS BIGINT))"
       if $operator eq '<' || $operator eq '<=';
     return "($column >= CAST(FLOOR($bound) AS BIGINT) AND "
-      . "$column <= CAST(CEIL($bound) AS BIGINT))" if $operator eq '=';
+      . "$column <= CAST(CEIL($bound) AS BIGINT))"
+      if $operator eq '=';
     return;
 }
 
@@ -2130,7 +2199,8 @@ sub _zoned_timestamps { return 1; }
 
 sub _text_instant_sql {
     my ( $self, $text, $params ) = @_;
-    return $self->_zoned_text_instant_sql( sub { return "$_[0] ~ $_[1]"; }, $text, $params );
+    return $self->_zoned_text_instant_sql( sub { return "$_[0] ~ $_[1]"; },
+        $text, $params );
 }
 
 sub _compile_instant_bound { return shift->_compile_zoned_instant_bound(@_); }
@@ -2361,7 +2431,8 @@ sub _compile_bucket {
         Selecto::Error->throw( 'invalid_query',
             'year buckets require a date or time field' )
           if $kind eq 'year_increment' && $resolved->{type} !~ /(?:date|time)/i;
-        my $field_sql = $self->_compile_expression( $domain, $operand, $params );
+        my $field_sql =
+          $self->_compile_expression( $domain, $operand, $params );
         my $value_sql =
           $kind eq 'year_increment'
           ? "EXTRACT(YEAR FROM $field_sql)"
@@ -2385,7 +2456,8 @@ sub _compile_bucket {
         Selecto::Error->throw( 'invalid_query',
             'text prefix length must be between 1 and 10' )
           unless "$length" =~ /\A\d+\z/ && $length >= 1 && $length <= 10;
-        my $field_sql  = $self->_compile_expression( $domain, $operand, $params );
+        my $field_sql =
+          $self->_compile_expression( $domain, $operand, $params );
         my $normalized = "BTRIM(COALESCE(CAST($field_sql AS TEXT), ''))";
         if ( $specification->{exclude_articles} ) {
             $normalized =
@@ -2613,10 +2685,11 @@ sub _round_trips {
 # before 5.36 cannot tell a number from its cached text, so it reads the
 # flags: a numeric slot and no public string slot.
 sub _float_number {
+
     BEGIN {
         warnings->unimport('experimental::builtin') if CREATED_AS_NUMBER;
     }
-    return 0 if ref $_[0];
+    return 0                           if ref $_[0];
     return _created_as_number( $_[0] ) if CREATED_AS_NUMBER;
     my $flags = B::svref_2object( \$_[0] )->FLAGS;
     return ( $flags & ( B::SVf_NOK() | B::SVf_IOK() ) )
@@ -2925,52 +2998,76 @@ sub _pg_utf8_encoding {
 # emulated by DBD::Pg only for the multi-command simple query (server prepare off).
 # Catalog validation fences every mutation, including settings and role changes.
 sub _pg_context_statement {
-    my ($self, $prefix, $own) = @_;
+    my ( $self, $prefix, $own ) = @_;
     my $ctx = $self->_execution_db_context or return;
-    Selecto::Error->throw('unsupported_feature', 'database context requires a native PostgreSQL handle')
+    Selecto::Error->throw( 'unsupported_feature',
+        'database context requires a native PostgreSQL handle' )
       unless $self->_pg_session_checked;
     $self->_pg_require_utf8;
     my $detect = defined($own) && $own eq 'detect';
-    my $own_sql = $detect
+    my $own_sql =
+      $detect
       ? 'pg_catalog.statement_timestamp() OPERATOR(pg_catalog.=) pg_catalog.transaction_timestamp()'
-      : ($own ? 'true' : 'false');
-    my (@params, @values);
+      : ( $own ? 'true' : 'false' );
+    my ( @params, @values );
     my $role = $ctx->{role};
     my $safe;
-    if (defined($role)) {
+
+    if ( defined($role) ) {
         my $cache = $self->dbh->{private_selecto_db_context_roles} //= {};
-        my $permission = ($self->dbh->{pg_server_version} // 0) >= 160000 ? 'SET' : 'MEMBER';
-        if ($cache->{$role}) {
+        my $permission =
+          ( $self->dbh->{pg_server_version} // 0 ) >= 160000 ? 'SET' : 'MEMBER';
+        if ( $cache->{$role} ) {
+
             # SET SESSION AUTHORIZATION may change the host identity on this
             # same handle. Cache role safety, never that identity's permission.
-            $safe = "pg_catalog.pg_has_role(session_user, CAST(? AS pg_catalog.name), '$permission')";
+            $safe =
+"pg_catalog.pg_has_role(session_user, CAST(? AS pg_catalog.name), '$permission')";
             push @params, $role;
         }
         else {
-            $safe = "COALESCE((SELECT NOT rolsuper AND NOT rolbypassrls AND pg_catalog.pg_has_role(session_user, oid, '$permission') FROM pg_catalog.pg_roles WHERE rolname = ?), false)";
+            $safe =
+"COALESCE((SELECT NOT rolsuper AND NOT rolbypassrls AND pg_catalog.pg_has_role(session_user, oid, '$permission') FROM pg_catalog.pg_roles WHERE rolname = ?), false)";
             push @params, $role;
         }
     }
     else {
-        $safe = 'COALESCE((SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), false)';
+        $safe =
+'COALESCE((SELECT NOT rolsuper AND NOT rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user), false)';
     }
     my $effective = 'CAST(current_user AS pg_catalog.text)';
-    if (defined($role)) {
-        $effective = "CASE WHEN safe AND " . $own_sql . " THEN pg_catalog.set_config('role', ?, true) ELSE CAST(current_user AS pg_catalog.text) END";
+    if ( defined($role) ) {
+        $effective =
+            "CASE WHEN safe AND "
+          . $own_sql
+          . " THEN pg_catalog.set_config('role', ?, true) ELSE CAST(current_user AS pg_catalog.text) END";
         push @params, $role;
     }
-    for my $name (sort keys %{$ctx->{settings}}) {
+    for my $name ( sort keys %{ $ctx->{settings} } ) {
         if ($own) {
-            push @values, 'CASE WHEN safe AND own_context THEN pg_catalog.set_config(?, ?, true) ELSE pg_catalog.current_setting(?, true) END';
+            push @values,
+'CASE WHEN safe AND own_context THEN pg_catalog.set_config(?, ?, true) ELSE pg_catalog.current_setting(?, true) END';
             push @params, $name, $ctx->{settings}{$name}, $name;
-        } else {
+        }
+        else {
             push @values, 'pg_catalog.current_setting(?, true)';
             push @params, $name;
         }
     }
-    my $sql = $prefix . 'WITH boundary AS MATERIALIZED (SELECT ' . $safe . ' AS safe, ' . $own_sql . ' AS own_context), '
-      . 'role_context AS MATERIALIZED (SELECT safe, own_context, ' . $effective . ' AS effective FROM boundary) '
-      . q{SELECT own_context, pg_catalog.current_setting('transaction_isolation'), safe, effective} . (@values ? ', ' . join(', ', @values) : '') . ' FROM role_context';
+    my $sql =
+        $prefix
+      . 'WITH boundary AS MATERIALIZED (SELECT '
+      . $safe
+      . ' AS safe, '
+      . $own_sql
+      . ' AS own_context), '
+      . 'role_context AS MATERIALIZED (SELECT safe, own_context, '
+      . $effective
+      . ' AS effective FROM boundary) '
+      . q{SELECT own_context, pg_catalog.current_setting('transaction_isolation'), safe, effective}
+      . ( @values ? ', ' . join( ', ', @values ) : '' )
+      . ' FROM role_context';
+
     # Native numbered binds also work with pg_placeholder_dollaronly enabled.
     my $position = 0;
     $sql =~ s/\?/'$' . ++$position/ge;
@@ -2978,52 +3075,72 @@ sub _pg_context_statement {
     my $ok = eval {
         local $self->dbh->{PrintError} = 0;
         local $self->dbh->{RaiseError} = 1;
-        @row = $self->dbh->selectrow_array($sql, {pg_server_prepare => 0}, @params);
+        @row = $self->dbh->selectrow_array( $sql, { pg_server_prepare => 0 },
+            @params );
         1;
     };
+
     # Database error text can contain a setting value. Keep it out of errors.
-    Selecto::Error->throw('db_context_refused', 'database context could not be established') unless $ok && @row;
-    my $begun = shift @row;
+    Selecto::Error->throw( 'db_context_refused',
+        'database context could not be established' )
+      unless $ok && @row;
+    my $begun     = shift @row;
     my $isolation = shift @row;
     $self->{_selecto_pg_context_begun} = $begun if $detect;
-    Selecto::Error->throw('db_context_role_refused', 'database context role is unsafe or unavailable') unless shift @row;
+    Selecto::Error->throw( 'db_context_role_refused',
+        'database context role is unsafe or unavailable' )
+      unless shift @row;
     my $effective_role = shift @row;
-    Selecto::Error->throw('db_context_mismatch', 'caller transaction database context does not match')
+    Selecto::Error->throw( 'db_context_mismatch',
+        'caller transaction database context does not match' )
       if defined($role) && $effective_role ne $role;
-    for my $name (sort keys %{$ctx->{settings}}) {
+
+    for my $name ( sort keys %{ $ctx->{settings} } ) {
         my $actual = shift @row;
-        Selecto::Error->throw('db_context_mismatch', 'caller transaction database context does not match')
+        Selecto::Error->throw( 'db_context_mismatch',
+            'caller transaction database context does not match' )
           unless defined($actual) && $actual eq $ctx->{settings}{$name};
     }
     $self->dbh->{private_selecto_db_context_roles}{$role} = 1 if defined $role;
-    return $detect ? [$begun, $isolation] : undef;
+    return $detect ? [ $begun, $isolation ] : undef;
 }
 
 sub _pg_context_read {
-    my ($self, $source, $work) = @_;
+    my ( $self, $source, $work ) = @_;
     my $scope = $self->_read_guard_scope;
     $self->_admit_hand_built($source);
-    if ($scope eq 'host') {
+    if ( $scope eq 'host' ) {
         $self->_refuse_hand_built_write($source);
-        $self->_pg_context_statement('', 0);
+        $self->_pg_context_statement( '', 0 );
         local $self->{_selecto_pg_read_guard} = 1;
         return $work->();
     }
     $self->_pg_require_utf8;
-    my ($result, $error);
+    my ( $result, $error );
     my $ok = eval {
         my $locks = blessed($source) && $source->{_selecto_row_lock};
-        $self->_pg_context_statement($locks ? 'BEGIN; ' : 'BEGIN READ ONLY NOT DEFERRABLE; ', 1);
+        $self->_pg_context_statement(
+            $locks ? 'BEGIN; ' : 'BEGIN READ ONLY NOT DEFERRABLE; ', 1 );
         local $self->{_selecto_pg_read_guard} = 1;
         $result = $work->();
         1;
     };
     $error = $@ unless $ok;
-    my $ended = eval { local $self->dbh->{PrintWarn} = 0; $self->_transaction_text('ROLLBACK', 'database context rollback failed'); 1 };
+    my $ended = eval {
+        local $self->dbh->{PrintWarn} = 0;
+        $self->_transaction_text( 'ROLLBACK',
+            'database context rollback failed' );
+        1;
+    };
     unless ($ended) {
-        Selecto::Adapter::_quarantine_handle($self->dbh);
+        Selecto::Adapter::_quarantine_handle( $self->dbh );
         eval { local $self->dbh->{PrintError} = 0; $self->dbh->disconnect };
-        die($error // Selecto::Error->new(code => 'db_context_refused', message => 'database context cleanup failed'));
+        die(
+            $error // Selecto::Error->new(
+                code    => 'db_context_refused',
+                message => 'database context cleanup failed'
+            )
+        );
     }
     die $error unless $ok;
     return $result;
@@ -3031,22 +3148,27 @@ sub _pg_context_read {
 
 # A host handler owns its transaction: verify it before the write savepoint.
 sub _handler_unit {
-    my ($self, $operation) = @_;
-    $self->_pg_context_statement('', 0) if $self->_execution_db_context;
+    my ( $self, $operation ) = @_;
+    $self->_pg_context_statement( '', 0 ) if $self->_execution_db_context;
     return $self->SUPER::_handler_unit($operation);
 }
 
 sub _external_transaction {
-    my ($self, $work) = @_;
-    $self->_pg_context_statement('', 0) if $self->_execution_db_context;
+    my ( $self, $work ) = @_;
+    $self->_pg_context_statement( '', 0 ) if $self->_execution_db_context;
     return $self->SUPER::_external_transaction($work);
 }
 
 sub _pg_begin_read {
     my ( $self, $locks, $explicit ) = @_;
     my $dbh = $self->{dbh};
-    if ($self->_execution_db_context) {
-        $self->_pg_context_statement($explicit ? 'BEGIN READ ONLY NOT DEFERRABLE; ' : 'SET TRANSACTION READ ONLY, NOT DEFERRABLE; ', 1);
+    if ( $self->_execution_db_context ) {
+        $self->_pg_context_statement(
+            $explicit
+            ? 'BEGIN READ ONLY NOT DEFERRABLE; '
+            : 'SET TRANSACTION READ ONLY, NOT DEFERRABLE; ',
+            1
+        );
         return;
     }
     $self->_pg_require_utf8 unless $explicit;
@@ -3084,14 +3206,17 @@ sub _lock_shared_keys {
                   . ' AS pg_catalog.text), 0)) AS pg_catalog.text), '
                   . q{pg_catalog.current_setting('transaction_isolation')}
             )
-        ) or die Selecto::SQL::_dbi_error( $self->dbh, 'shared key lock preparation failed' );
-        defined( $self->_execute_statement( $sth, ["selecto shared key $name"] ) )
+          )
+          or die Selecto::SQL::_dbi_error( $self->dbh,
+            'shared key lock preparation failed' );
+        defined(
+            $self->_execute_statement( $sth, ["selecto shared key $name"] ) )
           or die Selecto::SQL::_dbi_error( $sth, 'shared key lock failed' );
         my ( undef, $isolation ) = $sth->fetchrow_array;
         $sth->finish;
         Selecto::Error->throw( 'query_rule_not_evaluable',
-            'a key that another table shares cannot be checked in a REPEATABLE READ transaction' )
-          if ( $isolation // 'repeatable read' ) eq 'repeatable read';
+'a key that another table shares cannot be checked in a REPEATABLE READ transaction'
+        ) if ( $isolation // 'repeatable read' ) eq 'repeatable read';
     }
     return;
 }
@@ -3124,35 +3249,47 @@ sub _insert_scope_failure {
 # end with it). In the host's transaction a read runs as written: the host
 # owns that transaction. Nested reads run under the outer one.
 sub _read_clock_scope_needed {
-    my ($self, $query) = @_;
-    return 0 if $self->{_selecto_pg_read_guard}
-      || (ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
-      || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
+    my ( $self, $query ) = @_;
+    return 0
+      if $self->{_selecto_pg_read_guard}
+      || ( ref( $self->{_selecto_read_clock} ) eq 'HASH'
+        && defined( $self->{_selecto_read_clock}{today} ) )
+      || defined(
+          $query
+        ? $query->timezone // $self->default_timezone
+        : $self->default_timezone
+      );
+
     # A row lock gets a transaction of its own only on a native handle. On any
     # other handle _guarded_read opens nothing, so there is no scope to wait
     # for, and a caller told to wait would ask again without end.
     return $self->_execution_db_context
-      || ($query && defined($query->row_lock) && $self->_pg_session_checked);
+      || ( $query
+        && defined( $query->row_lock )
+        && $self->_pg_session_checked );
 }
 
 sub _bounded_clock_scope_needed {
     my ($self) = @_;
     return !$self->{_selecto_pg_read_guard}
-      && !(ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
-      && !defined($self->default_timezone) && $self->_pg_session_checked;
+      && !( ref( $self->{_selecto_read_clock} ) eq 'HASH'
+        && defined( $self->{_selecto_read_clock}{today} ) )
+      && !defined( $self->default_timezone )
+      && $self->_pg_session_checked;
 }
 
 sub _guarded_read {
     my ( $self, $source, $work ) = @_;
     $self->_assert_connection_usable;
-    if ($self->_execution_db_context) {
-        Selecto::Error->throw('unsupported_feature', 'database context requires a native PostgreSQL handle')
+    if ( $self->_execution_db_context ) {
+        Selecto::Error->throw( 'unsupported_feature',
+            'database context requires a native PostgreSQL handle' )
           unless $self->_pg_session_checked;
-        if ($self->{_selecto_pg_read_guard}) {
-            $self->_pg_context_statement('', 0);
+        if ( $self->{_selecto_pg_read_guard} ) {
+            $self->_pg_context_statement( '', 0 );
             return $work->();
         }
-        return $self->_pg_context_read($source, $work);
+        return $self->_pg_context_read( $source, $work );
     }
     return $work->() if $self->{_selecto_pg_read_guard};
 
@@ -3327,19 +3464,21 @@ sub _compile_write {
 sub _identity_same_sql {
     my ( $self, $left, $right, $exact ) = @_;
     my $same =
-        "CASE WHEN pg_catalog.textne(($left)::pg_catalog.text COLLATE pg_catalog.\"C\", "
+"CASE WHEN pg_catalog.textne(($left)::pg_catalog.text COLLATE pg_catalog.\"C\", "
       . "($right)::pg_catalog.text) THEN NULL ELSE 1 END IS NOT NULL";
     return $same unless $exact == 2;
 
     # Equal values of these types may have different texts, such as 1 and 1.0.
-    return "(pg_catalog.pg_typeof($left) = ANY ('{smallint,integer,bigint,numeric,"
+    return
+        "(pg_catalog.pg_typeof($left) = ANY ('{smallint,integer,bigint,numeric,"
       . "real,double precision,interval}'::pg_catalog.regtype[]) OR $same)";
 }
 
 sub _identity_equal_sql {
     my ( $self, $left, $right, $exact ) = @_;
     return "$left = $right" unless $exact;
-    return "($left = $right AND "
+    return
+      "($left = $right AND "
       . $self->_identity_same_sql( $left, $right, $exact ) . ')';
 }
 
@@ -3347,7 +3486,8 @@ sub _identity_correlation_sql {
     my ( $self, $inner, $outer, $exact ) = @_;
     my $plain = "$inner IS NOT DISTINCT FROM $outer";
     return $plain unless $exact;
-    return "($plain AND "
+    return
+      "($plain AND "
       . $self->_identity_same_sql( $inner, $outer, $exact ) . ')';
 }
 
@@ -3357,13 +3497,13 @@ sub _identity_values_sql {
     my $plain = $self->SUPER::_identity_values_sql( $column, $values, $params );
     return $plain unless $exact;
 
-    # The comparison of the bytes is true for a NULL. Beside other members that
-    # would accept a value that the list finds under the collation only, so a NULL
-    # is unknown here, as in SQL.
+  # The comparison of the bytes is true for a NULL. Beside other members that
+  # would accept a value that the list finds under the collation only, so a NULL
+  # is unknown here, as in SQL.
     my @same = map {
         my $value  = $params->[ $_ - 1 ];
         my $marker = $self->placeholder($_);
-        my $sql = $self->_identity_same_sql( $column, $marker, $exact );
+        my $sql    = $self->_identity_same_sql( $column, $marker, $exact );
            !defined $value ? 'NULL'
           : ref $value     ? "($sql AND ($marker IS NOT NULL OR NULL))"
           :                  $sql;
@@ -3412,7 +3552,9 @@ sub _identity_type {
     my ( $self, $type ) = @_;
     my $name = ref($type) eq 'HASH' ? $type->{type} : $type;
     return 0
-      if defined($name) && !ref($name) && lc($name) =~ /\A\s*(?:uuid|binary_id)\s*\z/;
+      if defined($name)
+      && !ref($name)
+      && lc($name) =~ /\A\s*(?:uuid|binary_id)\s*\z/;
     return $self->SUPER::_identity_type($type);
 }
 
@@ -3433,7 +3575,7 @@ sub _compile_expression {
       && $expression->isa('Selecto::Expression') ? $expression->kind : '';
     $self->{_selecto_sense} = $self->_sense_below($kind);
     my $exact =
-      $self->_compares_bytes($kind)
+        $self->_compares_bytes($kind)
       ? $self->_identity_predicate_sql( $domain, $expression, $params )
       : undef;
     return $exact
@@ -3462,7 +3604,9 @@ sub _reused_group_sql {
     return $self->_exact_text_sql($sql) . ", $sql";
 }
 
-sub _exact_text_sql { return "(($_[1])::pg_catalog.text COLLATE pg_catalog.\"C\")" }
+sub _exact_text_sql {
+    return "(($_[1])::pg_catalog.text COLLATE pg_catalog.\"C\")";
+}
 
 # In the host's transaction nothing stops a write, so a hand-built read that would
 # write refuses by its words first (this stops honest mistakes, not evasion):

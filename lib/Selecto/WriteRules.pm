@@ -2,21 +2,21 @@ package Selecto::WriteRules;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util                    qw(blessed refaddr reftype);
-use Hash::Util::FieldHash           qw(fieldhash);
-use JSON::PP                        ();
-use Cpanel::JSON::XS                ();
-use Math::BigInt                    ();
-use Math::BigFloat                  ();
-use Selecto::ExactMath              ();
-use B                               ();
-use Selecto::InsertAdmission        ();
-use Selecto::Error                  ();
-use Selecto::Query                  ();
-use Selecto::Expression             ();
-use Selecto::QueryEnforcement       ();
-use Selecto::Write::ParentTenant    ();
-use Selecto::SQL                    ();
+use Scalar::Util                 qw(blessed refaddr reftype);
+use Hash::Util::FieldHash        qw(fieldhash);
+use JSON::PP                     ();
+use Cpanel::JSON::XS             ();
+use Math::BigInt                 ();
+use Math::BigFloat               ();
+use Selecto::ExactMath           ();
+use B                            ();
+use Selecto::InsertAdmission     ();
+use Selecto::Error               ();
+use Selecto::Query               ();
+use Selecto::Expression          ();
+use Selecto::QueryEnforcement    ();
+use Selecto::Write::ParentTenant ();
+use Selecto::SQL                 ();
 our $HYDRATION;
 my $STORED_FAILURES;
 fieldhash my %WRITE_COMMANDS;
@@ -33,7 +33,8 @@ sub stored_stages {
     my ( $class, $domain, $operation ) = @_;
     my $rules = $domain->rules;
     return () unless $rules;
-    return grep { @{ $rules->applicable_paths( $_, $operation ) } }
+    return
+      grep { @{ $rules->applicable_paths( $_, $operation ) } }
       qw(candidate transaction evidence);
 }
 
@@ -44,16 +45,21 @@ sub stamp_write_command {
         domain_fingerprint => $engine->domain->fingerprint,
         relation           => $engine->domain->table,
         operation          => $command->operation,
-        digest             => Selecto::Write::PortableCommand::_receipt_digest($command),
-        pending_stages     => [ @{ $options{pending_stages} // [] } ],
-        ( defined( $options{measured_work} ) ? ( measured_work => $options{measured_work} ) : () ),
+        digest => Selecto::Write::PortableCommand::_receipt_digest($command),
+        pending_stages => [ @{ $options{pending_stages} // [] } ],
+        (
+            defined( $options{measured_work} )
+            ? ( measured_work => $options{measured_work} )
+            : ()
+        ),
     };
     return $command;
 }
 
 sub pending_rule_stages {
     my ( $class, $command ) = @_;
-    return [] unless blessed($command) && $command->isa('Selecto::Write::Command');
+    return []
+      unless blessed($command) && $command->isa('Selecto::Write::Command');
     my $receipt = $WRITE_COMMANDS{$command};
     return [] unless $receipt;
     return [ @{ $receipt->{pending_stages} // [] } ];
@@ -62,17 +68,20 @@ sub pending_rule_stages {
 sub verify_write_command {
     my ( $class, $engine, $command ) = @_;
     Selecto::Error->throw( 'invalid_write',
-        'evaluate_host_candidate requires a command produced by write_command for this domain' )
-      unless blessed($command) && $command->isa('Selecto::Write::Command');
+'evaluate_host_candidate requires a command produced by write_command for this domain'
+    ) unless blessed($command) && $command->isa('Selecto::Write::Command');
     my $receipt = $WRITE_COMMANDS{$command};
     Selecto::Error->throw( 'invalid_write',
-        'evaluate_host_candidate requires a command produced by write_command for this domain' )
+'evaluate_host_candidate requires a command produced by write_command for this domain'
+      )
       unless $receipt
-      && ( $receipt->{domain_fingerprint} // '' ) eq $engine->domain->fingerprint
-      && ( $receipt->{relation}           // '' ) eq $engine->domain->table
-      && ( $receipt->{operation}          // '' ) eq $command->operation;
+      && ( $receipt->{domain_fingerprint} // '' ) eq
+      $engine->domain->fingerprint
+      && ( $receipt->{relation}  // '' ) eq $engine->domain->table
+      && ( $receipt->{operation} // '' ) eq $command->operation;
     require Selecto::Write::PortableCommand;
-    my $digest = eval { Selecto::Write::PortableCommand::_receipt_digest($command) };
+    my $digest =
+      eval { Selecto::Write::PortableCommand::_receipt_digest($command) };
     Selecto::Error->throw( 'invalid_write',
         'evaluate_host_candidate command was modified after write_command' )
       unless defined($digest) && $digest eq $receipt->{digest};
@@ -88,24 +97,34 @@ sub evaluate_host_candidate {
             return $class->_with_stored_failure_deferral(
                 sub {
                     my $values = Selecto::DataRules::_copy_plain(
-                        $candidate, $engine->limits, 'evaluation_limit',
-                        'rule subject'
+                        $candidate,         $engine->limits,
+                        'evaluation_limit', 'rule subject'
                     );
                     my ( $normalized, $outcomes, $obligations ) =
-                      $class->_stored_values( $engine, $command, $values,
-                        written_relations => [ grep { ref( $values->{$_} ) eq 'ARRAY' } keys %$values ],
-                        authoritative_transaction => $options{in_transaction} ? 1 : 0 );
-                    _refuse_unwritten_change( $engine, $command, $values, $normalized )
+                      $class->_stored_values(
+                        $engine, $command, $values,
+                        written_relations => [
+                            grep { ref( $values->{$_} ) eq 'ARRAY' }
+                              keys %$values
+                        ],
+                        authoritative_transaction => $options{in_transaction}
+                        ? 1
+                        : 0
+                      );
+                    _refuse_unwritten_change( $engine, $command, $values,
+                        $normalized )
                       if $command->operation eq 'upsert';
                     $values = $normalized;
                     $engine->governed_write(
-                        $class->_normalized_command( $engine, $command,
-                            $candidate, $values ) );
-                    my @outcomes = @$outcomes;
+                        $class->_normalized_command(
+                            $engine, $command, $candidate, $values
+                        )
+                    );
+                    my @outcomes    = @$outcomes;
                     my @obligations = @$obligations;
-                    my $any_stage = @outcomes || @obligations;
+                    my $any_stage   = @outcomes || @obligations;
                     my $disposition =
-                      $any_stage
+                         $any_stage
                       && @outcomes
                       && !@obligations
                       && !( grep { $_->{disposition} ne 'not_applicable' }
@@ -141,7 +160,8 @@ sub _refuse_unwritten_change {
     # The normalized values were converted before and after the rules.
     $before = _typed_subject( $engine, $before ) for 1 .. 2;
     my $metadata = $command->metadata;
-    my %updated  = map { ( $_ => 1 ) } @{ $metadata->{upsert_update_fields} // [] };
+    my %updated =
+      map { ( $_ => 1 ) } @{ $metadata->{upsert_update_fields} // [] };
     delete @updated{ @{ $metadata->{conflict_target} // [] } };
     for my $field ( keys %{ $engine->domain->fields } ) {
         next if $updated{$field} || !exists $after->{$field};
@@ -189,9 +209,11 @@ sub has_stored_rules {
 }
 
 sub _pending {
-    Selecto::Error->throw( 'required_data_rule_pending',
+    Selecto::Error->throw(
+        'required_data_rule_pending',
         $_[0] // 'required rule lacks a complete governed candidate',
-        ref( $_[1] ) eq 'HASH' ? $_[1] : () );
+        ref( $_[1] ) eq 'HASH' ? $_[1] : ()
+    );
 }
 
 # Runs one graph node's storage step and marks a pending-rule refusal with
@@ -236,8 +258,8 @@ sub _predicate {
 
 sub rows {
     my ( $class, $engine, $predicate, $maximum, %options ) = @_;
-    $engine->adapter->rule_lock_relation($engine->domain->table)
-        if $engine->adapter->can('rule_lock_relation');
+    $engine->adapter->rule_lock_relation( $engine->domain->table )
+      if $engine->adapter->can('rule_lock_relation');
     $maximum = 1000 - $HYDRATION->{loaded}
       if $HYDRATION && $maximum > 1000 - $HYDRATION->{loaded};
     my $fields = _fields( $engine->domain );
@@ -252,7 +274,7 @@ sub rows {
 
     # MySQL and MariaDB lock what is read here until the write is done.
     local $engine->adapter->{_selecto_candidate_read} = 1;
-    local $Selecto::Domain::V3::QueryGuard::INTERNAL  = 1;
+    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
     my $result = $engine->all($query);
     _pending('candidate provider did not establish a complete bounded snapshot')
       if exists( $result->{complete} ) && !$result->{complete};
@@ -264,7 +286,9 @@ sub rows {
             my $row = $_;
             my $values =
               +{ map { ( $fields->[$_] => $row->[$_] ) } 0 .. $#$fields };
-            $options{raw} ? $values : _typed_subject( $engine, $values, undef, 1 )
+            $options{raw}
+              ? $values
+              : _typed_subject( $engine, $values, undef, 1 )
         } @{ $result->{rows} }
     ];
 }
@@ -279,13 +303,20 @@ sub rows {
 # row's own. $rechecked says that this row's collections are read again after
 # the write (recheck_delta_root), so its table may have ordinary triggers.
 sub _check_storage {
-    my ( $engine, $command, $bound_fields, $read, $insert_only, $rechecked ) = @_;
-    return {} unless $engine->adapter->name eq 'sqlite' || $engine->adapter->name eq 'postgresql';
-    if ($engine->adapter->name eq 'postgresql'
-        && __PACKAGE__->has_stored_rules($engine->domain, $command->operation)) {
-        my ($isolation) = $engine->adapter->dbh->selectrow_array('SHOW transaction_isolation');
-        _pending('PostgreSQL rule candidates require READ COMMITTED for fresh protected hydration')
-            unless $isolation eq 'read committed';
+    my ( $engine, $command, $bound_fields, $read, $insert_only, $rechecked ) =
+      @_;
+    return {}
+      unless $engine->adapter->name eq 'sqlite'
+      || $engine->adapter->name eq 'postgresql';
+    if ( $engine->adapter->name eq 'postgresql'
+        && __PACKAGE__->has_stored_rules( $engine->domain, $command->operation )
+      )
+    {
+        my ($isolation) =
+          $engine->adapter->dbh->selectrow_array('SHOW transaction_isolation');
+        _pending(
+'PostgreSQL rule candidates require READ COMMITTED for fresh protected hydration'
+        ) unless $isolation eq 'read committed';
     }
     my %fields = map { ( $_ => 1 ) }
       ( grep { !$read || $read->{$_} } keys %{ $command->assignments } ),
@@ -301,19 +332,28 @@ sub _check_storage {
           && lc( $engine->domain->fields->{$_} ) !~
           /\A(?:integer|bigint|decimal|string|text|boolean|date)\z/
     } keys %fields;
+
     # Only public fields are named: with debug_sql the typed details reach
     # the response body.
-    _pending( 'rule candidates require supported physical scalar types',
-        { reason => 'unsupported_type', rule_storage_fields => [
-            grep { eval { $engine->domain->field_is_public($_) } } @unsupported ] } )
-      if @unsupported;
+    _pending(
+        'rule candidates require supported physical scalar types',
+        {
+            reason              => 'unsupported_type',
+            rule_storage_fields => [
+                grep {
+                    eval { $engine->domain->field_is_public($_) }
+                } @unsupported
+            ]
+        }
+    ) if @unsupported;
     my %types = map { ( $_ => lc( $engine->domain->fields->{$_} ) ) }
       grep { exists( $engine->domain->fields->{$_} ) } keys %fields;
     my $ok = eval {
-        $engine->adapter->rule_candidate_storage($command, \%types,
+        $engine->adapter->rule_candidate_storage(
+            $command, \%types,
             insert_only => $insert_only ? 1 : 0,
-            ( $rechecked ? ( rechecked => 1 ) : ( _reuse_checked => 1 ) ))
-          if $engine->adapter->can('rule_candidate_storage');
+            ( $rechecked ? ( rechecked => 1 ) : ( _reuse_checked => 1 ) )
+        ) if $engine->adapter->can('rule_candidate_storage');
         $engine->adapter->insert_admission_storage( $command, \%types,
             for_rules => 1 );
         1;
@@ -351,29 +391,42 @@ sub candidate {
             raw     => 1,
             trusted => [ Selecto::SQL::_host_scope($command) ]
         );
-        if (!@$rows && $graph_child) {
+        if ( !@$rows && $graph_child ) {
+
             # Tell a row that is not there from one that a write-once guard
             # refuses. The row is looked for within the parent and the limits of
             # the host only: what they leave out is not there, whoever owns it.
-            my $primary=$engine->domain->primary_key;
-            my @keys=ref($primary) eq 'ARRAY' ? @$primary : ($primary);
-            my %keys=map { $_=>1 } @keys;
-            my @scan=($command->predicate);my %identity;
+            my $primary = $engine->domain->primary_key;
+            my @keys    = ref($primary) eq 'ARRAY' ? @$primary : ($primary);
+            my %keys    = map { $_ => 1 } @keys;
+            my @scan    = ( $command->predicate );
+            my %identity;
             while (@scan) {
-                my $term=pop @scan;next unless blessed($term) && $term->isa('Selecto::Expression');
-                if ($term->kind eq 'and') {push @scan,@{$term->arguments->[0]};next}
+                my $term = pop @scan;
+                next unless blessed($term) && $term->isa('Selecto::Expression');
+                if ( $term->kind eq 'and' ) {
+                    push @scan, @{ $term->arguments->[0] };
+                    next;
+                }
                 next unless $term->kind eq 'eq';
-                my ($field,$value)=@{$term->arguments};
-                next unless $field->kind eq 'field' && $value->kind eq 'literal'
-                    && $keys{$field->arguments->[0]};
-                $identity{$field->arguments->[0]}=$term;
+                my ( $field, $value ) = @{ $term->arguments };
+                next
+                  unless $field->kind eq 'field'
+                  && $value->kind eq 'literal'
+                  && $keys{ $field->arguments->[0] };
+                $identity{ $field->arguments->[0] } = $term;
             }
-            if (@keys && keys(%identity)==@keys) {
-                my $limit=$command->_with(predicate=>Selecto::Expression->all(map {$identity{$_}} @keys));
-                my $within=$added ? [] : $class->rows($engine,_predicate($limit),1,raw=>1,
-                    trusted=>[Selecto::SQL::_host_scope($limit)]);
-                Selecto::Error->throw('ambiguous_candidate_identity',
-                    'child delta identity does not resolve a stored candidate') unless @$within;
+            if ( @keys && keys(%identity) == @keys ) {
+                my $limit = $command->_with( predicate =>
+                      Selecto::Expression->all( map { $identity{$_} } @keys ) );
+                my $within = $added ? [] : $class->rows(
+                    $engine, _predicate($limit), 1,
+                    raw     => 1,
+                    trusted => [ Selecto::SQL::_host_scope($limit) ]
+                );
+                Selecto::Error->throw( 'ambiguous_candidate_identity',
+                    'child delta identity does not resolve a stored candidate' )
+                  unless @$within;
             }
         }
         Selecto::Error->throw( 'cardinality_mismatch',
@@ -383,30 +436,53 @@ sub candidate {
         $stored = 1;
     }
     elsif ( $command->operation eq 'upsert' ) {
-        _pending('protected upsert rules require a provider-selected stored branch')
-            if $class->has_stored_rules($engine->domain, 'upsert');
+        _pending(
+            'protected upsert rules require a provider-selected stored branch')
+          if $class->has_stored_rules( $engine->domain, 'upsert' );
         my $target = $command->metadata->{conflict_target} // [];
-        _pending('upsert collection requires an exact declared conflict identity') unless @$target;
+        _pending(
+            'upsert collection requires an exact declared conflict identity')
+          unless @$target;
         my @terms;
         for my $field (@$target) {
             my $value = $command->assignments->{$field};
-            $value = $value->arguments->[0] if blessed($value) && $value->isa('Selecto::Write::Expression') && $value->kind eq 'literal';
-            _pending('upsert conflict identity must be literal') if !defined($value) || ref($value);
-            push @terms, Selecto::SQL::_key_comparison($field,$value);
+            $value = $value->arguments->[0]
+              if blessed($value)
+              && $value->isa('Selecto::Write::Expression')
+              && $value->kind eq 'literal';
+            _pending('upsert conflict identity must be literal')
+              if !defined($value) || ref($value);
+            push @terms, Selecto::SQL::_key_comparison( $field, $value );
         }
         my $identity = Selecto::QueryEnforcement::combine(@terms);
-        my $scope = _predicate($command);
-        my $all = $added ? [] : $class->rows($engine, $identity, 1, raw=>1, trusted=>[$identity]);
-        my $predicate = Selecto::QueryEnforcement::combine($scope, @terms);
-        my $rows = $added ? [] : $class->rows($engine, $predicate, 1, raw=>1, trusted=>[$predicate]);
-        Selecto::Error->throw('cardinality_mismatch', 'upsert conflict is outside its governed scope')
-            if @$all && !@$rows;
+        my $scope    = _predicate($command);
+        my $all      = $added ? [] : $class->rows(
+            $engine, $identity, 1,
+            raw     => 1,
+            trusted => [$identity]
+        );
+        my $predicate = Selecto::QueryEnforcement::combine( $scope, @terms );
+        my $rows      = $added ? [] : $class->rows(
+            $engine, $predicate, 1,
+            raw     => 1,
+            trusted => [$predicate]
+        );
+        Selecto::Error->throw( 'cardinality_mismatch',
+            'upsert conflict is outside its governed scope' )
+          if @$all && !@$rows;
         $stored = @$rows ? 1 : 0;
         $values = $rows->[0] // {};
-        my %updates = map {$_=>1} @{ $command->metadata->{upsert_update_fields} // [] };
+        my %updates =
+          map { $_ => 1 } @{ $command->metadata->{upsert_update_fields} // [] };
+
         if (@$rows) {
             my $assignments = $command->assignments;
-            $command = $command->with_assignments({map {$_=>$assignments->{$_}} grep {$updates{$_}} keys %$assignments});
+            $command = $command->with_assignments(
+                {
+                    map  { $_ => $assignments->{$_} }
+                    grep { $updates{$_} } keys %$assignments
+                }
+            );
         }
     }
     for my $field ( keys %{ $command->assignments } ) {
@@ -417,7 +493,7 @@ sub candidate {
         }
         $values->{$field} = $value;
     }
-    return wantarray ? ($values, $stored) : $values;
+    return wantarray ? ( $values, $stored ) : $values;
 }
 
 sub _at {
@@ -447,19 +523,29 @@ sub _consumed_only_for_absent {
     for my $binding ( values %{ $rules->{bindings} // {} } ) {
         next unless Selecto::DataRules::_applies( $binding, $req, $rules );
         my $root = $binding->{subject}{path};
-        my $uses = ( ref($root) eq 'ARRAY' && @$root == 1 && $root->[0] eq $col ) ? 1 : 0;
-        my $def  = $rules->{definitions}{ $binding->{rule}{id} } // {};
-        for my $prepared ( $def->{prepared}, $binding->{prepared_condition} // () ) {
+        my $uses =
+          ( ref($root) eq 'ARRAY' && @$root == 1 && $root->[0] eq $col )
+          ? 1
+          : 0;
+        my $def = $rules->{definitions}{ $binding->{rule}{id} } // {};
+        for my $prepared ( $def->{prepared},
+            $binding->{prepared_condition} // () )
+        {
             next unless defined $prepared;
             for my $dep ( @{ Selecto::RuleTest->dependencies($prepared) } ) {
-                if ( ref( $dep->[0] ) eq 'HASH' && $dep->[0]{root} && ( $dep->[1] // '' ) eq $col ) {
+                if (   ref( $dep->[0] ) eq 'HASH'
+                    && $dep->[0]{root}
+                    && ( $dep->[1] // '' ) eq $col )
+                {
                     $uses = 1;
                 }
             }
         }
         next unless $uses;
         $matched = 1;
-        return 0 unless _test_is_presence_absent( $def->{test} ) && !defined( $binding->{prepared_condition} );
+        return 0
+          unless _test_is_presence_absent( $def->{test} )
+          && !defined( $binding->{prepared_condition} );
     }
     return $matched;
 }
@@ -468,11 +554,18 @@ sub evaluate {
     my ( $class, $rules, $stage, $operation, $subject, %options ) = @_;
     my $written = $options{written_fields};
     my $paths =
-      $rules->applicable_paths( $stage, $operation, $options{action}, $written );
-    return ( $options{return_result}
-        ? { disposition => 'passed', values => $subject, outcomes => [], obligations => [] }
-        : $subject )
-      unless @$paths;
+      $rules->applicable_paths( $stage, $operation, $options{action},
+        $written );
+    return (
+        $options{return_result}
+        ? {
+            disposition => 'passed',
+            values      => $subject,
+            outcomes    => [],
+            obligations => []
+          }
+        : $subject
+    ) unless @$paths;
     my $consumed =
       $rules->consumed_paths( $stage, $operation, $options{action}, $written );
     my $unknown;
@@ -481,17 +574,21 @@ sub evaluate {
         $subject = _clean_input($subject);
     }
     else {
-        my $opaque = ref( $options{opaque_fields} ) eq 'HASH' ? $options{opaque_fields} : {};
+        my $opaque =
+          ref( $options{opaque_fields} ) eq 'HASH'
+          ? $options{opaque_fields}
+          : {};
         my %pk;
         if ( $options{domain} ) {
             my $pk = $options{domain}->primary_key;
-            %pk = map { $_ => 1 } ( ref($pk) eq 'ARRAY' ? @$pk : defined($pk) ? ($pk) : () );
+            %pk = map { $_ => 1 }
+              ( ref($pk) eq 'ARRAY' ? @$pk : defined($pk) ? ($pk) : () );
         }
         $unknown = grep {
             !(
                 _known_path( $options{domain}, $subject, $_ )
                 || (
-                    $operation eq 'insert'
+                       $operation eq 'insert'
                     && ref($_) eq 'ARRAY'
                     && @$_ == 1
                     && !ref( $_->[0] )
@@ -500,13 +597,17 @@ sub evaluate {
                     && !$pk{ $_->[0] }
                     && !exists( $subject->{ $_->[0] } )
                     && !$opaque->{ $_->[0] }
-                    && _consumed_only_for_absent( $rules, $stage, $operation, $options{action}, $written, $_->[0] )
+                    && _consumed_only_for_absent(
+                        $rules,           $stage,   $operation,
+                        $options{action}, $written, $_->[0]
+                    )
                 )
             )
         } @$consumed;
     }
-    my $method   = $options{test_only} ? '_recheck' : 'evaluate';
-    my $auth_tx  = exists( $options{authoritative_transaction} )
+    my $method = $options{test_only} ? '_recheck' : 'evaluate';
+    my $auth_tx =
+      exists( $options{authoritative_transaction} )
       ? $options{authoritative_transaction}
       : 1;
     my $evaluate = sub {
@@ -516,8 +617,8 @@ sub evaluate {
             subject   => $subject,
             ( ref($written) eq 'HASH' ? ( written_fields => $written ) : () ),
             (
-                $stage eq 'transaction' && $auth_tx
-                ? ( authoritative_stage => 'transaction' )
+                $stage eq 'transaction'
+                  && $auth_tx ? ( authoritative_stage => 'transaction' )
                 : ()
             ),
             (
@@ -744,9 +845,10 @@ sub _typed_subject {
 # INPUT consumes submitted assignments before any stored candidate is hydrated.
 # All deprecated declarations have already lowered into the canonical rules.
 sub prepare_submitted {
-    my ($class, $engine, $command, %options) = @_;
-    my $prepared = $class->_prepare_submitted($engine, $command, %options);
-    return $command if Scalar::Util::refaddr($prepared) == Scalar::Util::refaddr($command);
+    my ( $class, $engine, $command, %options ) = @_;
+    my $prepared = $class->_prepare_submitted( $engine, $command, %options );
+    return $command
+      if Scalar::Util::refaddr($prepared) == Scalar::Util::refaddr($command);
     return $engine->governed_write($prepared);
 }
 
@@ -767,8 +869,8 @@ sub _prepare_submitted {
     my $original = $options{input} // $class->literal_input($command);
     my $input    = $original;
     if ( $has_input && !$accepted_input ) {
-        $input = $class->evaluate( $rules, 'input', $command->operation,
-            $original );
+        $input =
+          $class->evaluate( $rules, 'input', $command->operation, $original );
     }
     for my $field ( keys %$assignments ) {
         my $value = $assignments->{$field};
@@ -785,8 +887,7 @@ sub _prepare_submitted {
           || _changed( $input->{$field}, $original->{$field} );
     }
     $command = $command->with_assignments(
-        $engine->domain->normalize_write_assignments($assignments)
-    );
+        $engine->domain->normalize_write_assignments($assignments) );
     $engine->_check_input_values($command);
     return $command;
 }
@@ -796,18 +897,22 @@ sub _prepare_submitted {
 # a host supplies and owns its complete prospective storage values.
 sub _stored_values {
     my ( $class, $engine, $command, $values, %options ) = @_;
-    my $rules = $engine->domain->rules;
+    my $rules   = $engine->domain->rules;
     my $project = sub {
         my ($subject) = @_;
         $subject = _typed_subject( $engine, $subject, $options{read} );
-        if ( $options{native_projection}
+        if (   $options{native_projection}
             && $engine->adapter->can('rule_project_subject') )
         {
-            _pending('rule projection requires the row\'s checked storage types')
+            _pending(
+                'rule projection requires the row\'s checked storage types')
               unless ref( $options{types} ) eq 'HASH';
-            $subject = $engine->adapter->rule_project_subject( $command,
+            $subject = $engine->adapter->rule_project_subject(
+                $command,
                 $subject, $options{types},
-                insert_only => $options{insert_only} ? 1 : 0, _reuse_checked => 1 );
+                insert_only    => $options{insert_only} ? 1 : 0,
+                _reuse_checked => 1
+            );
         }
         return $subject;
     };
@@ -817,7 +922,9 @@ sub _stored_values {
     for my $field ( keys %{ $command->assignments } ) {
         my $val = $command->assignments->{$field};
         $opaque{$field} = 1
-          if blessed($val) && $val->isa('Selecto::Write::Expression') && $val->kind ne 'literal';
+          if blessed($val)
+          && $val->isa('Selecto::Write::Expression')
+          && $val->kind ne 'literal';
     }
     my $written;
     if (   $command->operation eq 'update'
@@ -833,30 +940,44 @@ sub _stored_values {
     }
     my ( @outcomes, @obligations );
     for my $stage (qw(candidate transaction evidence)) {
-        next unless @{ $rules->applicable_paths( $stage, $command->operation, undef, $written ) };
+        next
+          unless @{
+            $rules->applicable_paths( $stage, $command->operation, undef,
+                $written )
+          };
         my $result = $class->evaluate(
             $rules, $stage, $command->operation, $values,
-            domain => $engine->domain, projected => 1, return_result => 1,
+            domain                    => $engine->domain,
+            projected                 => 1,
+            return_result             => 1,
             authoritative_transaction => $options{authoritative_transaction},
             opaque_fields             => \%opaque,
             ( $written ? ( written_fields => $written ) : () ),
         );
         $values = $result->{values};
-        push @outcomes, @{ $result->{outcomes} };
+        push @outcomes,    @{ $result->{outcomes} };
         push @obligations, @{ $result->{obligations} };
     }
     $values = $project->($values);
-    if ( @{ $rules->applicable_paths( 'candidate', $command->operation, undef, $written ) } ) {
+    if (
+        @{
+            $rules->applicable_paths( 'candidate', $command->operation, undef,
+                $written )
+        }
+      )
+    {
         my $result = $class->evaluate(
             $rules, 'candidate', $command->operation, $values,
-            domain => $engine->domain, projected => 1, test_only => 1,
+            domain        => $engine->domain,
+            projected     => 1,
+            test_only     => 1,
             return_result => 1,
             opaque_fields => \%opaque,
             ( $written ? ( written_fields => $written ) : () ),
         );
         $values = $result->{values};
         my %final = map { $_->{binding_id} => $_ } @{ $result->{outcomes} };
-        @outcomes = map { $final{$_->{binding_id}} // $_ } @outcomes;
+        @outcomes = map { $final{ $_->{binding_id} } // $_ } @outcomes;
     }
     return ( $values, \@outcomes, \@obligations );
 }
@@ -873,34 +994,46 @@ sub _normalize {
     # row, read back) or for a row none of whose read values has a checked
     # type (nothing to cast): such a row runs what it ran before rule-less
     # rows were projected, on any storage.
-    unless ( $class->has_stored_rules( $engine->domain, $command->operation ) ) {
+    unless ( $class->has_stored_rules( $engine->domain, $command->operation ) )
+    {
         my $subject = _typed_subject( $engine, $values, $read );
         my $types   = $options{types} // {};
         return ( $command, $subject )
           if $options{reference_only}
           || !grep { exists( $types->{$_} ) } keys %$subject;
-        my ($stored) = $class->_stored_values( $engine, $command, $values,
-            native_projection => 1, read => $read, types => $options{types},
-            insert_only => $options{insert_only} );
+        my ($stored) = $class->_stored_values(
+            $engine, $command, $values,
+            native_projection => 1,
+            read              => $read,
+            types             => $options{types},
+            insert_only       => $options{insert_only}
+        );
         return ( $command, $stored );
     }
     my $before = Selecto::DataRules::_copy_plain( $values, $engine->limits,
         'evaluation_limit', 'rule subject' );
-    ($values) = $class->_stored_values( $engine, $command, $values,
-        native_projection => 1, authoritative_transaction => 1,
-        read => $read, types => $options{types},
-        insert_only => $options{insert_only},
-        reference_only => $options{reference_only},
-        ( ref( $options{written_relations} ) eq 'ARRAY' ? ( written_relations => $options{written_relations} ) : () ) );
+    ($values) = $class->_stored_values(
+        $engine, $command, $values,
+        native_projection         => 1,
+        authoritative_transaction => 1,
+        read                      => $read,
+        types                     => $options{types},
+        insert_only               => $options{insert_only},
+        reference_only            => $options{reference_only},
+        (
+            ref( $options{written_relations} ) eq 'ARRAY'
+            ? ( written_relations => $options{written_relations} )
+            : ()
+        )
+    );
 
     # A read anchor writes nothing: its rules are checked on its stored row,
     # and its command stays the one empty update it was.
     return ( $command, $values ) if $options{reference_only};
-    my $normalized = $class->_normalized_command( $engine, $command,
-        $before, $values );
+    my $normalized =
+      $class->_normalized_command( $engine, $command, $before, $values );
     my $assignments = $normalized->assignments;
-    _check_storage( $engine, $normalized, undef, $read,
-        $options{insert_only} )
+    _check_storage( $engine, $normalized, undef, $read, $options{insert_only} )
       unless $normalized->operation eq 'update' && !keys %$assignments;
     return ( $normalized, $values );
 }
@@ -925,11 +1058,13 @@ sub _normalized_command {
 # answer, which stays the write's own (stored, or the database's refusal).
 sub _changed {
     my @encoded = eval {
-        map { Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( [$_] ) }
-          @_[ 0, 1 ];
+        map {
+            Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( [$_] )
+        } @_[ 0, 1 ];
     };
     @encoded =
-      map { JSON::PP->new->allow_nonref(1)->canonical->encode( [$_] ) } @_[ 0, 1 ]
+      map { JSON::PP->new->allow_nonref(1)->canonical->encode( [$_] ) }
+      @_[ 0, 1 ]
       unless @encoded == 2;
     return $encoded[0] ne $encoded[1];
 }
@@ -972,18 +1107,19 @@ sub _govern {
     return $class->_govern_upsert( $engine, $command, %options )
       if $command->operation eq 'upsert';
     my $relationships = $engine->domain->writes->{relationships} // {};
-    my @rel_paths = map {
+    my @rel_paths     = map {
         my $stage = $_;
         grep { exists( $relationships->{ $_->[0] } ) } @{
             $engine->domain->rules->applicable_paths( $stage,
                 $command->operation )
         }
     } qw(candidate transaction evidence);
-    _pending('host-persisted relationship rules must be evaluated via evaluate_host_candidate')
+    _pending(
+'host-persisted relationship rules must be evaluated via evaluate_host_candidate'
+      )
       if grep { _is_host_persisted( $relationships->{ $_->[0] } ) } @rel_paths;
 
-    if (@rel_paths)
-    {
+    if (@rel_paths) {
         my ( $graph, $contexts ) = $engine->_prepared_graph(
             Selecto::Write::Graph->new(
                 nodes => [ { id => 'root', command => $command } ]
@@ -1013,7 +1149,9 @@ sub _key {
         [
             map {
                 my $value = $values->{$_};
-                if ( ( $domain->fields->{$_} // '' ) =~ /\A(?:integer|bigint)\z/ ) {
+                if ( ( $domain->fields->{$_} // '' ) =~
+                    /\A(?:integer|bigint)\z/ )
+                {
                     _pending('collection identity must retain exact integers')
                       unless "$value" =~ /\A[+-]?[0-9]+\z/;
                     +{
@@ -1041,44 +1179,51 @@ sub _key {
 # in this path reads the row: its own rule stages are empty, so no
 # normalizer, candidate, transaction or evidence rule runs on it.
 sub _graph_read_set {
-    my ( $class, %a ) = @_;
+    my ( $class,  %a )       = @_;
     my ( $engine, $command ) = @a{qw(engine command)};
-    return undef unless $command->operation eq 'insert';
-    return undef if $class->has_rules( $engine->domain, 'insert' );
+    return unless $command->operation eq 'insert';
+    return if $class->has_rules( $engine->domain, 'insert' );
     my $domain = $engine->domain;
     my %read   = map { ( $_->{field} => 1 ) } @{ $a{bindings} // [] };
     $read{$_} = 1 for keys %{ $a{met} // {} };
     if ( defined $a{edge_name} ) {
-        return undef unless ref( $a{ancestors} ) eq 'ARRAY' && @{ $a{ancestors} };
+        return
+          unless ref( $a{ancestors} ) eq 'ARRAY' && @{ $a{ancestors} };
         for my $ancestor ( @{ $a{ancestors} } ) {
             my ( $parent_engine, $parent_command ) = @$ancestor;
-            return undef unless $parent_engine && $parent_command;
-            my $rules = $parent_engine->domain->rules or next;
+            return unless $parent_engine && $parent_command;
+            my $rules  = $parent_engine->domain->rules or next;
             my $fields = $parent_engine->domain->fields;
             for my $stage (qw(input candidate transaction evidence)) {
-                for my $path ( @{ $rules->consumed_paths( $stage,
-                    $parent_command->operation ) } )
+                for my $path (
+                    @{
+                        $rules->consumed_paths( $stage,
+                            $parent_command->operation )
+                    }
+                  )
                 {
                     my $first = ref($path) eq 'ARRAY' ? $path->[0] : undef;
-                    return undef
-                      if !defined($first) || ref($first)
+                    return
+                         if !defined($first)
+                      || ref($first)
                       || !exists( $fields->{$first} );
                 }
             }
         }
         my $edge = $a{edge};
-        return undef unless ref($edge) eq 'HASH';
+        return unless ref($edge) eq 'HASH';
         my $identity = $edge->{identity_fields} // [ $domain->primary_key ];
         for my $field ( ref($identity) eq 'ARRAY' ? @$identity : $identity ) {
-            return undef unless defined($field) && !ref($field);
+            return unless defined($field) && !ref($field);
             $read{$field} = 1;
         }
-        my $groups = ( $edge->{write} // {} )->{unique_by} // $edge->{unique_by} // [];
-        return undef unless ref($groups) eq 'ARRAY';
+        my $groups = ( $edge->{write} // {} )->{unique_by}
+          // $edge->{unique_by} // [];
+        return unless ref($groups) eq 'ARRAY';
         for my $group (@$groups) {
-            return undef unless ref($group) eq 'ARRAY';
+            return unless ref($group) eq 'ARRAY';
             for my $field (@$group) {
-                return undef unless defined($field) && !ref($field);
+                return unless defined($field) && !ref($field);
                 $read{$field} = 1;
             }
         }
@@ -1086,7 +1231,7 @@ sub _graph_read_set {
     for my $spec ( values %{ $a{relationships} // {} } ) {
         next unless ref($spec) eq 'HASH';
         my $key = $spec->{parent_key} // $domain->primary_key;
-        return undef unless defined($key) && !ref($key);
+        return unless defined($key) && !ref($key);
         $read{$key} = 1;
     }
     return \%read;
@@ -1104,7 +1249,8 @@ sub _graph_read_set {
 sub _insert_only_graph {
     my ($graph) = @_;
     return 0 if @{ $graph->owned_sets };
-    return 0 if grep { $_->{command}->operation ne 'insert' } @{ $graph->nodes };
+    return 0
+      if grep { $_->{command}->operation ne 'insert' } @{ $graph->nodes };
     return 1;
 }
 
@@ -1117,21 +1263,27 @@ sub _refuse_meeting_upserts {
     push @{ $tables{ $engines->{ $_->{id} }->domain->table } }, $_
       for grep { !$_->{reference_only} } @$nodes;
     for my $table ( sort keys %tables ) {
-        for my $upsert ( grep { $_->{command}->operation eq 'upsert' } @{ $tables{$table} } ) {
+        for my $upsert ( grep { $_->{command}->operation eq 'upsert' }
+            @{ $tables{$table} } )
+        {
             my $domain = $engines->{ $upsert->{id} }->domain;
-            for my $fields ( $upsert->{command}->metadata->{conflict_target} // [],
+            for my $fields ( $upsert->{command}->metadata->{conflict_target}
+                // [],
                 [ $domain->primary_key ] )
             {
-                my $rows = $checked{$table}{ join "\0", map { ref($_) ? @$_ : $_ } @$fields } //= do {
+                my $rows = $checked{$table}{ join "\0",
+                    map { ref($_) ? @$_ : $_ } @$fields } //= do {
                     my %rows;
                     for my $node ( @{ $tables{$table} } ) {
                         my $key = _met_key( $domain, $fields, $node, $values );
                         $rows{$key}++ if defined $key;
                     }
                     \%rows;
-                };
-                my $key = _met_key( $domain, $fields, $upsert, $values ) // next;
-                _pending('an upsert would meet the row of another node of its graph')
+                    };
+                my $key = _met_key( $domain, $fields, $upsert, $values )
+                  // next;
+                _pending(
+                    'an upsert would meet the row of another node of its graph')
                   if $rows->{$key} > 1;
             }
         }
@@ -1147,14 +1299,17 @@ sub _met_key {
     my @key;
     for my $field ( map { ref($_) eq 'ARRAY' ? @$_ : $_ } @$fields ) {
         if ( !defined( $row{$field} ) ) {
-            my ($binding) = grep { $_->{field} eq $field } @{ $node->{bindings} // [] };
-            return undef unless $binding;
+            my ($binding) =
+              grep { $_->{field} eq $field } @{ $node->{bindings} // [] };
+            return unless $binding;
             push @key, "new $binding->{from}";
             next;
         }
         push @key, 'is ' . _key( $domain, [$field], \%row );
     }
-    return @key ? Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( \@key ) : undef;
+    return @key
+      ? Cpanel::JSON::XS->new->allow_nonref(1)->canonical->encode( \@key )
+      : undef;
 }
 
 sub admit_graph {
@@ -1174,6 +1329,7 @@ sub _admit_graph {
       map { ( $_ => $root->_graph_engine( $contexts->{$_}{domain} ) ) }
       keys %$contexts;
     my ( %children, %edges, %edge_names, %sets, %values );
+
     for my $node ( @nodes[ 1 .. $#nodes ] ) {
         _pending('protected graph candidates require one ownership binding')
           unless @{ $node->{bindings} } == 1;
@@ -1192,9 +1348,8 @@ sub _admit_graph {
                 // $edge->{domain}{table} // '' ) eq $node->{command}->relation
         } keys %{ $relationships // {} };
         if ( @names > 1 ) {
-            my $named = eval {
-                $node->{command}->metadata->{nested_graph}{relationship};
-            };
+            my $named =
+              eval { $node->{command}->metadata->{nested_graph}{relationship}; };
             @names = grep { $_ eq $named } @names
               if defined($named) && !ref($named);
         }
@@ -1226,27 +1381,43 @@ sub _admit_graph {
             if ( defined($owner) ) {
                 $held = Selecto::QueryEnforcement::combine(
                     $command->scope_predicate,
-                    Selecto::SQL::_key_comparison( $binding->{field}, $owner ) );
-                my $scope = Selecto::QueryEnforcement::combine( $held,
+                    Selecto::SQL::_key_comparison( $binding->{field}, $owner )
+                );
+                my $scope = Selecto::QueryEnforcement::combine(
+                    $held,
                     $command->operation =~ /\A(?:update|delete)\z/
-                    ? ( Selecto::SQL::_fixed_limits($node),
-                      Selecto::Write::ParentTenant->scope( [ Selecto::Write::ParentTenant->of($command) ], $parent ),
-                      map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
-                      @{ $node->{comparisons} // [] } )
-                    : () );
-                if ($command->operation eq 'upsert') { $candidate_scope = $scope }
+                    ? (
+                        Selecto::SQL::_fixed_limits($node),
+                        Selecto::Write::ParentTenant->scope(
+                            [ Selecto::Write::ParentTenant->of($command) ],
+                            $parent
+                        ),
+                        map {
+                            Selecto::SQL::_graph_comparison( $_,
+                                $parent->{ $_->{key} } )
+                        } @{ $node->{comparisons} // [] }
+                      )
+                    : ()
+                );
+                if ( $command->operation eq 'upsert' ) {
+                    $candidate_scope = $scope;
+                }
                 else { $command = $command->with_scope_predicate($scope) }
                 $command = $command->with_assignments(
                     { %{ $command->assignments }, $binding->{field} => $owner }
-                ) if $command->operation eq 'insert' || $command->operation eq 'upsert';
+                  )
+                  if $command->operation eq 'insert'
+                  || $command->operation eq 'upsert';
             }
-            elsif ( $command->operation ne 'insert' && $command->operation ne 'upsert' ) {
+            elsif ($command->operation ne 'insert'
+                && $command->operation ne 'upsert' )
+            {
                 _pending('stored child requires a stored parent key');
             }
         }
         my $engine = $engines{$id};
         my @ancestors;
-        for ( my $at = $node; @{ $at->{bindings} // [] }; ) {
+        for ( my $at = $node ; @{ $at->{bindings} // [] } ; ) {
             my $from = $at->{bindings}[0]{from};
             $at = $nodes{$from} or do { @ancestors = (); last };
             push @ancestors, [ $engines{$from}, $at->{command} ];
@@ -1271,29 +1442,50 @@ sub _admit_graph {
                 ( ( $_->{parent_key} // $engine->domain->primary_key ) => 1 )
             } grep { ref($_) eq 'HASH' }
               values %{ $contexts->{$id}{relationships} // {} }
-        } if $rechecked;
+          }
+          if $rechecked;
+
         # This node's own checked types; a reference-only node projects
         # nothing through stored types.
         my $types = {};
-        $types = _at_graph_node( $id, sub {
-            _check_storage( $engine, $command,
-                [ map { $_->{field} } @{ $node->{bindings} } ], $read,
-                $insert_only,
-                $rechecked && $engine->adapter->name eq 'postgresql' );
-        } ) // {} unless $node->{reference_only};
-        my $candidate_command = $candidate_scope ? $command->with_scope_predicate($candidate_scope) : $command;
-        if ($command->operation eq 'upsert' && @{$node->{bindings}} && !defined($owner)) {
-            my $field=$node->{bindings}[0]{field};
-            my $target=$command->metadata->{conflict_target} // [];
-            _pending('generated-owner upserts require an owner-scoped conflict identity')
-                unless grep { $_ eq $field } @$target;
-            _pending('generated-owner upsert rules require a protected branch provider')
-                if $class->has_stored_rules($engine->domain,'upsert');
-            # The parent's new generated key cannot name an existing owned row.
-            # Only this owner-scoped conflict key establishes an insert candidate.
-            $candidate_command=$command->_with(operation=>'insert');
+        $types = _at_graph_node(
+            $id,
+            sub {
+                _check_storage(
+                    $engine,
+                    $command,
+                    [ map { $_->{field} } @{ $node->{bindings} } ],
+                    $read,
+                    $insert_only,
+                    $rechecked && $engine->adapter->name eq 'postgresql'
+                );
+            }
+        ) // {}
+          unless $node->{reference_only};
+        my $candidate_command =
+            $candidate_scope
+          ? $command->with_scope_predicate($candidate_scope)
+          : $command;
+        if (   $command->operation eq 'upsert'
+            && @{ $node->{bindings} }
+            && !defined($owner) )
+        {
+            my $field  = $node->{bindings}[0]{field};
+            my $target = $command->metadata->{conflict_target} // [];
+            _pending(
+'generated-owner upserts require an owner-scoped conflict identity'
+            ) unless grep { $_ eq $field } @$target;
+            _pending(
+'generated-owner upsert rules require a protected branch provider'
+            ) if $class->has_stored_rules( $engine->domain, 'upsert' );
+
+          # The parent's new generated key cannot name an existing owned row.
+          # Only this owner-scoped conflict key establishes an insert candidate.
+            $candidate_command = $command->_with( operation => 'insert' );
         }
-        my ($candidate, $stored) = $class->candidate( $engine, $candidate_command, scalar @{$node->{bindings}}, $added );
+        my ( $candidate, $stored ) =
+          $class->candidate( $engine, $candidate_command,
+            scalar @{ $node->{bindings} }, $added );
         my $relationships = $contexts->{$id}{relationships} // {};
         my %names         = map { ( $_ => 1 ) } keys %{ $children{$id} // {} },
           keys %{ $sets{$id} // {} };
@@ -1304,8 +1496,10 @@ sub _admit_graph {
                   @{ $rules->applicable_paths( $stage, $command->operation ) };
             }
         }
-        for my $name (keys %$relationships) {
-            $names{$name} = 1 if Selecto::Write::Policy->has_collection_flags({$name=>$relationships->{$name}});
+        for my $name ( keys %$relationships ) {
+            $names{$name} = 1
+              if Selecto::Write::Policy->has_collection_flags(
+                { $name => $relationships->{$name} } );
         }
         %names = () if $command->operation eq 'delete';
 
@@ -1318,14 +1512,17 @@ sub _admit_graph {
             # refused; one that sends none still has its collection (stored
             # rows, or none) checked below, without replacing the field.
             my $collides = exists $engine->domain->fields->{$name};
-            _pending('a relationship named like a field of its row cannot carry graph rows')
+            _pending(
+'a relationship named like a field of its row cannot carry graph rows'
+              )
               if $collides
               && ( @{ $children{$id}{$name} // [] } || $sets{$id}{$name} );
-            _pending('host-persisted relationship rules must be evaluated via evaluate_host_candidate')
-              if _is_host_persisted($edge);
+            _pending(
+'host-persisted relationship rules must be evaluated via evaluate_host_candidate'
+            ) if _is_host_persisted($edge);
             _pending('collection rules require an authored child domain')
               unless ref( $edge->{domain} ) eq 'HASH';
-            my $domain       = _relationship_domain( $edge->{domain} );
+            my $domain = _relationship_domain( $edge->{domain} );
 
             # The stored children count as a write of this graph would reach
             # them: under every limit that the host has put on their parents.
@@ -1335,7 +1532,8 @@ sub _admit_graph {
               // $engine->domain->primary_key;
             my $child_key = $edge->{child_key} // $edge->{foreign_key};
             _pending('stored collection ownership key cannot be reassigned')
-              if $command->operation ne 'insert' && $command->operation ne 'upsert'
+              if $command->operation ne 'insert'
+              && $command->operation ne 'upsert'
               && exists( $command->assignments->{$parent_key} );
             $root->adapter->ownership_storage(
                 $engine->domain->table, $parent_key,
@@ -1343,12 +1541,13 @@ sub _admit_graph {
             ) if $root->adapter->can('ownership_storage');
             my $owner_value = $candidate->{$parent_key};
             $delta_root->{owners}{$name} = $owner_value if $rechecked;
-            my $final       = [];
+            my $final = [];
 
-            if ( $stored ) {
+            if ($stored) {
                 _pending('stored collection requires its exact parent key')
                   unless defined $owner_value;
-                my $limits = _collection_limits( $root, $contexts->{$id}{domain},
+                my $limits =
+                  _collection_limits( $root, $contexts->{$id}{domain},
                     $name, $edge, $domain, $candidate );
                 $delta_root->{limits}{$name} = $limits if $rechecked;
                 $final = $class->_stored_collection( $root, $child_engine,
@@ -1365,25 +1564,44 @@ sub _admit_graph {
               } @$identity;
             my ( @kept, %touched );
             for my $child_id ( @{ $children{$id}{$name} // [] } ) {
-                my $child_values  = $walk->( $child_id, $owner_value, !$stored, $candidate );
+                my $child_values =
+                  $walk->( $child_id, $owner_value, !$stored, $candidate );
                 my $child_command = $nodes{$child_id}{command};
-                my $has_identity = !grep { !exists($child_values->{$_}) || !defined($child_values->{$_}) } @$identity;
-                my $key = $has_identity ? _key($domain, $identity, $child_values) : undef;
-                if ($child_command->operation eq 'upsert') {
+                my $has_identity  = !grep {
+                         !exists( $child_values->{$_} )
+                      || !defined( $child_values->{$_} )
+                } @$identity;
+                my $key =
+                  $has_identity
+                  ? _key( $domain, $identity, $child_values )
+                  : undef;
+                if ( $child_command->operation eq 'upsert' ) {
                     my $target = $child_command->metadata->{conflict_target};
-                    my $conflict_values = !defined($owner_value) && !$stored ? {%$child_values,$child_key=>0} : $child_values;
-                    my $conflict_key = _key($domain, $target, $conflict_values);
-                    Selecto::Error->throw('invalid_write_graph', 'collection delta addresses an identity more than once')
-                        if $touched{'conflict:' . $conflict_key}++;
+                    my $conflict_values =
+                         !defined($owner_value)
+                      && !$stored
+                      ? { %$child_values, $child_key => 0 }
+                      : $child_values;
+                    my $conflict_key =
+                      _key( $domain, $target, $conflict_values );
+                    Selecto::Error->throw( 'invalid_write_graph',
+                        'collection delta addresses an identity more than once'
+                    ) if $touched{ 'conflict:' . $conflict_key }++;
                 }
-                my $upsert_new = $child_command->operation eq 'upsert' && !grep {
+                my $upsert_new =
+                  $child_command->operation eq 'upsert' && !grep {
                     my $row = $_;
-                    $has_identity && !(grep { !exists($row->{$_}) || !defined($row->{$_}) } @$identity)
-                        && _key($domain, $identity, $row) eq $key
-                } @$final;
+                    $has_identity
+                      && !(
+                        grep { !exists( $row->{$_} ) || !defined( $row->{$_} ) }
+                        @$identity
+                      )
+                      && _key( $domain, $identity, $row ) eq $key
+                  } @$final;
                 if ( $child_command->operation eq 'insert' || $upsert_new ) {
-                    Selecto::Error->throw('invalid_write_graph', 'collection delta addresses an identity more than once')
-                        if defined($key) && $touched{$key}++;
+                    Selecto::Error->throw( 'invalid_write_graph',
+                        'collection delta addresses an identity more than once'
+                    ) if defined($key) && $touched{$key}++;
                     push @$final, $child_values;
                     push @kept,   $child_values;
                     next;
@@ -1442,30 +1660,40 @@ sub _admit_graph {
             _pending('final candidate collection exceeds its bound')
               if @$final > 1000;
             my $flag_rows = $final;
-            if (!defined($owner_value) && !$stored) {
-                $flag_rows = [map { +{%$_, $child_key => 0} } @$final];
+            if ( !defined($owner_value) && !$stored ) {
+                $flag_rows = [ map { +{ %$_, $child_key => 0 } } @$final ];
             }
-            Selecto::Write::Policy->collection($edge, $flag_rows, $domain);
+            Selecto::Write::Policy->collection( $edge, $flag_rows, $domain );
             $candidate->{$name} = $final unless $collides;
         }
-        my %mod_tables = map {
-            ( $engines{ $_->{id} }->domain->table => 1 )
-        } grep { !$_->{reference_only} && $_->{id} ne $id } @nodes;
+        my %mod_tables = map { ( $engines{ $_->{id} }->domain->table => 1 ) }
+          grep { !$_->{reference_only} && $_->{id} ne $id } @nodes;
         my @written_rels = grep {
-            my $rel = $_;
+            my $rel  = $_;
             my $edge = $relationships->{$rel};
-            my $ctbl = ref($edge) eq 'HASH' && ref( $edge->{domain} ) eq 'HASH'
-              ? ( $edge->{domain}{source}{source_table} // $edge->{domain}{table} // '' )
+            my $ctbl =
+              ref($edge) eq 'HASH' && ref( $edge->{domain} ) eq 'HASH'
+              ? ( $edge->{domain}{source}{source_table}
+                  // $edge->{domain}{table} // '' )
               : '';
-            exists( $children{$id}{$rel} ) || exists( $sets{$id}{$rel} ) || ( $ctbl ne '' && $mod_tables{$ctbl} );
+            exists( $children{$id}{$rel} )
+              || exists( $sets{$id}{$rel} )
+              || ( $ctbl ne '' && $mod_tables{$ctbl} );
         } sort keys %$relationships;
-        my ( $normalized, $result ) = _at_graph_node( $id, sub {
-            $class->_normalize( $engine, $command, $candidate,
-                $contexts->{$id}{rule_input}, read => $read, types => $types,
-                reference_only => $node->{reference_only},
-                insert_only => $insert_only,
-                written_relations => \@written_rels );
-        } );
+        my ( $normalized, $result ) = _at_graph_node(
+            $id,
+            sub {
+                $class->_normalize(
+                    $engine, $command, $candidate,
+                    $contexts->{$id}{rule_input},
+                    read              => $read,
+                    types             => $types,
+                    reference_only    => $node->{reference_only},
+                    insert_only       => $insert_only,
+                    written_relations => \@written_rels
+                );
+            }
+        );
         for my $name ( keys %names ) {
             my $key = $relationships->{$name}{parent_key}
               // $engine->domain->primary_key;
@@ -1485,15 +1713,19 @@ sub _admit_graph {
         }
         $normalized = $normalized->with_assignments($assignments);
 
-        # The graph compares the parent's key, and what the association asks, in the
-        # child's own statement; it checks the association on the written row by itself.
-        # DuckDB cannot check a scope on a written row, so for it the key is no scope too.
+# The graph compares the parent's key, and what the association asks, in the
+# child's own statement; it checks the association on the written row by itself.
+# DuckDB cannot check a scope on a written row, so for it the key is no scope too.
         $normalized = $normalized->with_scope_predicate(
-            $root->adapter->name eq 'duckdb' ? $node->{command}->scope_predicate : $held )
+              $root->adapter->name eq 'duckdb'
+            ? $node->{command}->scope_predicate
+            : $held
+          )
           if @{ $node->{bindings} }
-          && ( $root->adapter->name eq 'duckdb' || $held && $command->operation =~ /\A(?:update|delete)\z/ );
+          && ( $root->adapter->name eq 'duckdb'
+            || $held && $command->operation =~ /\A(?:update|delete)\z/ );
         $node->{command} = $normalized;
-        $values{$id}     = $result;
+        $values{$id} = $result;
         return $result;
     };
     $walk->( $nodes[0]{id}, undef );
@@ -1521,12 +1753,16 @@ sub _admit_graph {
 # and what the association asks. A row that it leaves out is not counted.
 sub _collection_limits {
     my ( $root, $owner, $name, $edge, $child, $parent ) = @_;
-    my $limits = $root->_association_limits( $owner, $name, $child,
+    my $limits = $root->_association_limits(
+        $owner, $name, $child,
         $edge->{parent_key} // $owner->primary_key,
         $edge->{child_key}  // $edge->{foreign_key},
-        relationship => $name );
+        relationship => $name
+    );
     return Selecto::QueryEnforcement::combine(
-        Selecto::Write::ParentTenant->scope( [ $root->_parent_tenants( $owner, $child ) ], $parent ),
+        Selecto::Write::ParentTenant->scope(
+            [ $root->_parent_tenants( $owner, $child ) ], $parent
+        ),
         $limits ? $limits->{read} : (),
         map { Selecto::SQL::_graph_comparison( $_, $parent->{ $_->{key} } ) }
           @{ $limits ? $limits->{comparisons} : [] }
@@ -1535,15 +1771,17 @@ sub _collection_limits {
 
 # Every stored child row of one owner, as a write of this engine reaches them.
 sub _stored_collection {
-    my ( $class, $root, $child_engine, $name, $edge, $owner_value, $limits ) = @_;
+    my ( $class, $root, $child_engine, $name, $edge, $owner_value, $limits ) =
+      @_;
     my $maximum = $edge->{max_rows} // 1000;
     _pending('candidate collection limit must be bounded')
       unless !ref($maximum)
       && "$maximum" =~ /\A[1-9][0-9]*\z/
       && $maximum <= 1000;
     my $predicate = Selecto::QueryEnforcement::combine(
-        Selecto::SQL::_key_comparison( $edge->{child_key} // $edge->{foreign_key},
-            $owner_value ),
+        Selecto::SQL::_key_comparison(
+            $edge->{child_key} // $edge->{foreign_key}, $owner_value
+        ),
         $limits,
         $root->_stored_child_conditions( $child_engine, relationship => $name )
     );
@@ -1577,8 +1815,9 @@ sub recheck_delta_root {
         Selecto::Write::Policy->collection(
             $edge,
             $class->_stored_collection(
-                $root, $root->_graph_engine($domain), $name, $edge, $owner,
-                $delta_root->{limits}{$name}
+                $root,  $root->_graph_engine($domain),
+                $name,  $edge,
+                $owner, $delta_root->{limits}{$name}
             ),
             $domain
         );

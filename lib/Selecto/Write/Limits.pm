@@ -10,7 +10,6 @@ use Selecto::Write::Scope ();
 # The limits of a write that a domain states in more than one place, or in a place
 # that a write did not read. A limit that cannot be told refuses the write.
 
-
 # The tenant scope that a write of a domain is held to. writes.scopes is another
 # spelling of writes.scope. A domain that has both does not load.
 sub tenant_scope {
@@ -19,7 +18,8 @@ sub tenant_scope {
     $class->refuse_two_scopes($writes);
     return Selecto::Write::Scope->parse_tenant(
         defined( $writes->{scope} ) ? $writes : { scope => $writes->{scopes} },
-        %args );
+        %args
+    );
 }
 
 sub refuse_two_scopes {
@@ -60,7 +60,7 @@ sub column_allows {
         my %w = map { $_ => 1 } @$write;
         return $operation eq 'update'
           ? ( $w{update} || $w{fill} ? 1 : 0 )
-          : ( $w{insert} ? 1 : 0 );
+          : ( $w{insert}             ? 1 : 0 );
     }
     return _true($write) unless ref($write) eq 'HASH';
     my $flag = $write->{ $operation eq 'update' ? 'updatable' : 'insertable' };
@@ -77,7 +77,10 @@ sub field_allowed {
 # that has "cardinality" states a limit that is not known.
 sub refuse_other_cardinality {
     my ( $class, $writes, $operation ) = @_;
-    my $spec = ref( $writes->{operations} ) eq 'HASH' ? $writes->{operations}{$operation} : undef;
+    my $spec =
+      ref( $writes->{operations} ) eq 'HASH'
+      ? $writes->{operations}{$operation}
+      : undef;
     return unless ref($spec) eq 'HASH' && exists $spec->{cardinality};
     return Selecto::Error->throw(
         'invalid_domain',
@@ -114,7 +117,7 @@ sub writes_rows {
     my ( $class, $spec, $flag, $modes ) = @_;
     $flag //= \&_true;
     my $writable = $flag->( $spec->{writable} );
-    return $flag->( $spec->{enabled} ) ? 1 : 0 if defined $spec->{enabled};
+    return $flag->( $spec->{enabled} )    ? 1 : 0 if defined $spec->{enabled};
     return $writable || @{ $modes // [] } ? 1 : 0;
 }
 
@@ -124,21 +127,27 @@ sub writes_rows {
 sub row_operations {
     my ( $class, $spec, $flag ) = @_;
     $flag //= \&_true;
-    my $write  = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
-    my %flag   = map { defined( $write->{$_} ) ? ( $_ => $flag->( $write->{$_} ) ? 1 : 0 ) : () }
-      qw(create update delete reorder link unlink);
+    my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
+    my %flag  = map {
+        defined( $write->{$_} ) ? ( $_ => $flag->( $write->{$_} ) ? 1 : 0 ) : ()
+    } qw(create update delete reorder link unlink);
     my $ops    = $spec->{allowed_ops};
     my %listed = map { ( $_ => 1 ) }
       grep { defined && !ref } ref($ops) eq 'ARRAY' ? @$ops : ();
     my %allowed;
-    for my $pair ( [qw(create insert)], [qw(update update)], [qw(delete delete)] ) {
+    for
+      my $pair ( [qw(create insert)], [qw(update update)], [qw(delete delete)] )
+    {
         my ( $name, $listed ) = @$pair;
-        next if exists( $flag{$name} ) && !$flag{$name};
+        next                if exists( $flag{$name} ) && !$flag{$name};
         $allowed{$name} = 1 if defined($ops) ? $listed{$listed} : $flag{$name};
     }
     $allowed{upsert} = 1
-      if $listed{upsert} && !grep { exists( $flag{$_} ) && !$flag{$_} } qw(create update);
-    for my $name (qw(reorder link unlink)) { $allowed{$name} = 1 if $flag{$name} }
+      if $listed{upsert} && !grep { exists( $flag{$_} ) && !$flag{$_} }
+      qw(create update);
+    for my $name (qw(reorder link unlink)) {
+        $allowed{$name} = 1 if $flag{$name};
+    }
     return \%allowed;
 }
 
@@ -150,14 +159,22 @@ sub refuse_unreadable_bounds {
     my $write = ref( $spec->{write} ) eq 'HASH' ? $spec->{write} : {};
     $fail //= sub { Selecto::Error->throw( 'invalid_graph', $_[0] ) };
     for my $bound (
-        ( map { ( [ $spec, $_, 0 ], [ $write, $_, 0 ] ) } qw(min_items max_items) ),
-        [ $spec, 'max_rows', 1 ], [ $write, 'max_mutations', 1 ] )
+        (
+            map { ( [ $spec, $_, 0 ], [ $write, $_, 0 ] ) }
+            qw(min_items max_items)
+        ),
+        [ $spec,  'max_rows',      1 ],
+        [ $write, 'max_mutations', 1 ]
+      )
     {
         my ( $from, $name, $least ) = @$bound;
         next unless exists $from->{$name};
         my $value = $from->{$name};
         $fail->("nested relationship $name is invalid")
-          unless defined($value) && !ref($value) && $value =~ /\A[0-9]+\z/ && $value >= $least;
+          unless defined($value)
+          && !ref($value)
+          && $value =~ /\A[0-9]+\z/
+          && $value >= $least;
     }
     return;
 }
@@ -175,14 +192,16 @@ sub check_row_bounds {
         next unless defined $maximum;
         if ( $name eq 'max_rows' && !$all ) {
             $fail->('nested mutation cannot be checked against max_rows')
-              if grep { $_->{operation} !~ /\A(?:update|delete|unlink)\z/ } @$entries;
+              if grep { $_->{operation} !~ /\A(?:update|delete|unlink)\z/ }
+              @$entries;
             next;
         }
-        $fail->( $name eq 'max_rows'
+        $fail->(
+            $name eq 'max_rows'
             ? 'nested mutation exceeds the declared max_rows'
             : 'nested mutation exceeds its declared bound',
-            { maximum => $maximum, actual => scalar @$entries } )
-          if @$entries > $maximum;
+            { maximum => $maximum, actual => scalar @$entries }
+        ) if @$entries > $maximum;
     }
     return;
 }

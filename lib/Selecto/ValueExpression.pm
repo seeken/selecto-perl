@@ -80,7 +80,7 @@ sub parse {
     my ( $class, $ast, %options ) = @_;
     local $_ALLOW_PREVIOUS  = $options{allow_previous}  ? 1 : 0;
     local $_ALLOW_UNSETTLED = $options{allow_unsettled} ? 1 : 0;
-    local $_BUDGET         = $options{budget} // Selecto::OperationBudget->new(
+    local $_BUDGET          = $options{budget} // Selecto::OperationBudget->new(
         ( defined( $options{limits} ) ? ( limits => $options{limits} ) : () ),
         code => 'invalid_value_expression' );
     $_BUDGET->check_tree( $ast, label => 'value expression' );
@@ -131,7 +131,8 @@ sub _parse {
             _fail( "$label literal type must be one of "
                   . join( ', ', sort( 'bigint', keys %CAST_TYPE ) ) )
               unless !ref($type)
-              && ( $CAST_TYPE{$type} || $type eq 'bigint'
+              && ( $CAST_TYPE{$type}
+                || $type eq 'bigint'
                 || $_ALLOW_UNSETTLED && $type eq UNSETTLED );
         }
         else {
@@ -193,9 +194,15 @@ sub _parse {
     if ( $operator eq 'round' ) {
         my $places = $arguments[1];
         _fail("$label round requires a value and 0 to 20 decimal places")
-          unless @arguments == 2 && defined($places) && !ref($places) && _made_as_number($places)
+          unless @arguments == 2
+          && defined($places)
+          && !ref($places)
+          && _made_as_number($places)
           && $places =~ /\A(?:[0-9]|1[0-9]|20)\z/;
-        return [ 'round', _parse( $arguments[0], "$label round value" ), int($places) ];
+        return [
+            'round', _parse( $arguments[0], "$label round value" ),
+            int($places)
+        ];
     }
     if ( $operator eq 'cast' ) {
         _fail("$label cast requires a value and a target type")
@@ -350,24 +357,22 @@ sub host_literal {
     my ( $class, $value ) = @_;
     return [ 'literal', $value ]
       if !defined($value) || ref($value) || JSON::PP::is_bool($value);
-    return [ 'literal', $value,
-        "$value" =~ /\A-?[0-9]+\z/ ? 'integer' : 'decimal' ]
-      if _made_as_number($value);
     return [
-        'literal',
-        $value,
+        'literal', $value,
+        "$value" =~ /\A-?[0-9]+\z/ ? 'integer' : 'decimal'
+      ]
+      if _made_as_number($value);
+    return [ 'literal', $value,
         "$value" =~ /\A[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/
         ? UNSETTLED
-        : 'string'
-    ];
+        : 'string' ];
 }
 
 # Perl before 5.36 cannot tell a number that was once printed from text.
 sub _made_as_number {
     if ( $] >= 5.036 ) {
         no if $] >= 5.036, warnings => 'experimental::builtin';
-        no strict 'refs';
-        return &{'builtin::created_as_number'}( $_[0] );
+        return builtin::created_as_number( $_[0] );
     }
     require B;
     my $flags = B::svref_2object( \$_[0] )->FLAGS;
@@ -397,7 +402,7 @@ sub _operands {
     $operator //= '';
     return map { $_->[1] } @arguments if $operator eq 'case';
     return
-      if $operator eq 'field'
+         if $operator eq 'field'
       || $operator eq 'literal'
       || $operator eq 'json_text'
       || $operator eq 'previous';
@@ -408,25 +413,23 @@ sub _settle {
     my ( $node, $resolve, $number ) = @_;
     my ( $operator, @arguments ) = @$node;
     return $node unless _unsettled($node);
-    return [
-        'literal',
-        $arguments[0],
-        !$number                     ? 'string'
+    return [ 'literal', $arguments[0],
+          !$number                   ? 'string'
         : "$arguments[0]" =~ /[.eE]/ ? 'decimal'
-        :                              'integer'
-      ]
+        :                              'integer' ]
       if $operator eq 'literal';
     if ( $operator eq 'case' ) {
         $number = _beside_number( $node, $resolve, $number );
-        return [
-            'case',
+        return [ 'case',
             map { [ $_->[0], _settle( $_->[1], $resolve, $number ) ] }
-              @arguments
-        ];
+              @arguments ];
     }
     $number =
-        $operator eq 'coalesce' ? _beside_number( $node, $resolve, $number )
-      : $ARITHMETIC{$operator} || $operator eq 'clamp_zero' || $operator eq 'round';
+      $operator eq 'coalesce'
+      ? _beside_number( $node, $resolve, $number )
+      : $ARITHMETIC{$operator}
+      || $operator eq 'clamp_zero'
+      || $operator eq 'round';
     return [
         $operator,
         map { ref($_) ? _settle( $_, $resolve, $number ) : $_ } @arguments
@@ -445,7 +448,7 @@ sub _beside_number {
 sub _settled_categories {
     my ( $node, $resolve ) = @_;
     return map {
-            !_unsettled($_)        ? _infer( $_, $resolve )
+            !_unsettled($_)      ? _infer( $_, $resolve )
           : $_->[0] eq 'literal' ? ()
           : $_->[0] eq 'coalesce'
           || $_->[0] eq 'case' ? _settled_categories( $_, $resolve )
@@ -476,13 +479,15 @@ sub _infer {
         return _category_of_cast( $arguments[1] );
     }
     if ( $operator eq 'previous' ) {
-        return _infer( [ 'field', [ 'previous', $arguments[0] ] ], $resolve, $exact );
+        return _infer( [ 'field', [ 'previous', $arguments[0] ] ], $resolve,
+            $exact );
     }
     if ( $operator eq 'coalesce' ) {
         my @categories = map { _infer( $_, $resolve, $exact ) } @arguments;
         return _common( \@categories, 'coalesce' );
     }
     if ( $operator eq 'round' ) {
+
         # The ordinary numeric categories combine float and decimal. Keep
         # the distinction through operations that inherit their inputs' type.
         my $type = _infer( $arguments[0], $resolve, 1 );
@@ -491,7 +496,9 @@ sub _infer {
         return 'decimal';
     }
     if ( $ARITHMETIC{$operator} ) {
-        my @categories = map { _infer( $_, $resolve, $exact && $operator ne 'divide' ) } @arguments;
+        my @categories =
+          map { _infer( $_, $resolve, $exact && $operator ne 'divide' ) }
+          @arguments;
         for my $category (@categories) {
             _type_error("$operator requires numeric operands, found $category")
               unless $category eq 'integer' || $category eq 'decimal';

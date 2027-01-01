@@ -5,26 +5,28 @@ use strict;
 use warnings;
 no overloading;
 
-use B            ();
+use B                ();
 use Cpanel::JSON::XS ();
-use Digest::SHA  ();
-use Encode       qw(encode encode_utf8);
-use JSON::PP     ();
-use Scalar::Util qw(blessed reftype refaddr);
-use Selecto::Error ();
+use Digest::SHA      ();
+use Encode           qw(encode encode_utf8);
+use JSON::PP         ();
+use Scalar::Util     qw(blessed reftype refaddr);
+use Selecto::Error   ();
 
 use constant MAX_BYTES  => 16_777_216;
 use constant MAX_DEPTH  => 64;
 use constant MAX_STRING => 65_536;
 
 my $STR_DECODER = Cpanel::JSON::XS->new->allow_nonref(1)->utf8(0);
-my $TREE_ENCODER = Cpanel::JSON::XS->new->utf8(1)->allow_nonref(1)->canonical(1);
+my $TREE_ENCODER =
+  Cpanel::JSON::XS->new->utf8(1)->allow_nonref(1)->canonical(1);
 
 sub is_bool {
     my ($value) = @_;
     return 0 unless defined $value;
     my $ref = ref($value);
-    return $ref eq 'JSON::PP::Boolean'
+    return
+         $ref eq 'JSON::PP::Boolean'
       || $ref eq 'Types::Serialiser::Boolean'
       || $ref eq 'JSON::XS::Boolean'
       || $ref eq 'Cpanel::JSON::XS::Boolean';
@@ -73,9 +75,10 @@ sub escape_pointer {
 sub _scan_json {
     my ( $text, $check_doubles ) = @_;
     my @non_doubles;
-    my @stack;    # entries: ['{', \%seen, $expect, $path] or ['[', $index, $expect, $path]
-                  # $expect for '{': 'key_or_end' | 'colon' | 'val' | 'comma_or_end' | 'key'
-                  # $expect for '[': 'val_or_end' | 'comma_or_end' | 'val'
+    my @stack
+      ; # entries: ['{', \%seen, $expect, $path] or ['[', $index, $expect, $path]
+      # $expect for '{': 'key_or_end' | 'colon' | 'val' | 'comma_or_end' | 'key'
+      # $expect for '[': 'val_or_end' | 'comma_or_end' | 'val'
     pos($text) = 0;
     my $len = length($text);
 
@@ -83,12 +86,17 @@ sub _scan_json {
         $text =~ /\G[ \t\r\n]*/gc;
         last if pos($text) >= $len;
 
-        my $ch = substr( $text, pos($text), 1 );
+        my $ch  = substr( $text, pos($text), 1 );
         my $top = @stack ? $stack[-1] : undef;
 
-        if ( $top && $top->[0] eq '{' && ( $top->[2] eq 'key_or_end' || $top->[2] eq 'key' ) ) {
+        if (   $top
+            && $top->[0] eq '{'
+            && ( $top->[2] eq 'key_or_end' || $top->[2] eq 'key' ) )
+        {
             if ( $ch eq '}' ) {
-                return \@non_doubles if $top->[2] eq 'key';    # let JSON decoder reject trailing comma
+                return \@non_doubles
+                  if $top->[2] eq
+                  'key';    # let JSON decoder reject trailing comma
                 pop @stack;
                 pos($text) += 1;
                 if (@stack) {
@@ -112,7 +120,10 @@ sub _scan_json {
                     Selecto::Error->throw(
                         'invalid_domain',
                         "$ptr stands there twice",
-                        { pointer => $ptr, path => [ grep { length } split m{/}, $ptr ] }
+                        {
+                            pointer => $ptr,
+                            path    => [ grep { length } split m{/}, $ptr ]
+                        }
                     );
                 }
                 $top->[4] = $key;
@@ -141,7 +152,9 @@ sub _scan_json {
                 }
                 next;
             }
-            if ( ( $top->[0] eq '{' && $ch eq '}' ) || ( $top->[0] eq '[' && $ch eq ']' ) ) {
+            if (   ( $top->[0] eq '{' && $ch eq '}' )
+                || ( $top->[0] eq '[' && $ch eq ']' ) )
+            {
                 pop @stack;
                 pos($text) += 1;
                 if (@stack) {
@@ -152,7 +165,11 @@ sub _scan_json {
             return \@non_doubles;
         }
 
-        if ( $top && $top->[0] eq '[' && $top->[2] eq 'val_or_end' && $ch eq ']' ) {
+        if (   $top
+            && $top->[0] eq '['
+            && $top->[2] eq 'val_or_end'
+            && $ch eq ']' )
+        {
             pop @stack;
             pos($text) += 1;
             if (@stack) {
@@ -165,7 +182,7 @@ sub _scan_json {
         my $val_path = '';
         if ($top) {
             $val_path =
-              $top->[0] eq '{'
+                $top->[0] eq '{'
               ? $top->[3] . '/' . escape_pointer( $top->[4] )
               : $top->[3] . '/' . $top->[1];
         }
@@ -203,9 +220,14 @@ sub _scan_json {
             $top->[2] = 'comma_or_end' if $top;
             next;
         }
-        if ( $text =~ /\G(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/gc ) {
+        if ( $text =~
+            /\G(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/gc )
+        {
             my $raw_num = $1;
-            if ( $check_doubles && $val_path !~ m{\A/annotations(?:/|\z)} && !is_exact_double($raw_num) ) {
+            if (   $check_doubles
+                && $val_path !~ m{\A/annotations(?:/|\z)}
+                && !is_exact_double($raw_num) )
+            {
                 push @non_doubles, [ $val_path, $raw_num ];
             }
             $top->[2] = 'comma_or_end' if $top;
@@ -230,8 +252,11 @@ sub scan_non_doubles {
 
 sub _norm_decimal_parts {
     my ($s) = @_;
-    return undef unless defined($s) && $s =~ /\A(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?\z/;
-    my ( $sign, $int, $frac, $exp ) = ( $1, $2, $3 // '', defined($4) ? $4 : '0' );
+    return
+      unless defined($s)
+      && $s =~ /\A(-?)(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?\z/;
+    my ( $sign, $int, $frac, $exp ) =
+      ( $1, $2, $3 // '', defined($4) ? $4 : '0' );
     my $all = $int . $frac;
     return ( '', '0', 0 ) if $all =~ /\A0+\z/;
     $all =~ s/\A0+//;
@@ -239,7 +264,7 @@ sub _norm_decimal_parts {
     if ( $all =~ s/(0+)\z// ) {
         $tz = length($1);
     }
-    return undef if length($exp) > 10;
+    return if length($exp) > 10;
     my $e = ( 0 + $exp ) - length($frac) + $tz;
     return ( $sign, $all, $e );
 }
@@ -248,9 +273,10 @@ sub is_exact_double {
     my ($raw_num) = @_;
     return 0 unless defined($raw_num) && !ref($raw_num);
     my $s = "$raw_num";
-    return 0 unless $s =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/;
-    my $d      = unpack( 'd', pack( 'd', 0.0 + $s ) );
-    my $finite = !( $d != $d || $d == 9**9**9 || $d == -9**9**9 );
+    return 0
+      unless $s =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\z/;
+    my $d        = unpack( 'd', pack( 'd', 0.0 + $s ) );
+    my $finite   = !( $d != $d || $d == 9**9**9 || $d == -9**9**9 );
     my ($digits) = split /[eE]/, $s, 2;
     return 1 if $finite && $d == 0 && $digits !~ /[1-9]/;
     return 0 unless $finite && $d != 0;
@@ -287,8 +313,12 @@ sub _check_tree {
         if ( !$ref ) {
             my $copy  = $node;
             my $flags = B::svref_2object( \$copy )->FLAGS;
-            if ( ( $flags & B::SVp_POK() ) && !( $flags & ( B::SVp_IOK() | B::SVp_NOK() ) ) ) {
-                if ( length($copy) > 16_384 && length( encode_utf8($copy) ) > MAX_STRING ) {
+            if ( ( $flags & B::SVp_POK() )
+                && !( $flags & ( B::SVp_IOK() | B::SVp_NOK() ) ) )
+            {
+                if (   length($copy) > 16_384
+                    && length( encode_utf8($copy) ) > MAX_STRING )
+                {
                     Selecto::Error->throw(
                         'invalid_domain',
                         'domain string exceeds 65536 bytes',
@@ -312,18 +342,22 @@ sub _check_tree {
                         { pointer => '', path => [@path] }
                     );
                 }
-                $bytes += length( $TREE_ENCODER->encode($copy) ) if $measure_bytes;
+                $bytes += length( $TREE_ENCODER->encode($copy) )
+                  if $measure_bytes;
             }
             else {
                 # Dualvar or stringified scalar: check string byte length.
-                if ( length("$copy") > 16_384 && length( encode_utf8("$copy") ) > MAX_STRING ) {
+                if (   length("$copy") > 16_384
+                    && length( encode_utf8("$copy") ) > MAX_STRING )
+                {
                     Selecto::Error->throw(
                         'invalid_domain',
                         'domain string exceeds 65536 bytes',
                         { pointer => '', path => [] }
                     );
                 }
-                $bytes += length( $TREE_ENCODER->encode($copy) ) if $measure_bytes;
+                $bytes += length( $TREE_ENCODER->encode($copy) )
+                  if $measure_bytes;
             }
             if ( $measure_bytes && $bytes > MAX_BYTES ) {
                 Selecto::Error->throw(
@@ -334,11 +368,17 @@ sub _check_tree {
             }
             return;
         }
-        if ( defined( blessed($node) ) || ( $ref ne 'HASH' && $ref ne 'ARRAY' ) ) {
+        if ( defined( blessed($node) )
+            || ( $ref ne 'HASH' && $ref ne 'ARRAY' ) )
+        {
             Selecto::Error->throw(
                 'invalid_domain',
                 'domain must contain plain JSON values only',
-                { pointer => join( '', map { '/' . escape_pointer($_) } @path ), path => [@path] }
+                {
+                    pointer =>
+                      join( '', map { '/' . escape_pointer($_) } @path ),
+                    path => [@path]
+                }
             );
         }
         my $id = refaddr($node);
@@ -346,7 +386,11 @@ sub _check_tree {
             Selecto::Error->throw(
                 'invalid_domain',
                 'domain contains a cyclic reference',
-                { pointer => join( '', map { '/' . escape_pointer($_) } @path ), path => [@path] }
+                {
+                    pointer =>
+                      join( '', map { '/' . escape_pointer($_) } @path ),
+                    path => [@path]
+                }
             );
         }
         $active{$id} = 1;
@@ -354,7 +398,9 @@ sub _check_tree {
         $bytes += 2 + ( $count ? $count - 1 : 0 ) if $measure_bytes;
         if ( $ref eq 'HASH' ) {
             for my $key ( sort keys %$node ) {
-                if ( length($key) > 16_384 && length( encode_utf8($key) ) > MAX_STRING ) {
+                if (   length($key) > 16_384
+                    && length( encode_utf8($key) ) > MAX_STRING )
+                {
                     Selecto::Error->throw(
                         'invalid_domain',
                         'domain object key exceeds 65536 bytes',
@@ -401,15 +447,26 @@ sub decode {
     my $text_input = !ref($input);
     my $doc;
     if ($text_input) {
-        Selecto::Error->throw( 'invalid_domain', 'domain JSON is malformed', { pointer => '', path => [] } )
-          unless defined $input;
+        Selecto::Error->throw(
+            'invalid_domain',
+            'domain JSON is malformed',
+            { pointer => '', path => [] }
+        ) unless defined $input;
         my $byte_len = length( encode_utf8($input) );
         if ( $byte_len > MAX_BYTES ) {
-            Selecto::Error->throw( 'invalid_domain', 'domain exceeds 16777216 bytes', { pointer => '', path => [] } );
+            Selecto::Error->throw(
+                'invalid_domain',
+                'domain exceeds 16777216 bytes',
+                { pointer => '', path => [] }
+            );
         }
         _check_duplicate_keys($input);
         my $ok = eval {
-            $doc = Cpanel::JSON::XS->new->allow_nonref(0)->utf8(0)->max_depth( MAX_DEPTH + 1 )->decode($input);
+            $doc =
+              Cpanel::JSON::XS->new->allow_nonref(0)
+              ->utf8(0)
+              ->max_depth( MAX_DEPTH + 1 )
+              ->decode($input);
             1;
         };
         Selecto::Error->throw(
@@ -422,8 +479,11 @@ sub decode {
         $doc = $input;
     }
     _check_tree( $doc, !$text_input );
-    Selecto::Error->throw( 'invalid_domain', 'domain must be an object', { pointer => '', path => [] } )
-      unless ref($doc) eq 'HASH';
+    Selecto::Error->throw(
+        'invalid_domain',
+        'domain must be an object',
+        { pointer => '', path => [] }
+    ) unless ref($doc) eq 'HASH';
     return $doc;
 }
 
@@ -443,10 +503,13 @@ sub _copy {
     my $ref = ref($value);
     if ( !$ref ) {
         return "$value" unless is_number($value);
-        return is_integer_sv($value) ? ( 0 + $value ) : unpack( 'F', pack( 'F', $value ) );
+        return is_integer_sv($value)
+          ? ( 0 + $value )
+          : unpack( 'F', pack( 'F', $value ) );
     }
     return [ map { _copy($_) } @$value ] if $ref eq 'ARRAY';
-    return { map { $_ => _copy( $value->{$_} ) } keys %$value } if $ref eq 'HASH';
+    return { map { $_ => _copy( $value->{$_} ) } keys %$value }
+      if $ref eq 'HASH';
     return $value;
 }
 
@@ -488,7 +551,8 @@ sub _jcs_float {
       if 0 < $n && $n <= 21;
     return $sign . '0.' . ( '0' x -$n ) . $digits if -6 < $n && $n <= 0;
     my $e = $n - 1;
-    my $mantissa = substr( $digits, 0, 1 ) . ( $k > 1 ? '.' . substr( $digits, 1 ) : '' );
+    my $mantissa =
+      substr( $digits, 0, 1 ) . ( $k > 1 ? '.' . substr( $digits, 1 ) : '' );
     return $sign . $mantissa . 'e' . ( $e >= 0 ? '+' : '-' ) . abs($e);
 }
 
@@ -505,7 +569,8 @@ sub _jcs_number {
 
 sub _jcs_string {
     my ($value) = @_;
-    ( my $text = "$value" ) =~ s{(["\\\x00-\x1f])}{ $ESCAPE{$1} // sprintf('\\u%04x', ord($1)) }ge;
+    ( my $text = "$value" ) =~
+      s{(["\\\x00-\x1f])}{ $ESCAPE{$1} // sprintf('\\u%04x', ord($1)) }ge;
     return qq{"$text"};
 }
 
@@ -529,7 +594,9 @@ sub _jcs {
     }
     if ( $type eq 'HASH' ) {
         my @keys = sort { _utf16($a) cmp _utf16($b) } keys %$value;
-        return '{' . join( ',', map { _jcs_string($_) . ':' . _jcs( $value->{$_} ) } @keys ) . '}';
+        return '{'
+          . join( ',',
+            map { _jcs_string($_) . ':' . _jcs( $value->{$_} ) } @keys ) . '}';
     }
     die "not a JSON value\n";
 }

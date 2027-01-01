@@ -154,8 +154,8 @@ my %FEATURE_VERSIONS = (
     # INTERSECT and EXCEPT; UNION is older.
     set_operations     => [ [ 8, 0, 31 ], [ 10, 3, 0 ] ],
     set_operations_all => [ [ 8, 0, 31 ], [ 10, 5, 0 ] ],
-    rollup            => [ [ 8, 0, 1 ],  [ 10, 2, 2 ] ],
-    value_expressions => [ [ 8, 0, 17 ], [ 10, 4, 0 ] ],
+    rollup             => [ [ 8, 0, 1 ],  [ 10, 2, 2 ] ],
+    value_expressions  => [ [ 8, 0, 17 ], [ 10, 4, 0 ] ],
 
     # MariaDB has no LATERAL; its lateral joins are lowered (window functions).
     lateral_join => [ [ 8, 0, 14 ], [ 10, 2, 0 ] ],
@@ -185,7 +185,8 @@ my %FEATURE_VERSIONS = (
 );
 
 sub supports {
-    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&supports,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
     $self->_assert_connection_usable;
@@ -242,9 +243,10 @@ sub _server_version_at_least {
 sub _numeric_epoch_bound_sql {
     my ( $self, $bound, $value ) = @_;
     return $bound if $value =~ /\A-?\d+\z/;
-    my ($whole, $fraction) = $value =~ /\A-?(\d+)(?:\.(\d+))?\z/;
-    my $scale = length($fraction // '');
-    Selecto::Error->throw('invalid_query', 'epoch bound exceeds exact decimal precision')
+    my ( $whole, $fraction ) = $value =~ /\A-?(\d+)(?:\.(\d+))?\z/;
+    my $scale = length( $fraction // '' );
+    Selecto::Error->throw( 'invalid_query',
+        'epoch bound exceeds exact decimal precision' )
       unless defined($whole) && length($whole) + $scale <= 65 && $scale <= 30;
     return 'CAST(' . $bound . ' AS DECIMAL(65,' . $scale . '))';
 }
@@ -257,14 +259,16 @@ sub _compile_timezone_sql {
     return $type eq 'epoch_datetime' ? $self->_epoch_instant_sql($sql) : $sql;
 }
 
-sub _epoch_instant_sql    { return "FROM_UNIXTIME($_[1])"; }
+sub _epoch_instant_sql { return "FROM_UNIXTIME($_[1])"; }
+
 # A date or a time without a zone is an instant only in the zone of the query, and
 # neither server is asked about zones. Elapsed time from or to one is refused in
 # any zone other than UTC. Two instants are as far apart in every zone.
 sub _duration_instant_sql {
     my ( $self, $sql, $type ) = @_;
     Selecto::Error->throw( 'unsupported_feature',
-        'elapsed time from a date or a time without a zone requires UTC as the query timezone' )
+'elapsed time from a date or a time without a zone requires UTC as the query timezone'
+      )
       if $self->{_elapsed_operand}
       && ( $type // '' ) =~ /\A(?:date|wall)\z/
       && ( $self->{_timezone} // 'UTC' ) ne 'UTC';
@@ -274,7 +278,8 @@ sub _duration_instant_sql {
 sub _compile_temporal_operand {
     my ( $self, $domain, $node, $params, $elapsed ) = @_;
     local $self->{_elapsed_operand} = $elapsed;
-    return $self->SUPER::_compile_temporal_operand( $domain, $node, $params, $elapsed );
+    return $self->SUPER::_compile_temporal_operand( $domain, $node, $params,
+        $elapsed );
 }
 
 # A cast ignores a Z, and in MariaDB an offset too. CONVERT_TZ leaves a time
@@ -283,13 +288,25 @@ sub _text_instant_sql {
     my ( $self, $text ) = @_;
     my $offset = q{' *[+-][0-9]{2}(:?[0-9]{2})?$'};
     my $part   = sub {
-        return q{CAST(RPAD(REPLACE(TRIM(REGEXP_SUBSTR(} . $text->()
+        return
+            q{CAST(RPAD(REPLACE(TRIM(REGEXP_SUBSTR(}
+          . $text->()
           . qq{, $offset)), ':', ''), 5, '0') AS SIGNED)};
     };
-    return q{CASE WHEN } . $text->() . q{ REGEXP '[0-9]:[0-9.]+ *[+-][0-9]{2}(:?[0-9]{2})?$'}
-      . q{ THEN TIMESTAMPADD(MINUTE, -(} . $part->() . q{ DIV 100 * 60 + } . $part->()
-      . q{ % 100), CAST(REGEXP_REPLACE(} . $text->() . qq{, $offset, '') AS DATETIME(6)))}
-      . q{ ELSE CAST(REGEXP_REPLACE(} . $text->() . q{, ' *(Z|UTC)$', '') AS DATETIME(6)) END};
+    return
+        q{CASE WHEN }
+      . $text->()
+      . q{ REGEXP '[0-9]:[0-9.]+ *[+-][0-9]{2}(:?[0-9]{2})?$'}
+      . q{ THEN TIMESTAMPADD(MINUTE, -(}
+      . $part->()
+      . q{ DIV 100 * 60 + }
+      . $part->()
+      . q{ % 100), CAST(REGEXP_REPLACE(}
+      . $text->()
+      . qq{, $offset, '') AS DATETIME(6)))}
+      . q{ ELSE CAST(REGEXP_REPLACE(}
+      . $text->()
+      . q{, ' *(Z|UTC)$', '') AS DATETIME(6)) END};
 }
 
 sub _elapsed_between_sql {
@@ -365,7 +382,8 @@ sub _compile_selection_expression {
 # else (filters, grouping, ordering, nested sources, set operands, rollups)
 # it is refused with unsupported_feature.
 sub compile {
-    return Selecto::DieScope::selecto(\&compile, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&compile,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $domain, $query ) = @_;
     my $top = !$self->{_selecto_in_compile};
@@ -496,7 +514,7 @@ sub _within_public_limit {
         $result = $read->();
         1;
     };
-    my $error = $@;
+    my $error  = $@;
     my $closed = eval { $budget->close if $budget; 1 };
     my $failed = $@;
     if ( !$ok ) {
@@ -511,11 +529,14 @@ sub _within_public_limit {
 }
 
 sub stream_query {
-    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&stream_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
-    local $self->{_selecto_db_context} = exists($options{db_context})
-      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $options{db_context} )
+      ? Selecto::DBContext->validate( $self, $options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
@@ -530,11 +551,16 @@ sub stream_query {
    # end there, whatever the handle's mariadb_use_result says.
     my $stream = do {
         local $self->{dbh}{mariadb_use_result} = 0;
-        $self->_within_public_limit( $statement, sub {
-            $self->_read_transaction( $statement,
-                sub { $self->SUPER::stream_query( $statement, %options ) },
-                $state );
-        } );
+        $self->_within_public_limit(
+            $statement,
+            sub {
+                $self->_read_transaction(
+                    $statement,
+                    sub { $self->SUPER::stream_query( $statement, %options ) },
+                    $state
+                );
+            }
+        );
     };
     return $stream;
 }
@@ -582,7 +608,8 @@ sub _compile_window {
         }
     }
     local $self->{_selecto_inline_integers} = \%inline;
-    return $self->SUPER::_compile_window( $domain, $expression, $params, $instant );
+    return $self->SUPER::_compile_window( $domain, $expression, $params,
+        $instant );
 }
 
 sub _compile_expression {
@@ -663,7 +690,8 @@ sub _identity_bytes_sql {
 
 sub _exact_text_sql {
     my ( $self, $sql ) = @_;
-    return "(CONVERT($sql USING utf8mb4) COLLATE " . $self->_exact_collation . ')';
+    return
+      "(CONVERT($sql USING utf8mb4) COLLATE " . $self->_exact_collation . ')';
 }
 
 # An undeclared column ($exact == 2) compares its bytes only when it holds
@@ -1348,14 +1376,14 @@ sub _refuse_integer_text_storage {
 sub _identity_text_range_sql {
     my ( $self, $domain, $expression, $params ) = @_;
     my $kind = $expression->kind;
-    return undef if $kind =~ /\A(?:gt|gte|lt|lte|between)_ci\z/;
+    return if $kind =~ /\A(?:gt|gte|lt|lte|between)_ci\z/;
     my $address = refaddr($expression);
     my $host    = $self->{_selecto_in_host}
       || ( $self->{_selecto_host_conjuncts}
         && $self->{_selecto_host_conjuncts}{$address} )
       || ( $self->{_selecto_host_nodes}
         && $self->{_selecto_host_nodes}{$address} );
-    return undef unless $host;
+    return unless $host;
     local $self->{_selecto_host_identity} = 1;
     my $is = sub {
         blessed( $_[0] )
@@ -1372,11 +1400,11 @@ sub _identity_text_range_sql {
     }
     _refuse_integer_text_storage()
       if $self->_integer_text_storage( $domain, $operand );
-    return undef unless $is->( $operand, 'field' );
+    return unless $is->( $operand, 'field' );
     my $exact = $self->_identity_operand_exact( $domain, $operand )
-      or return undef;
+      or return;
     my $stored = $self->_stored_column_type( $domain, $operand );
-    $exact = $stored =~ $TEXT_STORAGE ? 1 : return undef if defined $stored;
+    $exact = $stored =~ $TEXT_STORAGE ? 1 : return if defined $stored;
     Selecto::Error->throw(
         'query_rule_not_evaluable',
 'a case-insensitive match on a tenant or scope text column cannot be compared exactly',
@@ -2165,8 +2193,7 @@ sub _write_identity_columns {
     my @host =
       blessed($command)
       && $command->can('scope_predicate')
-      ? Selecto::SQL::_comparison_fields(
-        Selecto::SQL::_host_scope($command) )
+      ? Selecto::SQL::_comparison_fields( Selecto::SQL::_host_scope($command) )
       : ();
     return {
         map { ( $_ => Selecto::SQL::_identity_text_type( $types->{$_} ) ) }
@@ -2574,7 +2601,8 @@ sub _compile_write_predicate {
 # whole transaction); neither is a client error. The violated key's name is
 # never reported.
 sub normalize_error {
-    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&normalize_error,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
@@ -2607,6 +2635,7 @@ sub normalize_error {
     return $self->SUPER::normalize_error($error)
       unless defined($errno) && "$errno" =~ /\A\d+\z/;
     if ( $errno == 1062 ) {
+
         # The server prints the duplicate value, unquoted, before the key's
         # name ("Duplicate entry 'VALUE' for key 'NAME'"): only the name
         # that ends its own message is the key's.
@@ -2924,20 +2953,21 @@ sub _compile_json_text {
     $self->_repeatable_sql($source);
     my $extract = sub {
         push @$params, $_[0];
-        return "JSON_EXTRACT($source, "
+        return
+          "JSON_EXTRACT($source, "
           . $self->placeholder( scalar @$params ) . ')';
     };
 
     # At most one reading of the path finds a value.
     my @texts = map {
         my ( $path, @arrays ) = @$_;
-        my @tests = map { 'JSON_TYPE(' . $extract->($_) . ") = 'ARRAY'" } @arrays;
+        my @tests =
+          map { 'JSON_TYPE(' . $extract->($_) . ") = 'ARRAY'" } @arrays;
         my $text =
             'CASE JSON_TYPE('
           . $extract->($path)
           . ") WHEN 'NULL' THEN NULL ELSE JSON_UNQUOTE("
-          . $extract->($path)
-          . ') END';
+          . $extract->($path) . ') END';
         @tests ? "CASE WHEN @{[ join ' AND ', @tests ]} THEN $text END" : $text;
     } $self->_json_path_readings($segments);
     return @texts > 1 ? 'COALESCE(' . join( ', ', @texts ) . ')' : $texts[0];
@@ -2954,10 +2984,15 @@ sub _compile_json_exists {
     };
     my @tests = map {
         my ( $path, @arrays ) = @$_;
-        join( ' AND ',
+        join(
+            ' AND ',
             "JSON_CONTAINS_PATH($source, 'one', " . $bind->($path) . ')',
-            map { "JSON_TYPE(JSON_EXTRACT($source, " . $bind->($_) . ")) = 'ARRAY'" }
-              @arrays )
+            map {
+                    "JSON_TYPE(JSON_EXTRACT($source, "
+                  . $bind->($_)
+                  . ")) = 'ARRAY'"
+            } @arrays
+        )
     } $self->_json_path_readings($segments);
     return '(' . join( ' OR ', map { "($_)" } @tests ) . ') IS TRUE';
 }
@@ -3005,13 +3040,15 @@ sub _compile_json_contains {
         'JSON containment needle must be bound by the compiler' )
       unless ref($params) eq 'ARRAY' && @$params;
     my $encoded = pop @$params;
+
     # Every number in the needle is exact: integers beyond 64 bits as
     # Math::BigInt, decimals as Math::BigFloat (JSON::PP's allow_bignum reads a
     # 20-character integer such as 18446744073709551616 as a float), built
     # without the host's Math::BigInt/BigFloat rounding settings.
     my $needle = Selecto::ExactMath::run(
         sub {
-            Cpanel::JSON::XS->new->allow_nonref(1)->allow_bignum(1)
+            Cpanel::JSON::XS->new->allow_nonref(1)
+              ->allow_bignum(1)
               ->decode($encoded);
         }
     );
@@ -3342,8 +3379,7 @@ sub _compile_lateral_joins {
           $self->_bounded_source_domain( $domain, $spec->{domain},
             "lateral_join $spec->{name}" );
         unless ( %{ $spec->{correlations} } ) {
-            push @joins,
-              $self->_uncorrelated_lateral_sql( $spec, $params );
+            push @joins, $self->_uncorrelated_lateral_sql( $spec, $params );
             next;
         }
         my $child = $spec->{query};
@@ -3441,14 +3477,16 @@ sub _uncorrelated_lateral_sql {
     my $statement = $self->_compile_lateral_child(
         $spec,
         $spec->{query}->_copy(
-            selections =>
-              [ map { $selections->[$_]->as( $columns->[$_] ) } 0 .. $#$columns ]
+            selections => [
+                map { $selections->[$_]->as( $columns->[$_] ) } 0 .. $#$columns
+            ]
         ),
         []
     );
     my $sql = $self->_shift_placeholders( $statement->sql, scalar @$params );
     push @$params, @{ $statement->params };
-    my $join = ( $spec->{type} eq 'cross' ? 'CROSS JOIN' : uc("$spec->{type} join") )
+    my $join =
+        ( $spec->{type} eq 'cross' ? 'CROSS JOIN' : uc("$spec->{type} join") )
       . " ($sql) AS "
       . $self->quote_identifier( $spec->{name} );
     return $spec->{type} eq 'cross' ? $join : "$join ON TRUE";
@@ -3495,8 +3533,8 @@ sub _value_type_sql {
 # collection-governed path before hydration or DML until a protected provider
 # owns transaction admission on this backend (MariaDB is a separate adapter).
 sub _protect_collection_candidates {
-    Selecto::Error->throw('required_data_rule_pending',
-        'adapter cannot protect complete collection candidates');
+    Selecto::Error->throw( 'required_data_rule_pending',
+        'adapter cannot protect complete collection candidates' );
 }
 
 sub write_capabilities {
@@ -3558,7 +3596,7 @@ sub _compile_write {
       $self->_write_timestamp_columns($command);
     local $self->{_selecto_write_scope_nodes} =
       Selecto::SQL::_write_scope_nodes($command);
-    local $self->{_selecto_write_types}       = _write_field_types($command);
+    local $self->{_selecto_write_types} = _write_field_types($command);
     local $self->{_selecto_write_tenant_fields} =
       _write_tenant_fields($command);
     local $self->{_selecto_write_integer_text} =
@@ -3587,7 +3625,9 @@ sub _compile_read_anchor {
 # Holds the rows that a write refers to until it is committed: another transaction could
 # else move or delete one that the write has just found. MySQL asks for more than SELECT
 # under the older name, which is MariaDB's only one.
-sub _parent_lock { return $_[0]->name eq 'mysql' ? ' FOR SHARE' : ' LOCK IN SHARE MODE' }
+sub _parent_lock {
+    return $_[0]->name eq 'mysql' ? ' FOR SHARE' : ' LOCK IN SHARE MODE';
+}
 
 sub _foreign_key_exists_sql {
     my ( $self, $select ) = @_;
@@ -3744,18 +3784,18 @@ sub _execute_upsert {
               : Selecto::Expression->is_null($_)
         } @{ $metadata->{__selecto_stored_tenants} // [] }
     );
-    my $table  = $self->quote_identifier(
+    my $table = $self->quote_identifier(
         Selecto::Identifier::checked( $command->relation ) );
     my %branch_metadata = %$metadata;
     delete @branch_metadata{qw(conflict_target upsert_update_fields returning)};
     my %shared = (
-        relation           => $command->relation,
-        expected_count     => $command->expected_count,
-        metadata           => \%branch_metadata
+        relation       => $command->relation,
+        expected_count => $command->expected_count,
+        metadata       => \%branch_metadata
     );
 
-    # The parent that a field of the row chooses is that of the new row, or that of
-    # the stored one.
+ # The parent that a field of the row chooses is that of the new row, or that of
+ # the stored one.
     my ( @inserted, @updated );
     for my $guard ( @{ $command->foreign_key_guards } ) {
         my $stored = delete $guard->{conflict};
@@ -3902,7 +3942,7 @@ sub _execute_compiled_write_in_transaction {
       $self->_write_timestamp_columns($command);
     local $self->{_selecto_write_scope_nodes} =
       Selecto::SQL::_write_scope_nodes($command);
-    local $self->{_selecto_write_types}       = _write_field_types($command);
+    local $self->{_selecto_write_types} = _write_field_types($command);
     local $self->{_selecto_write_tenant_fields} =
       _write_tenant_fields($command);
     local $self->{_selecto_write_integer_text} =
@@ -4228,9 +4268,9 @@ sub _shared_key_read {
 
 sub _generated_key {
     my ( $self, $command, $key ) = @_;
-    my $value =
-      $self->_inserted_identity( $command, $key )->arguments->[1];
-    return blessed($value) && $value->isa('Selecto::Expression')
+    my $value = $self->_inserted_identity( $command, $key )->arguments->[1];
+    return blessed($value)
+      && $value->isa('Selecto::Expression')
       ? $value->arguments->[0]
       : $value;
 }
@@ -4430,7 +4470,8 @@ sub _rechecks_stored_row {
 # lock) unchanged until commit. Strict SQL mode is required, so a value the
 # column cannot hold fails the INSERT instead of being stored altered.
 sub insert_admission_storage {
-    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&insert_admission_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command, $types ) = @_;
     $self->_assert_connection_usable;
@@ -4502,7 +4543,9 @@ sub insert_admission_storage {
         if ( $type eq 'integer' || $type eq 'bigint' || $type eq 'boolean' ) {
             $fail->()
               unless $INTEGER_TYPES{$name}
-              && ( $type eq 'integer' || $type eq 'bigint' || $declaration =~ /\Atinyint\(1\)/ );
+              && ( $type eq 'integer'
+                || $type eq 'bigint'
+                || $declaration =~ /\Atinyint\(1\)/ );
             $storage{$field} = {
                 cast => $declaration =~ /\bunsigned\b/
                 ? 'UNSIGNED'
@@ -4582,20 +4625,25 @@ sub _column_types {
 # booleans are JSON booleans and JSON columns are decoded; other values are
 # canonical as usual.
 sub execute_query {
-    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %options ) = @_;
-    local $self->{_selecto_db_context} = exists($options{db_context})
-      ? Selecto::DBContext->validate($self, $options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $options{db_context} )
+      ? Selecto::DBContext->validate( $self, $options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     $self->_assert_connection_usable;
     local $self->{_selecto_operation} = 1;
     my $hand = Selecto::SQL::_hand_built($statement);
 
-    # The data rules judge this row for the write that follows. Without a lock another
-    # connection could change it in between.
+# The data rules judge this row for the write that follows. Without a lock another
+# connection could change it in between.
     $statement = $statement->derive( sql => $statement->sql . ' FOR UPDATE' )
-      if $self->{_selecto_candidate_read} && !$hand && !$self->dbh->{AutoCommit};
+      if $self->{_selecto_candidate_read}
+      && !$hand
+      && !$self->dbh->{AutoCommit};
     local $self->{_selecto_host_text} = $hand;
     my $state = $hand ? $self->_hand_built_session : $self->_require_session;
     local $self->{_selecto_export_scalars} = $options{export_scalars} ? 1 : 0;
@@ -4604,10 +4652,14 @@ sub execute_query {
     # session checks. A hand-built read's are always the driver's.
     local $self->{_selecto_driver_values} =
       $options{driver_values} || $hand ? 1 : 0;
-    my $result = $self->_within_public_limit( $statement, sub {
-        $self->_read_transaction( $statement,
-            sub { $self->SUPER::execute_query($statement, %options) }, $state );
-    } );
+    my $result = $self->_within_public_limit(
+        $statement,
+        sub {
+            $self->_read_transaction( $statement,
+                sub { $self->SUPER::execute_query( $statement, %options ) },
+                $state );
+        }
+    );
     return $self->_apply_formatters( $statement, $result );
 }
 
@@ -5259,7 +5311,8 @@ sub _with_verified_session {
 }
 
 sub execute_write_unsafe {
-    return Selecto::DieScope::selecto(\&execute_write_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_write_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
@@ -5267,7 +5320,8 @@ sub execute_write_unsafe {
 }
 
 sub execute_batch_unsafe {
-    return Selecto::DieScope::selecto(\&execute_batch_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_batch_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
@@ -5275,7 +5329,8 @@ sub execute_batch_unsafe {
 }
 
 sub execute_graph_unsafe {
-    return Selecto::DieScope::selecto(\&execute_graph_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_graph_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,
@@ -5283,7 +5338,8 @@ sub execute_graph_unsafe {
 }
 
 sub execute_transaction {
-    return Selecto::DieScope::selecto(\&execute_transaction, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_transaction,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     return $self->_with_verified_session( 1,

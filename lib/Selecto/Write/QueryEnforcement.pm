@@ -356,8 +356,10 @@ sub and_also {
     return {
         %$first,
         ( defined($tenant) ? ( unplaced_tenant => $tenant ) : () ),
-        ( map { ( $_ => [ @{ $first->{$_} }, @{ $second->{$_} } ] ) }
-              qw(filters host) ),
+        (
+            map { ( $_ => [ @{ $first->{$_} }, @{ $second->{$_} } ] ) }
+              qw(filters host)
+        ),
         fields   => [ map { @{ $_->{fields} // [] } } $first, $second ],
         instants => [ @{ $first->{instants} }, @{ $second->{instants} } ],
         applied_query_library => {
@@ -380,7 +382,7 @@ sub capture {
 }
 
 sub _capture {
-    my ( $class,  $alone, @args )  = @_;
+    my ( $class, $alone, @args ) = @_;
     my ( $engine, $query ) = @args == 1 ? ( undef, $args[0] ) : @args;
     _fail( 'invalid_query_enforcement',
         'query enforcement requires a genuine configured query' )
@@ -404,8 +406,7 @@ sub _capture {
         'retargeted queries cannot govern root writes' )
       if defined $query->retarget_spec;
     require Selecto::QueryEnforcement;
-    Selecto::QueryEnforcement::require_predicate_rows( $engine->domain,
-        $query )
+    Selecto::QueryEnforcement::require_predicate_rows( $engine->domain, $query )
       unless $alone;
     Selecto::QueryEnforcement::require_readable( $query, $engine->domain );
     my $domain      = $engine->domain;
@@ -417,11 +418,13 @@ sub _capture {
     ) if defined( $read_domain->{_read_prefix} );
     my @raw_required = grep { defined } $read_domain->required_predicate;
     my $v3_doc = $domain->can('as_document') ? $domain->as_document : undef;
-    my $v3_only_rf = !$domain->{_host_required_predicate}
+    my $v3_only_rf =
+         !$domain->{_host_required_predicate}
       && ref($v3_doc) eq 'HASH'
       && ref( $v3_doc->{required_filters} ) eq 'ARRAY'
       && @{ $v3_doc->{required_filters} };
     my @required;
+
     if ($v3_only_rf) {
         require Selecto::Engine;
         for my $req (@raw_required) {
@@ -435,8 +438,8 @@ sub _capture {
         @required = @raw_required;
     }
     my @predicates = ( @required, grep { defined } $query->predicate );
-    @predicates = Selecto::QueryEnforcement::as_read( $domain, $query, undef,
-        @predicates )
+    @predicates =
+      Selecto::QueryEnforcement::as_read( $domain, $query, undef, @predicates )
       unless $alone;
     my $filters  = [ map { _native_filter($_) } @predicates ];
     my @instants = map { _instants($_) } @predicates;
@@ -446,8 +449,8 @@ sub _capture {
       unless @$filters;
     return _copy(
         {
-            filters         => $filters,
-            instants        => \@instants,
+            filters  => $filters,
+            instants => \@instants,
 
             # Which of the filters the host requires.
             host => [ map { $_ < @required ? 1 : 0 } 0 .. $#predicates ],
@@ -477,8 +480,7 @@ sub _capture {
                 primary_key => $domain->primary_key,
                 fingerprint =>
                   ( $domain->_contract_view // {} )->{domain_fingerprint}
-                  // $domain->{_base_fingerprint}
-                  // $domain->fingerprint
+                  // $domain->{_base_fingerprint} // $domain->fingerprint
             },
             applied_query_library => $query->applied_query_library
         }
@@ -491,7 +493,10 @@ sub _is_simple_root_filter {
     my $op = _operator( $filter->[0] );
     return 0 if defined($op) && $op eq 'exists';
     if ( defined($op) && ( $op eq 'and' || $op eq 'or' ) ) {
-        my $children = @$filter == 2 && ref( $filter->[1] ) eq 'ARRAY' ? $filter->[1] : [ @$filter[ 1 .. $#$filter ] ];
+        my $children =
+            @$filter == 2 && ref( $filter->[1] ) eq 'ARRAY'
+          ? $filter->[1]
+          : [ @$filter[ 1 .. $#$filter ] ];
         return 0 unless @$children;
         for my $c (@$children) {
             return 0 unless _is_simple_root_filter( $c, $stored_fields );
@@ -499,24 +504,44 @@ sub _is_simple_root_filter {
         return 1;
     }
     if ( defined($op) && $op eq 'not' ) {
-        return @$filter == 2 && _is_simple_root_filter( $filter->[1], $stored_fields );
+        return @$filter == 2
+          && _is_simple_root_filter( $filter->[1], $stored_fields );
     }
-    if ( @$filter == 2 && !defined( reftype( $filter->[0] ) ) && defined( $filter->[0] ) && $stored_fields->{ $filter->[0] } ) {
+    if (   @$filter == 2
+        && !defined( reftype( $filter->[0] ) )
+        && defined( $filter->[0] )
+        && $stored_fields->{ $filter->[0] } )
+    {
         return 1;
     }
     my $field = $filter->[1];
-    $field = $field->{'$atom'} if ref($field) eq 'HASH' && keys(%$field) == 1 && exists( $field->{'$atom'} );
-    return 0 unless defined($field) && !defined( reftype($field) ) && $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ && $stored_fields->{$field};
-    return 1 if @$filter == 2 && defined($op) && ( $op eq 'is_null' || $op eq 'not_null' );
+    $field = $field->{'$atom'}
+      if ref($field) eq 'HASH'
+      && keys(%$field) == 1
+      && exists( $field->{'$atom'} );
+    return 0
+      unless defined($field)
+      && !defined( reftype($field) )
+      && $field =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/
+      && $stored_fields->{$field};
+    return 1
+      if @$filter == 2
+      && defined($op)
+      && ( $op eq 'is_null' || $op eq 'not_null' );
     return 0 unless @$filter == 3 && defined($op);
     my $val = $filter->[2];
     if ( $op =~ /\A(?:eq|neq|gt|gte|lt|lte)\z/ ) {
-        return 1 if !defined($val) || !defined( reftype($val) ) || JSON::PP::is_bool($val);
+        return 1
+          if !defined($val)
+          || !defined( reftype($val) )
+          || JSON::PP::is_bool($val);
         return 0;
     }
     if ( $op eq 'in' || $op eq 'not_in' ) {
         return 0 unless ref($val) eq 'ARRAY' && @$val;
-        return !grep { !defined($_) || ( defined( reftype($_) ) && !JSON::PP::is_bool($_) ) } @$val;
+        return !grep {
+            !defined($_) || ( defined( reftype($_) ) && !JSON::PP::is_bool($_) )
+        } @$val;
     }
     return 0;
 }
@@ -529,12 +554,17 @@ sub compile {
         @{ $contract->{source}{fields} // [] },
         keys %{ $contract->{source}{columns} // {} }
     );
-    my $cols = ref( $contract->{source}{columns} ) eq 'HASH' ? $contract->{source}{columns} : {};
+    my $cols =
+      ref( $contract->{source}{columns} ) eq 'HASH'
+      ? $contract->{source}{columns}
+      : {};
     my %stored_fields = map { $_ => 1 } grep {
-        !( ref( $cols->{$_} ) eq 'HASH' && ref( $cols->{$_}{computed} ) eq 'HASH' )
+        !(     ref( $cols->{$_} ) eq 'HASH'
+            && ref( $cols->{$_}{computed} ) eq 'HASH' )
     } keys %fields;
     my @raw_req = @{ $state->{domain}{required_filters} // [] };
-    my @simple_req = grep { _is_simple_root_filter( $_, \%stored_fields ) } @raw_req;
+    my @simple_req =
+      grep { _is_simple_root_filter( $_, \%stored_fields ) } @raw_req;
     my $required = _filters( \@simple_req, \%fields );
     my $evidence = $state->{query_enforcement};
     my ( $captured, $caller );
@@ -586,15 +616,15 @@ sub compile {
         my @instants = @{ $evidence->{instants} // [] };
         my @filters =
           map {
-              my $read = shift(@instants) // {};
-              Selecto::QueryEnforcement::map_instants(
-                  _filter( $_, \%fields, 0 ),
-                  sub {
-                      my $instant = $read->{ $_[0]->arguments->[0] }
-                        or return;
-                      return ( $_[1], $instant );
-                  }
-              );
+            my $read = shift(@instants) // {};
+            Selecto::QueryEnforcement::map_instants(
+                _filter( $_, \%fields, 0 ),
+                sub {
+                    my $instant = $read->{ $_[0]->arguments->[0] }
+                      or return;
+                    return ( $_[1], $instant );
+                }
+            );
           } @{ $evidence->{filters} };
         $captured = Selecto::QueryEnforcement::combine(@filters);
         my @host = @{ $evidence->{host} // [ (1) x @filters ] };

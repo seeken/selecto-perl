@@ -80,7 +80,10 @@ sub tightened {
 
 sub intersect {
     my ( $self, $other ) = @_;
-    return $self if ref($self) eq __PACKAGE__ && ref($other) eq __PACKAGE__ && refaddr($self) == refaddr($other);
+    return $self
+      if ref($self) eq __PACKAGE__
+      && ref($other) eq __PACKAGE__
+      && refaddr($self) == refaddr($other);
     Selecto::Error->throw( 'invalid_limits',
         'limits must be a Selecto::Limits' )
       unless blessed($other) && $other->isa(__PACKAGE__);

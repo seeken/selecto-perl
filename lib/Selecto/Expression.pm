@@ -8,7 +8,11 @@ use Selecto::Error           ();
 use Selecto::OperationBudget ();
 use Cpanel::JSON::XS         ();
 use JSON::PP                 ();
-BEGIN { Selecto::OperationBudget::_CORE_BOOL and warnings->unimport('experimental::builtin') }
+
+BEGIN {
+    Selecto::OperationBudget::_CORE_BOOL
+      and warnings->unimport('experimental::builtin');
+}
 our $_CONSTRUCTION_LIMITS;
 
 # Set once a quantified comparison was given a callback to call later.
@@ -38,7 +42,8 @@ sub new {
     # OperationBudget object, traversal stack, or recursive _clone on every AST
     # node. Any exotic ref, core boolean, or limit breach falls straight through
     # to the full slow path so errors/codes/details stay 100% identical.
-    my $lim = defined($_CONSTRUCTION_LIMITS)
+    my $lim =
+      defined($_CONSTRUCTION_LIMITS)
       ? $_CONSTRUCTION_LIMITS
       : Selecto::OperationBudget->default_limits;
     if (   $class eq __PACKAGE__
@@ -47,7 +52,10 @@ sub new {
         && ref($lim) eq 'Selecto::Limits' )
     {
         if ( $kind eq 'field' || $kind eq 'context' || $kind eq 'this' ) {
-            if ( @arguments == 1 && defined( $arguments[0] ) && !ref( $arguments[0] ) ) {
+            if (   @arguments == 1
+                && defined( $arguments[0] )
+                && !ref( $arguments[0] ) )
+            {
                 my $len = do { use bytes; length( $arguments[0] ) };
                 if (   2 <= $lim->{max_expression_nodes}
                     && $len <= $lim->{max_state_bytes}
@@ -73,9 +81,14 @@ sub new {
             }
         }
         elsif ( $kind eq 'literal' ) {
-            if (   @arguments == 1
+            if (
+                   @arguments == 1
                 && !ref( $arguments[0] )
-                && !( Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool( $arguments[0] ) ) )
+                && !(
+                    Selecto::OperationBudget::_CORE_BOOL
+                    && builtin::is_bool( $arguments[0] )
+                )
+              )
             {
                 my $v   = $arguments[0];
                 my $len = defined($v) ? do { use bytes; length($v) } : 0;
@@ -100,7 +113,8 @@ sub new {
             && @arguments == 2
             && ref( $arguments[1] ) eq 'ARRAY' )
         {
-            my $m0 = ref( $arguments[0] ) eq __PACKAGE__
+            my $m0 =
+              ref( $arguments[0] ) eq __PACKAGE__
               ? Selecto::OperationBudget->measured_of( $arguments[0] )
               : undef;
             my $list = $arguments[1];
@@ -114,20 +128,24 @@ sub new {
                 if (   $nodes <= $lim->{max_expression_nodes}
                     && $depth <= $lim->{max_expression_depth} )
                 {
-                    my $vmax = $lim->{max_value_bytes};
-                    my $pmax = $lim->{max_parameter_bytes};
-                    my $smax = $lim->{max_state_bytes};
+                    my $vmax   = $lim->{max_value_bytes};
+                    my $pmax   = $lim->{max_parameter_bytes};
+                    my $smax   = $lim->{max_state_bytes};
                     my $pbytes = 0;
                     my $ok     = 1;
                     for my $el (@$list) {
-                        if ( ref($el)
-                            || ( Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool($el) ) )
+                        if (
+                            ref($el)
+                            || ( Selecto::OperationBudget::_CORE_BOOL
+                                && builtin::is_bool($el) )
+                          )
                         {
                             $ok = 0;
                             last;
                         }
                         my $tmp = $el;
-                        my $b   = defined($tmp) ? do { use bytes; length($tmp) } : 0;
+                        my $b =
+                          defined($tmp) ? do { use bytes; length($tmp) } : 0;
                         if ( $b > $vmax || ( $pbytes += $b ) > $pmax ) {
                             $ok = 0;
                             last;
@@ -157,7 +175,8 @@ sub new {
                 my $deepest = $cnt ? 2 : 1;
                 my $ok      = 1;
                 for my $el (@$list) {
-                    my $m = ref($el) eq __PACKAGE__
+                    my $m =
+                      ref($el) eq __PACKAGE__
                       ? Selecto::OperationBudget->measured_of($el)
                       : undef;
                     if ( !$m ) { $ok = 0; last; }
@@ -180,13 +199,15 @@ sub new {
                 }
             }
         }
-        elsif ( $_EXPR_CHILD_OPS{$kind} && @arguments >= 1 && @arguments <= 2 ) {
+        elsif ( $_EXPR_CHILD_OPS{$kind} && @arguments >= 1 && @arguments <= 2 )
+        {
             my $nodes   = 1 + scalar(@arguments);
             my $bytes   = 0;
             my $deepest = 1;
             my $ok      = 1;
             for my $el (@arguments) {
-                my $m = ref($el) eq __PACKAGE__
+                my $m =
+                  ref($el) eq __PACKAGE__
                   ? Selecto::OperationBudget->measured_of($el)
                   : undef;
                 if ( !$m ) { $ok = 0; last; }
@@ -242,7 +263,8 @@ sub new {
         }
         $budget->consume_value( $value, label => 'expression literal' );
     }
-    elsif ( $kind =~ /\A(?:in|not_in|array_contains|array_contained|array_overlap)\z/
+    elsif ( $kind =~
+        /\A(?:in|not_in|array_contains|array_contained|array_overlap)\z/
         && ref( $arguments[1] ) eq 'ARRAY' )
     {
         $budget->limits->check_count(
@@ -326,7 +348,10 @@ sub this_col {
         'invalid_query',
         'this column name must be a defined string',
         { path => [] }
-    ) unless defined($name) && !ref($name) && "$name" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
+      )
+      unless defined($name)
+      && !ref($name)
+      && "$name" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
     return $class->new( 'this', "$name" );
 }
 sub count { my ($class) = @_; return $class->new('count'); }
@@ -686,7 +711,8 @@ sub related_collection {
     my $values = $options{values} ? 1 : 0;
     Selecto::Error->throw( 'invalid_query',
         'related values require one scalar child field' )
-      if $values && ( @fields != 1 || ref( $fields[0] ) || defined($aggregate) );
+      if $values
+      && ( @fields != 1 || ref( $fields[0] ) || defined($aggregate) );
     return
          @filters
       || @orders
@@ -726,8 +752,11 @@ sub related_count {
 # records.
 sub related_values {
     my ( $class, $association, $field, %options ) = @_;
-    _known_options( \%options, [qw(filters order_by limit after)],
-        'related values' );
+    _known_options(
+        \%options,
+        [qw(filters order_by limit after)],
+        'related values'
+    );
     return $class->related_collection( $association, [$field], %options,
         values => 1 );
 }
@@ -796,8 +825,9 @@ sub date_trunc {
     my ( $class, $unit, $value, %options ) = @_;
     _known_options( \%options, [qw(timezone)], 'date_trunc' );
     Selecto::Error->throw( 'invalid_query',
-        'date_trunc unit must be one of ' . join( ', ', sort keys %TRUNC_UNIT )
-    ) unless defined($unit) && !ref($unit) && $TRUNC_UNIT{$unit};
+        'date_trunc unit must be one of '
+          . join( ', ', sort keys %TRUNC_UNIT ) )
+      unless defined($unit) && !ref($unit) && $TRUNC_UNIT{$unit};
     my $timezone = _timezone( $options{timezone} );
     return $class->new( 'date_trunc', $class->_operand($value),
         "$unit", ( defined($timezone) ? $timezone : () ) );
@@ -805,7 +835,7 @@ sub date_trunc {
 
 sub _timezone {
     my ($timezone) = @_;
-    return undef unless defined $timezone;
+    return unless defined $timezone;
     require DateTime::TimeZone;
     Selecto::Error->throw( 'invalid_query',
         'timezone must be a valid IANA timezone name' )
@@ -871,8 +901,7 @@ sub nullif {
       if $right->[0] eq 'literal' && !defined $right->[1];
     my $field     = $left->[1];
     my $different = [ 'ne', $field, $right->[1] ];
-    $different =
-      [ 'or', [ 'ne', $field, $right ], [ 'is_null', $right->[1] ] ]
+    $different = [ 'or', [ 'ne', $field, $right ], [ 'is_null', $right->[1] ] ]
       if $right->[0] eq 'field';
     return $class->_value_of( [ 'case', [ $different, $left ] ] );
 }
@@ -958,7 +987,8 @@ sub _field_path {
 # or as one of the predicates the AST can say.
 sub _filter_node {
     my ($condition) = @_;
-    return $condition unless blessed($condition) && $condition->isa(__PACKAGE__);
+    return $condition
+      unless blessed($condition) && $condition->isa(__PACKAGE__);
     my ( $kind, $arguments ) = ( $condition->kind, $condition->arguments );
     return [ $kind, map { _filter_node($_) } @{ $arguments->[0] } ]
       if $kind eq 'and' || $kind eq 'or';
@@ -979,8 +1009,8 @@ sub _filter_node {
         $field->arguments->[0],
         map {
                 !( blessed($_) && $_->isa(__PACKAGE__) ) ? $_
-              : $_->kind eq 'literal' ? $_->arguments->[0]
-              : $_->kind eq 'field'   ? [ 'field', $_->arguments->[0] ]
+              : $_->kind eq 'literal'                    ? $_->arguments->[0]
+              : $_->kind eq 'field' ? [ 'field', $_->arguments->[0] ]
               : Selecto::Error->throw( 'invalid_value_expression',
                 'case conditions compare fields and literals' )
         } @operands
@@ -1078,14 +1108,11 @@ sub ends_with_ci {
 
 sub between {
     my ( $class, $field, $start, $end ) = @_;
-    my $lo = blessed($start) && $start->isa(__PACKAGE__) ? $start : $class->literal($start);
-    my $hi = blessed($end)   && $end->isa(__PACKAGE__)   ? $end   : $class->literal($end);
-    return $class->new(
-        'between',
-        $class->_operand($field),
-        $lo,
-        $hi,
-    );
+    my $lo = blessed($start)
+      && $start->isa(__PACKAGE__) ? $start : $class->literal($start);
+    my $hi =
+      blessed($end) && $end->isa(__PACKAGE__) ? $end : $class->literal($end);
+    return $class->new( 'between', $class->_operand($field), $lo, $hi, );
 }
 
 sub in {
@@ -1145,8 +1172,7 @@ sub json_contains {
 sub json_exists {
     my ( $class, $field, $path ) = @_;
     require Selecto::ValueExpression;
-    my ( undef, $name, $segments ) = @{
-        Selecto::ValueExpression->parse(
+    my ( undef, $name, $segments ) = @{ Selecto::ValueExpression->parse(
             [ 'json_text', _field_path($field), $path ]
         )
     };
@@ -1178,10 +1204,8 @@ sub _quantified {
     # A callback is called by the method of the query that takes the expression
     # (where, select, group_by, order_by), with the engine of that query.
     if ( @source == 1 && ref( $source[0] ) eq 'CODE' ) {
-        my $pending = $class->new(
-            'quantified', $class->_operand($left),
-            "$operator",  $quantifier, {}
-        );
+        my $pending = $class->new( 'quantified', $class->_operand($left),
+            "$operator", $quantifier, {} );
         $pending->{arguments}[3]{callback} = $source[0];
         $_CALLBACKS = 1;
         return $pending;
@@ -1191,11 +1215,8 @@ sub _quantified {
     Selecto::Error->throw( 'invalid_query',
         'quantified subquery must select exactly one column' )
       unless @{ $query->selections } == 1;
-    return $class->new(
-        'quantified', $class->_operand($left),
-        "$operator",  $quantifier,
-        { domain => $domain, query => $query }
-    );
+    return $class->new( 'quantified', $class->_operand($left),
+        "$operator", $quantifier, { domain => $domain, query => $query } );
 }
 
 # An expression with the callbacks of its quantified comparisons called for $query.
@@ -1213,8 +1234,10 @@ sub _call_sources {
         return [ map { $class->_call_sources( $_, $query ) } @$value ];
     }
     if ( ref($value) eq 'HASH' ) {
-        return { map { ( $_ => $class->_call_sources( $value->{$_}, $query ) ) }
-              keys %$value };
+        return {
+            map { ( $_ => $class->_call_sources( $value->{$_}, $query ) ) }
+              keys %$value
+        };
     }
     return $value unless blessed($value) && $value->isa(__PACKAGE__);
     my ( $kind, @arguments ) = ( $value->{kind}, @{ $value->{arguments} } );
@@ -1224,7 +1247,8 @@ sub _call_sources {
         my ( $domain, $source ) =
           Selecto::Query->_operand_source( "compare_$arguments[2]", $query,
             $arguments[3]{callback} );
-        $called = $class->_quantified( @arguments[ 2, 1, 0 ], $domain, $source );
+        $called =
+          $class->_quantified( @arguments[ 2, 1, 0 ], $domain, $source );
     }
     else {
         $called = $class->new( $kind,
@@ -1243,15 +1267,21 @@ sub quantified_sources {
     while (@pending) {
         my $node = pop @pending;
         my $type = ref($node) or next;
-        if ( $type eq 'ARRAY' ) { push @pending, grep { ref } @$node }
+        if ( $type eq 'ARRAY' ) {
+            push @pending, grep { ref } @$node;
+        }
         elsif ( $type eq 'HASH' ) { push @pending, values %$node }
-        elsif ( $type eq __PACKAGE__ || blessed($node) && $node->isa(__PACKAGE__) )
+        elsif ( $type eq __PACKAGE__
+            || blessed($node) && $node->isa(__PACKAGE__) )
         {
             my $kind = $node->{kind};
             next if $kind eq 'field' || $kind eq 'literal';
             my $arguments = $node->{arguments};
             push @sources,
-              [ @{ $arguments->[3] }{qw(domain query)}, "compare_$arguments->[2]" ]
+              [
+                @{ $arguments->[3] }{qw(domain query)},
+                "compare_$arguments->[2]"
+              ]
               if $kind eq 'quantified';
             push @pending, @$arguments;
         }
@@ -1357,7 +1387,8 @@ sub _from_filter_ast {
             "$operator filter requires a field and a value list" )
           unless @arguments == 2 && ref($value) eq 'ARRAY';
         if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
-            return $class->new( $operator, $class->field( _filter_field($field) ), $ref_expr );
+            return $class->new( $operator,
+                $class->field( _filter_field($field) ), $ref_expr );
         }
         $budget->limits->check_count(
             'max_filter_values', scalar(@$value),
@@ -1372,7 +1403,8 @@ sub _from_filter_ast {
             'json_contains filter requires a field and a document' )
           unless @arguments == 2;
         if ( my $ref_expr = $class->_filter_ref_operand($value) ) {
-            return $class->new( 'json_contains', $class->field( _filter_field($field) ), $ref_expr );
+            return $class->new( 'json_contains',
+                $class->field( _filter_field($field) ), $ref_expr );
         }
 
         # The whole document was admitted before cloning; charge its exact JSON
@@ -1408,17 +1440,18 @@ sub _from_filter_ast {
         }
         my $limits = $budget->limits;
         my $cnt    = scalar @$value;
-        $limits->check_count(
-            'max_filter_values', $cnt,
-            'invalid_query',     "$operator members"
-        );
+        $limits->check_count( 'max_filter_values', $cnt,
+            'invalid_query', "$operator members" );
         my $all_plain = 1;
         my $pbytes    = 0;
         if ( ref($limits) eq 'Selecto::Limits' ) {
             my $vmax = $limits->{max_value_bytes};
             for my $item (@$value) {
-                if ( ref($item)
-                    || ( Selecto::OperationBudget::_CORE_BOOL && builtin::is_bool($item) ) )
+                if (
+                    ref($item)
+                    || ( Selecto::OperationBudget::_CORE_BOOL
+                        && builtin::is_bool($item) )
+                  )
                 {
                     $all_plain = 0;
                     last;
@@ -1432,14 +1465,15 @@ sub _from_filter_ast {
                 $pbytes += $b;
             }
             if ($all_plain) {
-                my $ptotal = ( $budget->{counts}{max_parameter_bytes} // 0 ) + $pbytes;
+                my $ptotal =
+                  ( $budget->{counts}{max_parameter_bytes} // 0 ) + $pbytes;
                 if (   $ptotal <= $limits->{max_parameter_bytes}
                     && $pbytes <= $limits->{max_parameter_bytes} )
                 {
                     $budget->{counts}{max_parameter_bytes} = $ptotal;
                     my $fexpr = $class->field($field);
                     if ( $class eq __PACKAGE__ ) {
-                        my $m0    = Selecto::OperationBudget->measured_of($fexpr);
+                        my $m0 = Selecto::OperationBudget->measured_of($fexpr);
                         my $nodes = 3 + ( $m0 ? $m0->[0] : 0 ) + $cnt;
                         my $depth = $m0 ? 1 + $m0->[2] : 2;
                         $depth = 2 if $depth < 2;
@@ -1454,7 +1488,8 @@ sub _from_filter_ast {
                                 arguments  => [ $fexpr, [@$value] ],
                                 alias_name => undef,
                             }, $class;
-                            return _measured( $self, $nodes, $tbytes, $depth + 1 );
+                            return _measured( $self, $nodes, $tbytes,
+                                $depth + 1 );
                         }
                     }
                     return $class->new( $operator, $fexpr, [@$value] );
@@ -1562,8 +1597,8 @@ sub _from_filter_ast {
 
 sub _filter_ref_operand {
     my ( $class, $value ) = @_;
-    return undef
-      unless ref($value) eq 'ARRAY'
+    return
+         unless ref($value) eq 'ARRAY'
       && ( @$value == 1 || @$value == 2 )
       && defined( $value->[0] )
       && !ref( $value->[0] );
@@ -1571,7 +1606,7 @@ sub _filter_ref_operand {
     if ( $tag eq 'now' && @$value == 1 ) {
         return $class->_now;
     }
-    return undef unless @$value == 2;
+    return unless @$value == 2;
     if ( $tag eq 'field' ) {
         Selecto::Error->throw( 'invalid_query',
             'field reference requires a governed field name' )
@@ -1597,7 +1632,7 @@ sub _filter_ref_operand {
           && "$value->[1]" =~ /\A[A-Za-z_][A-Za-z0-9_]*\z/;
         return $class->this_col( $value->[1] );
     }
-    return undef;
+    return;
 }
 
 # A decoded JSON boolean in a filter AST is the literal 1 or 0, as domain
@@ -1620,7 +1655,11 @@ sub field_references {
     if ( blessed($value) && $value->isa('Selecto::Expression') ) {
         my ( $kind, $arguments ) = ( $value->kind, $value->arguments );
         return ( $arguments->[0] ) if $kind eq 'field';
-        return ()                  if $kind eq 'literal' || $kind eq 'context' || $kind eq 'this' || $kind eq 'now';
+        return ()
+          if $kind eq 'literal'
+          || $kind eq 'context'
+          || $kind eq 'this'
+          || $kind eq 'now';
         if ( $kind eq 'exists' ) {
             return
               map { "$arguments->[0].$_" }

@@ -600,14 +600,15 @@ sub _returning_request {
 
 my $GRAPH_BOUND_FIELDS;
 my $GRAPH_COMPILING;
+
 sub _with_graph_bound_fields {
-    my ($class,$fields,$work)=@_;
-    my ($previous, $compiling) = ($GRAPH_BOUND_FIELDS, $GRAPH_COMPILING);
-    ($GRAPH_BOUND_FIELDS, $GRAPH_COMPILING) = ($fields, 1);
-    my ($result, $error);
+    my ( $class, $fields, $work ) = @_;
+    my ( $previous, $compiling ) = ( $GRAPH_BOUND_FIELDS, $GRAPH_COMPILING );
+    ( $GRAPH_BOUND_FIELDS, $GRAPH_COMPILING ) = ( $fields, 1 );
+    my ( $result, $error );
     my $ok = eval { $result = $work->(); 1 };
     $error = $@ unless $ok;
-    ($GRAPH_BOUND_FIELDS, $GRAPH_COMPILING) = ($previous, $compiling);
+    ( $GRAPH_BOUND_FIELDS, $GRAPH_COMPILING ) = ( $previous, $compiling );
     die $error unless $ok;
     return $result;
 }
@@ -620,7 +621,7 @@ sub _required {
         my $spec = $contract->{fields}{$field};
         next if grep { $_ eq $field } @{ $GRAPH_BOUND_FIELDS // [] };
         next
-          unless Selecto::Write::Policy->required_for($spec, $type);
+          unless Selecto::Write::Policy->required_for( $spec, $type );
         my $binding = $contract->{host_bound_fields}{$field} // {};
         next if ( $binding->{mode} // '' ) =~ /\A(?:created_at|modified_at)\z/;
         next
@@ -654,7 +655,8 @@ sub _second_tenant {
         @{ $class->_filters( $context->{required_filters} // [], $fields ) } )
     {
         next unless $filter->[0] eq $column && $filter->[1] =~ /\A(?:eq|in)\z/;
-        my @these = ref( $filter->[2] ) eq 'ARRAY' ? @{ $filter->[2] } : $filter->[2];
+        my @these =
+          ref( $filter->[2] ) eq 'ARRAY' ? @{ $filter->[2] } : $filter->[2];
         $values = [
             grep {
                 my $value = $_;
@@ -663,9 +665,11 @@ sub _second_tenant {
             } @these
         ];
     }
-    _fail( 'tenant_mismatch', 'the required filters admit no value',
-        { field => $column } )
-      if $values && !@$values;
+    _fail(
+        'tenant_mismatch',
+        'the required filters admit no value',
+        { field => $column }
+    ) if $values && !@$values;
     _fail(
         'missing_tenant_scope',
         "the domain requires a $column too: name it with eq or in in the"
@@ -673,8 +677,8 @@ sub _second_tenant {
         { field => $column }
       )
       unless $values
-      || defined($predicate)
-      && grep { $_ eq $column } Selecto::Expression->field_references($predicate);
+      || defined($predicate) && grep { $_ eq $column }
+      Selecto::Expression->field_references($predicate);
     return $values;
 }
 
@@ -710,9 +714,10 @@ sub _assignment_policy {
         my $reason =
             _true( $spec->{server_managed} )                 ? 'server_managed'
           : $type eq 'update' && _true( $spec->{immutable} ) ? 'immutable'
-          : Selecto::Write::Policy->forbidden_for($spec, $type) ? 'forbidden_on'
-          : !_true( $spec->{$grant} )                        ? $grant
-          :                                                    undef;
+          : Selecto::Write::Policy->forbidden_for( $spec, $type )
+          ? 'forbidden_on'
+          : !_true( $spec->{$grant} ) ? $grant
+          :                             undef;
         _fail(
             'write_field_not_writable',
             'field is not writable for this operation',
@@ -744,7 +749,7 @@ sub _choices_now {
     ) unless $resolver;
     _fail(
         'choice_membership_invalid',
-        'legacy choice_source is removed in Domain v3; use refers_to and remote_lookup.v1',
+'legacy choice_source is removed in Domain v3; use refers_to and remote_lookup.v1',
         { fields => \@fields }
     );
 }
@@ -770,7 +775,8 @@ sub _compile_flat {
       unless defined($type)
       && !ref($type)
       && $type =~ /\A(?:insert|update|upsert|delete)\z/;
-    Selecto::Write::Policy->flat_relationships($contract, $type) unless $GRAPH_COMPILING;
+    Selecto::Write::Policy->flat_relationships( $contract, $type )
+      unless $GRAPH_COMPILING;
     Selecto::Domain::WriteContract->require_write_policy( $contract, $type );
     _fail(
         'write_operation_not_enabled',
@@ -810,15 +816,17 @@ sub _compile_flat {
     my $spec        = $contract->{operations}{$type};
     my $cardinality = Selecto::Write::Policy->resolve_cardinality( $spec,
         $state->{expected_cardinality} );
-    my $returning =
-      Selecto::Write::Policy->resolve_returning(
-        $spec, $requested_returning, $fields,
+    my $returning = Selecto::Write::Policy->resolve_returning(
+        $spec,
+        $requested_returning,
+        $fields,
         capabilities => (
-            ref($capabilities) eq 'ARRAY'            ? $capabilities
-          : ref( $context->{capabilities} ) eq 'ARRAY' ? $context->{capabilities}
-          : []
+              ref($capabilities) eq 'ARRAY' ? $capabilities
+            : ref( $context->{capabilities} ) eq 'ARRAY'
+            ? $context->{capabilities}
+            : []
         ),
-      );
+    );
     my $scope        = $contract->{scope}{tenant};
     my $tenant_field = ref($scope) eq 'HASH' ? $scope->{field} : undef;
     my $tenant       = $context->{tenant_id};
@@ -834,7 +842,7 @@ sub _compile_flat {
     }
     my %held = map { ( $_ => 1 ) }
       defined($tenant) ? grep { defined } $tenant_field : (),
-      $second_values   ? $second                         : ();
+      $second_values   ? $second                        : ();
     _required( $contract, $values, $context, $type, 1, \%held );
 
     if ( defined $tenant_field ) {
@@ -863,11 +871,11 @@ sub _compile_flat {
       if $second_values && $type ne 'delete';
     if ( $type eq 'upsert' ) {
         my @unenforced = grep {
-                !( defined($second)
+            !(     defined($second)
                 && $_->[0] eq $second
                 && $_->[1] eq 'eq'
                 && _same( $_->[2], $values->{$second} ) )
-              and !defined($tenant_field)
+            and !defined($tenant_field)
               || $_->[0] ne $tenant_field
               || $_->[1] ne 'eq'
               || !_same( $_->[2], $tenant )
@@ -909,7 +917,7 @@ sub _compile_flat {
     }
     for my $field ( keys %$values ) {
         next unless defined( $values->{$field} ) && !ref( $values->{$field} );
-        my $col  = $contract->{source}{columns}{$field};
+        my $col = $contract->{source}{columns}{$field};
         next unless ref($col) eq 'HASH';
         my $case = $col->{text_case};
         if ( defined $case ) {
@@ -919,9 +927,15 @@ sub _compile_flat {
         if ( ref( $col->{normalize} ) eq 'ARRAY' ) {
             for my $step ( @{ $col->{normalize} } ) {
                 next unless defined($step) && !ref($step);
-                if    ( $step eq 'uppercase' ) { $values->{$field} = uc( $values->{$field} ); }
-                elsif ( $step eq 'lowercase' ) { $values->{$field} = lc( $values->{$field} ); }
-                elsif ( $step eq 'trim' )      { $values->{$field} =~ s/\A\s+|\s+\z//g; }
+                if ( $step eq 'uppercase' ) {
+                    $values->{$field} = uc( $values->{$field} );
+                }
+                elsif ( $step eq 'lowercase' ) {
+                    $values->{$field} = lc( $values->{$field} );
+                }
+                elsif ( $step eq 'trim' ) {
+                    $values->{$field} =~ s/\A\s+|\s+\z//g;
+                }
             }
         }
     }
@@ -1060,13 +1074,16 @@ sub _compile_flat {
           if grep {
             my $column = $_;
             defined($column)
-              && !grep { $_ eq $column } @{ $metadata{conflict_target} }
+              && !grep { $_ eq $column }
+              @{ $metadata{conflict_target} }
           } $tenant_field, $second;
         $metadata{declared_conflict_targets} = $declared;
         $metadata{upsert_update_fields}      = [
             grep {
                 my $grant = $contract->{fields}{$_} // {};
-                _true( $grant->{updatable} ) && !Selecto::Write::Policy->forbidden_for($grant, 'update') && !grep { _true( $grant->{$_} ) }
+                _true( $grant->{updatable} )
+                  && !Selecto::Write::Policy->forbidden_for( $grant, 'update' )
+                  && !grep { _true( $grant->{$_} ) }
                   qw(immutable write_once server_managed)
             } sort keys %$values
         ];
@@ -1102,7 +1119,8 @@ sub _compile_flat {
         assignments     => $values,
         predicate       => $predicate,
         scope_predicate => Selecto::QueryEnforcement::combine(
-            $host_predicate, $context_predicate, $host_command->scope_predicate
+            $host_predicate, $context_predicate,
+            $host_command->scope_predicate
         ),
         expected_count     => undef,
         metadata           => \%metadata,
@@ -1118,9 +1136,7 @@ sub _compile_flat {
     Selecto::Write::Compiled->record(
         $command,
         tenant  => $tenant // $guarding,
-        filters => [
-            Selecto::SQL::_top_conjuncts( $command->scope_predicate )
-        ]
+        filters => [ Selecto::SQL::_top_conjuncts( $command->scope_predicate ) ]
     );
     Selecto::Write::Compiled->fill( $command, \%host_filled );
     $command =
@@ -1135,16 +1151,21 @@ sub _compile_flat {
         $fields,
         bound_fields => $GRAPH_BOUND_FIELDS // [],
         capabilities => (
-            ref($capabilities) eq 'ARRAY'              ? $capabilities
-          : ref( $context->{capabilities} ) eq 'ARRAY' ? $context->{capabilities}
-          : []
+              ref($capabilities) eq 'ARRAY' ? $capabilities
+            : ref( $context->{capabilities} ) eq 'ARRAY'
+            ? $context->{capabilities}
+            : []
         ),
 
         # The command's filter holds the host's conditions as well by now.
         filtered => scalar( @{ $state->{filters} // [] } )
-          || defined($caller_predicate) || 0,
-        trusted_field =>
-          [ $tenant_field, $second_values ? $second : (), keys %{ $contract->{host_bound_fields} } ]
+          || defined($caller_predicate)
+          || 0,
+        trusted_field => [
+            $tenant_field,
+            $second_values ? $second : (),
+            keys %{ $contract->{host_bound_fields} }
+        ]
     );
     require Selecto::RowRevision;
     $command = Selecto::RowRevision->govern( $command, $contract,

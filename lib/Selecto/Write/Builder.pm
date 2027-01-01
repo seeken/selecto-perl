@@ -173,8 +173,9 @@ sub filter {
         _mode( $s, 'scalar' );
         _fail('related inserts cannot add filters') if defined $s->{edge};
         require Selecto::Write::QueryEnforcement;
-        my $evidence = Selecto::Write::QueryEnforcement->capture_filter(
-            $s->{engine}, $args[0] );
+        my $evidence =
+          Selecto::Write::QueryEnforcement->capture_filter( $s->{engine},
+            $args[0] );
         my $domain = $s->{engine}->domain;
         my %fields = map { $_ => 1 } keys %{ $domain->fields };
         my %stored = map { $_ => 1 } grep {
@@ -182,7 +183,8 @@ sub filter {
             !( ref($m) eq 'HASH' && ref( $m->{computed} ) eq 'HASH' )
         } keys %fields;
         my $v3_doc = $domain->can('as_document') ? $domain->as_document : undef;
-        my $v3_only_rf = !$domain->{_host_required_predicate}
+        my $v3_only_rf =
+             !$domain->{_host_required_predicate}
           && ref($v3_doc) eq 'HASH'
           && ref( $v3_doc->{required_filters} ) eq 'ARRAY'
           && @{ $v3_doc->{required_filters} };
@@ -193,7 +195,8 @@ sub filter {
             next
               if $v3_only_rf
               && $host_f->[$i]
-              && !Selecto::Write::QueryEnforcement::_is_simple_root_filter( $raw_f->[$i], \%stored );
+              && !Selecto::Write::QueryEnforcement::_is_simple_root_filter(
+                $raw_f->[$i], \%stored );
             push @kept, $raw_f->[$i];
         }
         my $predicate =
@@ -351,7 +354,8 @@ sub _command {
         $op = $op->filter($_)
           for @{ Selecto::Write::Editable->identity_filter( $s->{row} ) };
     }
-    $op = $op->_enforce_filter( $engine,
+    $op =
+      $op->_enforce_filter( $engine,
         Selecto::Expression->all( @{ $s->{predicates} } ) )
       if @{ $s->{predicates} // [] };
     for
@@ -371,17 +375,22 @@ sub _command {
 sub _dispatch {
     my ( $self, $phase, @options ) = @_;
     my $s = _record($self);
-    my ($has_context, $context);
-    for (my $i = 0; $i + 1 < @options; $i += 2) {
-        _fail('dispatch option names must be defined') unless defined($options[$i]);
-        next if ref($options[$i]) || $options[$i] ne 'db_context';
+    my ( $has_context, $context );
+    for ( my $i = 0 ; $i + 1 < @options ; $i += 2 ) {
+        _fail('dispatch option names must be defined')
+          unless defined( $options[$i] );
+        next if ref( $options[$i] ) || $options[$i] ne 'db_context';
         $has_context = 1;
-        $context = $options[$i + 1];
+        $context     = $options[ $i + 1 ];
         splice @options, $i, 2;
         $i -= 2;
     }
-    return $s->{engine}->adapter->with_db_context($context,
-      Selecto::DieScope::library_callback(sub { $self->_dispatch($phase, @options) })) if $has_context;
+    return $s->{engine}->adapter->with_db_context(
+        $context,
+        Selecto::DieScope::library_callback(
+            sub { $self->_dispatch( $phase, @options ) }
+        )
+    ) if $has_context;
     require Selecto::Write::Session;
     return Selecto::Write::Session->attempt( $s->{engine},
         sub { $self->_dispatch_operation( $phase, @options ) } );
@@ -397,7 +406,8 @@ sub _dispatch_operation {
         _fail('action options must be key/value pairs') if @options % 2;
         my %options = @options;
         _fail('unknown action dispatch option')
-          if grep { !/\A(?:resolver|context|review|confirmed)\z/ } keys %options;
+          if grep { !/\A(?:resolver|context|review|confirmed)\z/ }
+          keys %options;
         _fail('resolver must be explicit host code')
           if exists( $options{resolver} )
           && ref( $options{resolver} ) ne 'CODE';
@@ -424,7 +434,8 @@ sub _dispatch_operation {
                 }
             );
         }
-        return $s->{engine}->execute_graph($command, @options)->nodes->{child};
+        return $s->{engine}->execute_graph( $command, @options )
+          ->nodes->{child};
     }
     if ( ( $s->{result_mode} // '' ) eq 'editable' ) {
         require Selecto::Write::Editable;
@@ -432,7 +443,7 @@ sub _dispatch_operation {
             $phase );
     }
     my $method = $phase . '_write';
-    return $s->{engine}->$method($command, @options);
+    return $s->{engine}->$method( $command, @options );
 }
 sub preview { my $self = shift; $self->_dispatch( 'preview', @_ ) }
 sub execute { my $self = shift; $self->_dispatch( 'execute', @_ ) }

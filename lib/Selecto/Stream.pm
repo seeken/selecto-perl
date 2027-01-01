@@ -10,7 +10,7 @@ use Selecto::Error   ();
 use Selecto::Adapter ();
 
 sub new {
-    return Selecto::DieScope::selecto(\&new, [], @_)
+    return Selecto::DieScope::selecto( \&new, [], @_ )
       if $SIG{__DIE__};
     my ( $class, %args ) = @_;
     Selecto::Error->throw( 'invalid_stream',
@@ -38,12 +38,16 @@ sub new {
 }
 
 sub next {
-    return Selecto::DieScope::selecto(\&next, [$_[0]{dbh}, $_[0]{sth}], @_)
+    return Selecto::DieScope::selecto( \&next, [ $_[0]{dbh}, $_[0]{sth} ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
-    if ($self->{_telemetry_parent}) {
+    if ( $self->{_telemetry_parent} ) {
         require Selecto::Telemetry::Stream;
-        return $self->_deliver( Selecto::Telemetry::Stream->next($self, sub { $self->_next_unobserved }) );
+        return $self->_deliver(
+            Selecto::Telemetry::Stream->next(
+                $self, sub { $self->_next_unobserved }
+            )
+        );
     }
     return $self->_deliver( $self->_next_unobserved );
 }
@@ -62,10 +66,12 @@ sub _deliver {
     };
     return $row if $ok;
     my $error = $@;
-    Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+    Selecto::DieScope::host( $self->{on_failure}, $error )
+      if $self->{on_failure};
     eval { $self->close };
     die $error;
 }
+
 sub _next_unobserved {
     my ($self) = @_;
     return undef if $self->{closed};
@@ -77,18 +83,30 @@ sub _next_unobserved {
           if !@row && eval { $self->{sth}->err };
         $available = @row ? 1 : 0;
         if ($available) {
-            my $decode = sub { [ map { Selecto::DieScope::host($self->{decode}, $row[$_], $self->{types}[$_]) } 0 .. $#row ] };
-            if ($self->{_telemetry_parent}) {
-                $decoded = Selecto::Telemetry->current_telemetry->run(transform=>{},$decode);
-            } else { $decoded = $decode->(); }
+            my $decode = sub {
+                [
+                    map {
+                        Selecto::DieScope::host( $self->{decode}, $row[$_],
+                            $self->{types}[$_] )
+                    } 0 .. $#row
+                ]
+            };
+            if ( $self->{_telemetry_parent} ) {
+                $decoded = Selecto::Telemetry->current_telemetry->run(
+                    transform => {},
+                    $decode
+                );
+            }
+            else { $decoded = $decode->(); }
         }
         1;
     };
     if ( !$ok ) {
 
         # Normalize before close, which clears the handle's SQLSTATE.
-        my $error = Selecto::DieScope::host($self->{normalize_error}, $@);
-        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+        my $error = Selecto::DieScope::host( $self->{normalize_error}, $@ );
+        Selecto::DieScope::host( $self->{on_failure}, $error )
+          if $self->{on_failure};
 
         # A primary exception keeps its identity even if finishing also fails.
         # close quarantines the connection before reporting that second error.
@@ -106,15 +124,17 @@ sub columns { return [ @{ $_[0]->{columns} } ]; }
 sub closed  { return $_[0]->{closed} ? 1 : 0; }
 
 sub close {
-    return Selecto::DieScope::selecto(\&close, [$_[0]{dbh}, $_[0]{sth}], @_)
+    return Selecto::DieScope::selecto( \&close, [ $_[0]{dbh}, $_[0]{sth} ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
-    if ($self->{_telemetry_parent}) {
+    if ( $self->{_telemetry_parent} ) {
         require Selecto::Telemetry::Stream;
-        return Selecto::Telemetry::Stream->close($self, sub { $self->_close_unobserved });
+        return Selecto::Telemetry::Stream->close( $self,
+            sub { $self->_close_unobserved } );
     }
     return $self->_close_unobserved;
 }
+
 sub _close_unobserved {
     my ($self) = @_;
     return $self if $self->{closed};
@@ -122,7 +142,8 @@ sub _close_unobserved {
     delete $self->{sth};
     $self->{closed} = 1;
     if ( defined $error ) {
-        Selecto::DieScope::host($self->{on_failure}, $error) if $self->{on_failure};
+        Selecto::DieScope::host( $self->{on_failure}, $error )
+          if $self->{on_failure};
         die $error;
     }
     return $self;

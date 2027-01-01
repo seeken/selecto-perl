@@ -391,7 +391,9 @@ sub new {
 'owned set must declare parent, relationship, nodes and delete_missing or reject_missing'
           )
           unless ref($set) eq 'HASH'
-          && !grep { !/\A(?:parent|relationship|nodes|delete_missing|reject_missing)\z/ }
+          && !grep {
+            !/\A(?:parent|relationship|nodes|delete_missing|reject_missing)\z/
+          }
           keys %$set;
         my ( $parent, $relationship ) = @{$set}{qw(parent relationship)};
         Selecto::Error->throw( 'invalid_write_graph',
@@ -417,10 +419,12 @@ sub new {
               || $members{$_}++
           } @{ $set->{nodes} };
         my $has_del = defined( $set->{delete_missing} )
-          && ( !ref( $set->{delete_missing} ) || JSON::PP::is_bool( $set->{delete_missing} ) )
+          && ( !ref( $set->{delete_missing} )
+            || JSON::PP::is_bool( $set->{delete_missing} ) )
           && "$set->{delete_missing}" eq '1';
         my $has_rej = defined( $set->{reject_missing} )
-          && ( !ref( $set->{reject_missing} ) || JSON::PP::is_bool( $set->{reject_missing} ) )
+          && ( !ref( $set->{reject_missing} )
+            || JSON::PP::is_bool( $set->{reject_missing} ) )
           && "$set->{reject_missing}" eq '1';
         Selecto::Error->throw( 'invalid_write_graph',
             'owned set requires explicit delete_missing or reject_missing' )
@@ -454,9 +458,9 @@ sub _comparisons {
             "graph node $id comparisons $_[0]" );
     };
     $refuse->('must be an array') unless ref($comparisons) eq 'ARRAY';
-    return [] unless @$comparisons;
+    return []                     unless @$comparisons;
 
-    # The engine compares a new child too, with the conditions of its association.
+  # The engine compares a new child too, with the conditions of its association.
     $refuse->('are for a child that is updated or deleted')
       unless $node->{command}->operation =~ /\A(?:update|delete)\z/
       || $node->{command}->metadata->{__selecto_association_limits};
@@ -467,7 +471,8 @@ sub _comparisons {
             $refuse->('take only field, op, from, key and open')
               if ref($entry) ne 'HASH'
               || grep { !/\A(?:field|op|from|key|open)\z/ } keys %$entry;
-            my ( $field, $op, $from, $key ) = map { $_ // '' } @{$entry}{qw(field op from key)};
+            my ( $field, $op, $from, $key ) =
+              map { $_ // '' } @{$entry}{qw(field op from key)};
             $refuse->('require a field and a key that are identifiers')
               if grep { ref || !/\A[A-Za-z_][A-Za-z0-9_]*\z/ } $field, $key;
             $refuse->('require an op of eq, ne, lt, lte, gt or gte')
@@ -479,7 +484,13 @@ sub _comparisons {
               if ( ref($open) && !JSON::PP::is_bool($open) )
               || "$open" !~ /\A[01]\z/
               || $open && $op =~ /\A(?:eq|ne)\z/;
-            { field => $field, op => $op, from => $from, key => $key, ( $open ? ( open => 1 ) : () ) };
+            {
+                field => $field,
+                op    => $op,
+                from  => $from,
+                key   => $key,
+                ( $open ? ( open => 1 ) : () )
+            };
         } @$comparisons
     ];
 }
@@ -536,12 +547,18 @@ sub nodes {
                     map {
                         { %$_ }
                     } @{ $_->{bindings} }
-                ],
-                (
+                  ],
+                  (
                     $_->{comparisons}
-                    ? ( comparisons => [ map { {%$_} } @{ $_->{comparisons} } ] )
+                    ? (
+                        comparisons => [
+                            map {
+                                { %$_ }
+                            } @{ $_->{comparisons} }
+                        ]
+                      )
                     : ()
-                ),
+                  ),
             }
         } @{ $_[0]->{nodes} }
     ];

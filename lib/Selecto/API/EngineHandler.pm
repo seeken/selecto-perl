@@ -9,7 +9,7 @@ use JSON::PP                      ();
 use Cpanel::JSON::XS              ();
 use Scalar::Util                  qw(blessed);
 use Hash::Util::FieldHash         ();
-use Selecto::API::ColumnLimits   ();
+use Selecto::API::ColumnLimits    ();
 use Selecto::API::ResultFormatter ();
 use Selecto::API::ResponsePolicy  ();
 use Selecto::BoundedQuery         ();
@@ -180,7 +180,7 @@ sub write ( $self, $engine, $body, $params = {} ) {
     my $result;
     my $ok = eval {
         $result =
-          $graph
+            $graph
           ? $engine->execute_graph($command)->root
           : $engine->execute_write($command);
         1;
@@ -231,30 +231,38 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
     my $table = sub ($name) { defined($name) && !ref($name) ? "$name" : '' };
 
     # [table, declared-public check] for each domain the request writes.
-    my @owners = ( [ $table->( $domain->table ), sub ($name) {
-        exists( $domain->fields->{$name} )
-          && eval { $domain->field_is_public($name) } ? 1 : 0;
-    } ] );
+    my @owners = (
+        [
+            $table->( $domain->table ),
+            sub ($name) {
+                exists( $domain->fields->{$name} )
+                  && eval { $domain->field_is_public($name) } ? 1 : 0;
+            }
+        ]
+    );
     if ( blessed($graph) && $graph->isa('Selecto::Write::Graph') ) {
         require Selecto::API::NestedInsert;
         my $admitted = Selecto::API::NestedInsert->admitted($domain);
-        my %sent = map {
-            my $name = eval { $_->{command}->metadata->{nested_graph}{relationship} };
+        my %sent     = map {
+            my $name =
+              eval { $_->{command}->metadata->{nested_graph}{relationship} };
             defined($name) && !ref($name) ? ( $name => 1 ) : ()
         } @{ $graph->nodes };
         for my $name ( sort keys %sent ) {
-            my $info = $admitted->{$name} or next;
+            my $info   = $admitted->{$name} or next;
             my $source = $info->{child}{source} // {};
-            push @owners, [ $table->( $source->{source_table} // $info->{child}{table} ),
+            push @owners, [
+                $table->( $source->{source_table} // $info->{child}{table} ),
                 sub ($field) {
                     $info->{fields}{$field}
                       || $info->{public}{$field}
                       || $info->{identity_types}{$field} ? 1 : 0;
-                } ];
+                }
+            ];
         }
     }
     my $relation = $table->( $error->details->{relation} );
-    my @judges = map { $_->[1] }
+    my @judges   = map { $_->[1] }
       ( length $relation ? grep { $_->[0] eq $relation } @owners : @owners );
     my $visible = sub ($name) {
         return 0 unless defined($name) && !ref($name) && @judges;
@@ -273,18 +281,19 @@ sub _constraint_refusal ( $error, $domain, $graph ) {
         );
     }
     my %public_details = ( constraint => $CONSTRAINT_KIND{$code} );
-    my $field = $details->{field};
+    my $field          = $details->{field};
     $field = undef unless $visible->($field);
     $public_details{field} = "$field" if defined $field;
     my $fields = $details->{fields};
-    $public_details{fields} = [ map {"$_"} @$fields ]
+    $public_details{fields} = [ map { "$_" } @$fields ]
       if ref($fields) eq 'ARRAY'
       && @$fields
       && !grep { !$visible->($_) } @$fields;
     my %message = (
         database_check_violation =>
           'A database validation constraint was not satisfied.',
-        database_unique_violation => 'A value conflicts with an existing record.',
+        database_unique_violation =>
+          'A value conflicts with an existing record.',
         database_not_null_violation => defined($field)
         ? "Required field $field was not provided."
         : 'A required database field was not provided.',
@@ -324,9 +333,14 @@ sub _nested_rule_refusal ( $error, $domain, $graph ) {
     };
     if ( defined($node) && !ref($node) && $node =~ /\Anested:(.*)\z/s ) {
         my $path = eval { JSON::PP->new->decode($1) };
-        if ( ref($path) eq 'ARRAY' && @$path == 3 && defined( $path->[1] ) && !ref( $path->[1] ) ) {
+        if (   ref($path) eq 'ARRAY'
+            && @$path == 3
+            && defined( $path->[1] )
+            && !ref( $path->[1] ) )
+        {
             require Selecto::API::NestedInsert;
-            my $info = Selecto::API::NestedInsert->admitted($domain)->{ $path->[1] };
+            my $info =
+              Selecto::API::NestedInsert->admitted($domain)->{ $path->[1] };
             if ($info) {
                 $public{field} = "$path->[1]";
                 $public{index} = 0 + $path->[2]
@@ -336,25 +350,35 @@ sub _nested_rule_refusal ( $error, $domain, $graph ) {
                 if ( $kind eq 'update' ) {
                     my %count;
                     for my $sent (@$nodes) {
-                        my $lowered = $sent->{command}->metadata->{nested_graph} // {};
-                        next if ( $lowered->{relationship} // '' ) ne $path->[1];
+                        my $lowered =
+                          $sent->{command}->metadata->{nested_graph} // {};
+                        next
+                          if ( $lowered->{relationship} // '' ) ne $path->[1];
                         my $operation = $lowered->{semantic_operation};
                         my $index     = $count{$operation}++;
                         next if $sent->{id} ne $node;
                         @public{qw(operation index)} = ( $operation, $index );
                     }
                 }
-                $visible = sub ($name) { $info->{fields}{$name} || $info->{public}{$name} ? 1 : 0 };
+                $visible = sub ($name) {
+                    $info->{fields}{$name} || $info->{public}{$name} ? 1 : 0;
+                };
             }
-            else { $visible = sub ($name) { 0 } }
+            else {
+                $visible = sub ($name) { 0 }
+            }
         }
-        else { $visible = sub ($name) { 0 } }
+        else {
+            $visible = sub ($name) { 0 }
+        }
     }
-    elsif ( !defined($node) ) { $visible = sub ($name) { 0 } }
+    elsif ( !defined($node) ) {
+        $visible = sub ($name) { 0 }
+    }
     my $fields = $details->{rule_storage_fields};
     if ( ref($fields) eq 'ARRAY' ) {
         my @shown = grep { defined($_) && !ref($_) && $visible->($_) } @$fields;
-        $public{fields} = [ map {"$_"} @shown ] if @shown;
+        $public{fields} = [ map { "$_" } @shown ] if @shown;
     }
     return Selecto::Error->new(
         code    => 'required_data_rule_pending',
@@ -425,12 +449,14 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     # name that is not a root field stays an unknown field below.
     require Selecto::API::NestedInsert;
     my $admitted = Selecto::API::NestedInsert->admitted($domain);
-    my @nested = sort grep { exists $admitted->{$_} } keys %$assignments;
+    my @nested   = sort grep { exists $admitted->{$_} } keys %$assignments;
     my ( $nested_rows, $nested_deltas );
     if (@nested) {
-        my @unwritable = $operation eq 'insert' ? () : grep {
-            $operation ne 'update' || !$admitted->{$_}{admits_delta}
-        } @nested;
+        my @unwritable =
+          $operation eq 'insert'
+          ? ()
+          : grep { $operation ne 'update' || !$admitted->{$_}{admits_delta} }
+          @nested;
         Selecto::Error->throw(
             'invalid_api_write',
             ( grep { $admitted->{$_}{admits_delta} } @unwritable )
@@ -452,9 +478,10 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
             $nested_deltas = Selecto::API::NestedInsert->admit_delta(%request);
         }
         my %nested = map { ( $_ => 1 ) } @nested;
-        $assignments =
-          { map { ( $_ => $assignments->{$_} ) } grep { !$nested{$_} }
-              keys %$assignments };
+        $assignments = {
+            map { ( $_ => $assignments->{$_} ) } grep { !$nested{$_} }
+              keys %$assignments
+        };
     }
 
     # An update of child rows alone changes no root field: its root row is
@@ -462,16 +489,19 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     my $anchored = $nested_deltas && !keys %$assignments;
     if ( $operation ne 'delete' && !$anchored ) {
         my $write_scope = $domain->_write_limit_scope;
-        my $trusted_tenant = defined($engine->scope->{tenant})
-            ? ($domain->tenant_field // ($write_scope ? $write_scope->{field} : undef)) : undef;
+        my $trusted_tenant =
+          defined( $engine->scope->{tenant} )
+          ? ( $domain->tenant_field
+              // ( $write_scope ? $write_scope->{field} : undef ) )
+          : undef;
         my $field_specs =
           ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
         my @missing = sort grep {
             my $spec = $field_specs->{$_};
-                (!defined($trusted_tenant) || $_ ne $trusted_tenant)
+            ( !defined($trusted_tenant) || $_ ne $trusted_tenant )
               && !exists( $writes->{host_bound_fields}{$_} )
               && ref($spec) eq 'HASH'
-              && Selecto::Write::Policy->required_for($spec, $operation)
+              && Selecto::Write::Policy->required_for( $spec, $operation )
               && _required_write_value_missing( $assignments, $_ )
         } keys %$field_specs;
         Selecto::Error->throw(
@@ -600,8 +630,11 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
             _public_field_definition( $domain, $field );
 
             # An answer returns the values that a query may return.
-            Selecto::Error->throw( 'invalid_field', 'Field is unavailable.',
-                { field => $field } )
+            Selecto::Error->throw(
+                'invalid_field',
+                'Field is unavailable.',
+                { field => $field }
+              )
               if $key eq 'returning'
               && !Selecto::API::ColumnLimits::selectable(
                 $domain->_field_metadata_view($field) );
@@ -660,13 +693,17 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     # few items, after every root check.
     if ( $operation eq 'insert' ) {
         for my $name ( sort keys %$admitted ) {
-            next if ( $nested_rows && $nested_rows->{$name} )
+            next
+              if ( $nested_rows && $nested_rows->{$name} )
               || !$admitted->{$name}{admits_insert}
               || !$admitted->{$name}{min_items};
-            Selecto::API::NestedInsert::_fail( 'nested_items_below_minimum',
+            Selecto::API::NestedInsert::_fail(
+                'nested_items_below_minimum',
                 "relationship $name needs at least "
                   . "$admitted->{$name}{min_items} items",
-                field => $name, minimum => $admitted->{$name}{min_items} );
+                field   => $name,
+                minimum => $admitted->{$name}{min_items}
+            );
         }
     }
 
@@ -697,8 +734,10 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
                     # An update's identity names its row; it assigns nothing.
                     my @changes = map {
                         my $row = $_;
-                        +{ map { ( $_ => $row->{$_} ) }
-                              grep { !exists $identity->{$_} } keys %$row };
+                        +{
+                            map  { ( $_ => $row->{$_} ) }
+                            grep { !exists $identity->{$_} } keys %$row
+                        };
                     } @{ $delta->{update} };
                     ( $_ => [ @{ $delta->{create} }, @changes ] )
                 } keys %$nested_deltas
@@ -770,7 +809,8 @@ sub _check_choices ( $self, $engine, $command, $filters ) {
     my %choice = map { ( $_ => 1 ) } @$fields;
     for my $field ( keys %values ) {
         my $value = $values{$field};
-        next unless blessed($value) && $value->isa('Selecto::Write::Expression');
+        next
+          unless blessed($value) && $value->isa('Selecto::Write::Expression');
         if ( $value->kind eq 'literal' ) {
             $values{$field} = $value->arguments->[0];
             next;
@@ -786,10 +826,16 @@ sub _check_choices ( $self, $engine, $command, $filters ) {
     $context->{tenant_id} //= $engine->scope->{tenant};
     Selecto::Write::PortableCommand::_choices_now(
         $engine->domain->as_contract,
-        $contract, \%values, $context, $self->choice_membership_resolver,
+        $contract,
+        \%values,
+        $context,
+        $self->choice_membership_resolver,
         $command->operation,
-        [ map { [ $_->{field}, lc( $_->{op} // '' ), $_->{value} ] }
-              grep { ref($_) eq 'HASH' && defined $_->{field} } @{ $filters // [] } ]
+        [
+            map  { [ $_->{field}, lc( $_->{op} // '' ), $_->{value} ] }
+            grep { ref($_) eq 'HASH' && defined $_->{field} }
+              @{ $filters // [] }
+        ]
     );
     return;
 }
@@ -868,10 +914,15 @@ sub _query_operation ( $self, $engine, $body, %options ) {
         push @select,   { field  => $key,    alias => $alias };
         push @versions, { output => $output, alias => $alias };
     }
-    my $result =
-      $self->_query( $engine, { %$body, select => \@select }, %options,
-        _host_columns =>
-          { %{ $options{_host_columns} // {} }, map { ( $_->{alias} => 1 ) } @versions } );
+    my $result = $self->_query(
+        $engine,
+        { %$body, select => \@select },
+        %options,
+        _host_columns => {
+            %{ $options{_host_columns} // {} },
+            map { ( $_->{alias} => 1 ) } @versions
+        }
+    );
     $self->_inject_versions( $engine, $result, \@versions );
     return $result;
 }
@@ -1098,9 +1149,9 @@ sub _can_defer_read_clock ( $self, $engine, $body ) {
       && $engine->isa('Selecto::Engine')
       && ref($body) eq 'HASH'
       && !exists( $body->{as_of} )
-      && !defined(
-        $body->{timezone} // $self->explorer_timezone // $self->default_timezone
-      )
+      && !
+      defined( $body->{timezone} // $self->explorer_timezone
+          // $self->default_timezone )
       && !defined( $self->today );
     my $adapter = $engine->adapter;
     return 0
@@ -1111,7 +1162,8 @@ sub _can_defer_read_clock ( $self, $engine, $body ) {
         && defined( $adapter->{_selecto_read_clock}{today} ) )
       && !defined( $adapter->default_timezone )
       && !defined( $adapter->today )
-      && $adapter->can('_sample_read_clock') == \&Selecto::SQL::_sample_read_clock;
+      && $adapter->can('_sample_read_clock') ==
+      \&Selecto::SQL::_sample_read_clock;
     if ( ref( $body->{filters} ) eq 'ARRAY' ) {
         for my $f ( @{ $body->{filters} } ) {
             return 0
@@ -1131,22 +1183,28 @@ sub _can_defer_read_clock ( $self, $engine, $body ) {
 
 sub _query ( $self, $engine, $body, %options ) {
     my $deferred_clock =
-      !$options{clock_preflight} && $self->_can_defer_read_clock( $engine, $body )
+        !$options{clock_preflight}
+      && $self->_can_defer_read_clock( $engine, $body )
       ? 1
       : 0;
     my $known_zone =
       ref($body) eq 'HASH'
-      ? ( $body->{timezone} // $self->explorer_timezone // $self->default_timezone )
+      ? ( $body->{timezone} // $self->explorer_timezone
+          // $self->default_timezone )
       : ( $self->explorer_timezone // $self->default_timezone );
-    if (  !$deferred_clock
+    if (
+           !$deferred_clock
         && !$options{clock_preflight}
         && blessed($engine)
         && $engine->isa('Selecto::Engine')
         && $engine->adapter->can('_read_clock_scope_needed')
-        && ( $engine->adapter->_read_clock_scope_needed
-            || ( $self->bounded_results
+        && (
+            $engine->adapter->_read_clock_scope_needed
+            || (   $self->bounded_results
                 && !defined($known_zone)
-                && $engine->adapter->_bounded_clock_scope_needed ) ) )
+                && $engine->adapter->_bounded_clock_scope_needed )
+        )
+      )
     {
         my $statement =
           $self->_query( $engine, $body, %options, clock_preflight => 1 );
@@ -1155,8 +1213,7 @@ sub _query ( $self, $engine, $body, %options ) {
             params       => [],
             columns      => [],
             adapter_name => $engine->adapter->name
-          )
-          if $self->bounded_results;
+        ) if $self->bounded_results;
         return $engine->adapter->_guarded_read(
             $statement,
             sub {
@@ -1174,8 +1231,7 @@ sub _query ( $self, $engine, $body, %options ) {
     $engine = $engine->assert_tenant_boundary( access => 'read' );
     _object( $body, 'query body' );
     $self->_admit_body( $body, 'invalid_api_query' );
-    $body =
-      Selecto::PathAliases->body( $engine->domain, $body, $self->limits );
+    $body = Selecto::PathAliases->body( $engine->domain, $body, $self->limits );
     _reject_unknown(
         $body,
         [
@@ -1190,8 +1246,9 @@ sub _query ( $self, $engine, $body, %options ) {
     my $has_select     = exists $body->{select};
     my $has_projection = exists $body->{projection};
     my $has_view       = exists $body->{view};
-    my $is_v3_domain   = $engine->domain->can('as_document') && ref( $engine->domain->as_document ) eq 'HASH';
-    my $sel_count      = $has_select + $has_projection + $has_view;
+    my $is_v3_domain   = $engine->domain->can('as_document')
+      && ref( $engine->domain->as_document ) eq 'HASH';
+    my $sel_count = $has_select + $has_projection + $has_view;
     Selecto::Error->throw( 'invalid_api_query',
         'Use exactly one of select, projection, or view',
     ) unless $sel_count == 1 || ( $sel_count == 0 && $is_v3_domain );
@@ -1202,13 +1259,15 @@ sub _query ( $self, $engine, $body, %options ) {
             'timezone must be a valid IANA timezone name' )
           unless DateTime::TimeZone->is_valid_name($zone);
     }
-    if (  !$deferred_clock
+    if (
+           !$deferred_clock
         && !$options{clock_preflight}
         && !$options{_clock_preflighted}
         && !defined(
             $body->{timezone} // $self->explorer_timezone
               // $self->default_timezone
-        ) )
+        )
+      )
     {
         $self->_query( $engine, $body, %options, clock_preflight => 1 );
     }
@@ -1227,9 +1286,12 @@ sub _query ( $self, $engine, $body, %options ) {
             today            => $self->today
           );
     }
-    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
+    local $Selecto::ReadScope::READ =
+      Selecto::ReadScope::frame( $engine->adapter );
     local $engine->adapter->{_selecto_read_clock} =
-      $deferred_clock ? ( $engine->adapter->{_selecto_read_clock} // {} ) : $clock;
+      $deferred_clock
+      ? ( $engine->adapter->{_selecto_read_clock} // {} )
+      : $clock;
     if ( !$deferred_clock ) {
         $self = bless {
             %$self,
@@ -1240,12 +1302,12 @@ sub _query ( $self, $engine, $body, %options ) {
     }
     my $domain = $engine->domain;
     my $query =
-      $deferred_clock
+        $deferred_clock
       ? $engine->query
       : $engine->query->use_timezone( $clock->{timezone} );
     my $as_of_input;
     if ( exists $body->{as_of} ) {
-        $query = $query->as_of( $body->{as_of} );
+        $query       = $query->as_of( $body->{as_of} );
         $as_of_input = $query->as_of;
         my $zone = $body->{timezone} // $self->explorer_timezone;
         if ( Selecto::AsOf->is_token($as_of_input) ) {
@@ -1272,7 +1334,8 @@ sub _query ( $self, $engine, $body, %options ) {
       );
     my $parameters = $body->{parameters} // {};
     _object( $parameters, 'parameters' );
-    my @named_orderings = defined( $body->{ordering} ) ? ( $body->{ordering} ) : ();
+    my @named_orderings =
+      defined( $body->{ordering} ) ? ( $body->{ordering} ) : ();
     my $timezone =
       exists( $body->{timezone} )
       ? _required_string( $body->{timezone}, 'timezone' )
@@ -1306,7 +1369,8 @@ sub _query ( $self, $engine, $body, %options ) {
     # all of them on a handler that is not given a caller's selection.
     local $self->{_host_columns} = $options{_host_columns} // {};
 
-    my %caller_caps = map { $_ => 1 } @{ $engine->can('capabilities') ? $engine->capabilities : [] };
+    my %caller_caps = map { $_ => 1 }
+      @{ $engine->can('capabilities') ? $engine->capabilities : [] };
     my $has_field_cap = sub {
         my ($field) = @_;
         return 1 unless defined($field) && !ref($field);
@@ -1315,7 +1379,9 @@ sub _query ( $self, $engine, $body, %options ) {
         return $caller_caps{ $meta->{capability} } ? 1 : 0;
     };
 
-    for my $rg ( @{ ( $domain->_contract_view // {} )->{required_group_by} // [] } ) {
+    for my $rg (
+        @{ ( $domain->_contract_view // {} )->{required_group_by} // [] } )
+    {
         Selecto::Error->throw(
             'operation_forbidden',
             "required_group_by field $rg requires capability",
@@ -1334,7 +1400,7 @@ sub _query ( $self, $engine, $body, %options ) {
         my $is_grouped = exists( $body->{group_by} ) || $group_plan ? 1 : 0;
         @required = grep { $has_field_cap->($_) } @required unless $is_grouped;
         if (@required) {
-            my %required       = map { $_ => 1 } @required;
+            my %required = map { $_ => 1 } @required;
             $self->{_host_columns} = { %{ $self->{_host_columns} }, %required };
             my $field_identity = sub {
                 my ($entry) = @_;
@@ -1664,7 +1730,7 @@ sub _query ( $self, $engine, $body, %options ) {
     # it is not paged in SQL, which SQL Server permits only for an ordered
     # query, and limit and offset apply to that row here.
     my $summary =
-      !exists( $body->{group_by} )
+         !exists( $body->{group_by} )
       && !$options{_cells}
       && grep { _is_aggregate_expression($_) } @{ $query->selections };
     $query = $query->limit($limit)->offset($offset) unless $summary;
@@ -1742,8 +1808,8 @@ sub _query ( $self, $engine, $body, %options ) {
         collection_json => 1
       );
     my $meta_timezone =
-      defined($resolved_zone) ? $resolved_zone
-      : defined($clock)       ? $clock->{timezone}
+        defined($resolved_zone) ? $resolved_zone
+      : defined($clock)         ? $clock->{timezone}
       : defined( $engine->adapter->{_selecto_read_clock}{timezone} )
       ? $engine->adapter->{_selecto_read_clock}{timezone}
       : $engine->adapter->read_clock(
@@ -1826,12 +1892,12 @@ sub _query ( $self, $engine, $body, %options ) {
         my $stmt = $engine->compile( $paged->( $limit == 0 ? 1 : $limit + 1 ) );
         $debug_sql = { sql => $stmt->sql, params => [ @{ $stmt->params } ] };
     }
-    if (my $span = Selecto::Telemetry->current_span) {
-        $span->{delivery_rows} = scalar(@{$result->{rows}})
-            if ($Selecto::Telemetry::SCOPE // {})->{reuse_operation};
+    if ( my $span = Selecto::Telemetry->current_span ) {
+        $span->{delivery_rows} = scalar( @{ $result->{rows} } )
+          if ( $Selecto::Telemetry::SCOPE // {} )->{reuse_operation};
     }
-    my $bound = Selecto::API::ResponsePolicy->bind_limits( $response,
-        $self->limits );
+    my $bound =
+      Selecto::API::ResponsePolicy->bind_limits( $response, $self->limits );
     $bound->{_sql} = $debug_sql if $debug_sql;
     return $bound;
 }
@@ -1936,12 +2002,13 @@ sub _with_grouping_sets ( $self, $engine, $query, $body ) {
 }
 
 # Shared by the canonical query, remote reader and Explorer publications.
-sub _as_of_schema ( $class ) {
+sub _as_of_schema ($class) {
     return {
         anyOf => [
             {
-                type => 'string', maxLength => 45,
-                pattern =>
+                type      => 'string',
+                maxLength => 45,
+                pattern   =>
 '^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})?)?$',
                 description =>
 'ISO date or timestamp read clock, with optional offset and up to nine fractional digits; calendar validity is checked at execution.'
@@ -2065,8 +2132,10 @@ sub describe_openapi ( $self, $api ) {
                                   'Original as_of read clock, when supplied.'
                             },
                             as_of_date => {
-                                type => 'string', format => 'date',
-                                description => 'Resolved calendar date for a symbolic as_of.'
+                                type        => 'string',
+                                format      => 'date',
+                                description =>
+                                  'Resolved calendar date for a symbolic as_of.'
                             }
                         }
                     },
@@ -2206,7 +2275,7 @@ sub describe_openapi ( $self, $api ) {
                 maximum => $self->max_offset,
                 default => 0
             },
-            as_of => $self->_as_of_schema,
+            as_of    => $self->_as_of_schema,
             timezone => {
                 type        => 'string',
                 description =>
@@ -2377,8 +2446,11 @@ sub describe_openapi ( $self, $api ) {
           );
         $assignments->{properties} = {
             map {
-                ( $_ => Selecto::API::NestedInsert->schema(
-                        $relationships->{$_} ) )
+                (
+                    $_ => Selecto::API::NestedInsert->schema(
+                        $relationships->{$_}
+                    )
+                )
             } sort keys %$relationships
         };
         $assignments->{'x-selecto-max-relationships'} =
@@ -2583,6 +2655,7 @@ sub _write_filters ( $self, $domain, $filters ) {
           lc _write_required_string( $filter->{op}, 'write filter operator' );
         $self->_assert_comparable( $domain, $field, $operator );
         my $operand = Selecto::Expression->field($field);
+
         if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
             push @expressions,
               Selecto::Expression->can($operator)
@@ -2776,7 +2849,7 @@ sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
         my @fields = Selecto::Expression->field_references($expression);
         _visible_field_definition( $domain, $_, 'filter' ) for @fields;
         $self->_assert_ast_comparable( $domain, $expression );
-        $self->_admit_filter_ast($expression, $depth, $leaves);
+        $self->_admit_filter_ast( $expression, $depth, $leaves );
         return $expression;
     }
     Selecto::Error->throw( 'invalid_query',
@@ -2804,21 +2877,21 @@ sub _filter_entry ( $self, $domain, $filter, $depth, $leaves ) {
 }
 
 # Count AST predicates under the same public limits as object filter groups.
-sub _admit_filter_ast ($self, $node, $level, $leaves) {
-    Selecto::Error->throw('invalid_query', 'filters are nested too deeply')
+sub _admit_filter_ast ( $self, $node, $level, $leaves ) {
+    Selecto::Error->throw( 'invalid_query', 'filters are nested too deeply' )
       if $level > $self->max_filter_depth;
-    my ($kind, $args) = ($node->kind, $node->arguments);
-    if ($kind eq 'and' || $kind eq 'or') {
-        $self->_admit_filter_ast($_, $level + 1, $leaves) for @{$args->[0]};
+    my ( $kind, $args ) = ( $node->kind, $node->arguments );
+    if ( $kind eq 'and' || $kind eq 'or' ) {
+        $self->_admit_filter_ast( $_, $level + 1, $leaves ) for @{ $args->[0] };
         return;
     }
-    if ($kind eq 'not') {
-        $self->_admit_filter_ast($args->[0], $level + 1, $leaves);
+    if ( $kind eq 'not' ) {
+        $self->_admit_filter_ast( $args->[0], $level + 1, $leaves );
         return;
     }
-    Selecto::Error->throw('invalid_query', 'Too many filters')
+    Selecto::Error->throw( 'invalid_query', 'Too many filters' )
       if ++$$leaves > $self->max_filters;
-    $self->_admit_filter_ast($args->[1], $level + 1, $leaves)
+    $self->_admit_filter_ast( $args->[1], $level + 1, $leaves )
       if $kind eq 'exists' && @$args == 2;
 }
 
@@ -2951,24 +3024,32 @@ my %RANGE_OPERATOR = map { ( $_ => 1 ) } qw(eq gt gte lt lte);
 # The group expression of a pivot's column, a condition for each of its values,
 # and the values as they are bound.
 sub _cell_tests ( $self, $domain, $cell ) {
-    my $axis = $self->_explorer_groups( $domain, [ $cell->{group} ] )
-      ->{expressions}[0];
+    my $axis =
+      $self->_explorer_groups( $domain, [ $cell->{group} ] )->{expressions}[0];
     my @values = @{ $cell->{values} };
-    my $instant_path = ref($cell->{group}) eq 'HASH'
-      && ($cell->{group}{format} // '') eq 'iso8601'
-      ? $cell->{group}{field} : !ref($cell->{group}) ? $cell->{group} : undef;
-    if (defined($instant_path) && $domain->resolve($instant_path)->{type} eq 'utc_datetime') {
+    my $instant_path =
+      ref( $cell->{group} ) eq 'HASH'
+      && ( $cell->{group}{format} // '' ) eq 'iso8601' ? $cell->{group}{field}
+      : !ref( $cell->{group} )                         ? $cell->{group}
+      :                                                  undef;
+    if ( defined($instant_path)
+        && $domain->resolve($instant_path)->{type} eq 'utc_datetime' )
+    {
         @values = map {
             my $value = $_;
-            if (defined $value) {
+            if ( defined $value ) {
                 $value =~ s/ /T/;
                 my ($instant) = Selecto::AsOf->_parse($value);
-                $instant->set_time_zone($self->explorer_timezone // 'UTC');
-                if (ref($cell->{group})) {
+                $instant->set_time_zone( $self->explorer_timezone // 'UTC' );
+                if ( ref( $cell->{group} ) ) {
                     my $offset = $instant->strftime('%z');
                     $offset =~ s/(..)(..)\z/$1:$2/;
                     $value = $instant->strftime('%Y-%m-%dT%H:%M:%S')
-                      . (($self->explorer_timezone // 'UTC') eq 'UTC' ? 'Z' : $offset);
+                      . (
+                        ( $self->explorer_timezone // 'UTC' ) eq 'UTC'
+                        ? 'Z'
+                        : $offset
+                      );
                 }
                 else { $value = $instant->strftime('%Y-%m-%d %H:%M:%S'); }
             }
@@ -3204,10 +3285,12 @@ sub _query_filter_expression ( $self, $filter, $operator, $definition,
 
         # Keep absolute instant periods intact until the adapter can reuse
         # on's gap/fold boundaries with this read's already pinned clock.
-        return Selecto::Expression->date_shortcut($operand, $shortcut)
-          if ($definition->{type} // '') =~ /\A(?:utc_datetime|epoch_datetime)\z/
+        return Selecto::Expression->date_shortcut( $operand, $shortcut )
+          if ( $definition->{type} // '' ) =~
+          /\A(?:utc_datetime|epoch_datetime)\z/
           && Selecto::DateShortcut->terms($shortcut)->{kind} eq 'range';
-        my $shortcut_expr = Selecto::DateShortcut->expression( $operand, $shortcut,
+        my $shortcut_expr =
+          Selecto::DateShortcut->expression( $operand, $shortcut,
             $self->today );
         $shortcut_expr->{_domain_authored} = 1 if blessed($shortcut_expr);
         return $shortcut_expr;
@@ -3345,7 +3428,9 @@ sub _selects_any_field ($self) {
 }
 
 sub _assert_selectable ( $domain, $field, $result_name, $options ) {
-    return if $options->{any_field} || ( $options->{host_columns} // {} )->{$result_name};
+    return
+      if $options->{any_field}
+      || ( $options->{host_columns} // {} )->{$result_name};
     _visible_field_definition( $domain, $field, 'select' );
     return;
 }
@@ -3406,8 +3491,10 @@ sub _api_selections ( $domain, $value, $maximum, $limits, $adapter,
             Selecto::Error->throw( 'invalid_api_query',
                 'subtable selections cannot contain another array',
             ) if ref($nested_entry) eq 'ARRAY';
-            my $selection = _api_selection_entry( $domain, $nested_entry,
-                'subtable select entry', \@hidden, $options );
+            my $selection =
+              _api_selection_entry( $domain, $nested_entry,
+                'subtable select entry',
+                \@hidden, $options );
             $field_count++;
             next unless $selection;
             my $definition = $selection->{definition};
@@ -3569,14 +3656,20 @@ sub _api_aggregate_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     my $definition = $domain->resolve($field);
     unless ( $domain->field_is_public($field) ) {
         my $meta = $domain->_field_metadata_view($field);
-        my $host_cap = ref( $options->{host_columns} ) eq 'HASH'
+        my $host_cap =
+             ref( $options->{host_columns} ) eq 'HASH'
           && $options->{host_columns}{$field}
           && !$domain->field_is_authored_hidden($field);
         unless (
             $host_cap
-            || ( ref( $options->{allow_internal_select} ) eq 'HASH'
+            || (
+                   ref( $options->{allow_internal_select} ) eq 'HASH'
                 && $options->{allow_internal_select}{$field}
-                && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+                && !(
+                    ref($meta) eq 'HASH'
+                    && ( $meta->{hidden} || $meta->{redacted} )
+                )
+            )
           )
         {
             push @$hidden, $field;
@@ -3694,14 +3787,20 @@ sub _api_selection_entry ( $domain, $entry, $label, $hidden, $options = {} ) {
     # reported; the caller refuses it once the other entries are validated.
     unless ( $domain->field_is_public($field) ) {
         my $meta = $domain->_field_metadata_view($field);
-        my $host_cap = ref( $options->{host_columns} ) eq 'HASH'
+        my $host_cap =
+             ref( $options->{host_columns} ) eq 'HASH'
           && $options->{host_columns}{$field}
           && !$domain->field_is_authored_hidden($field);
         unless (
             $host_cap
-            || ( ref( $options->{allow_internal_select} ) eq 'HASH'
+            || (
+                   ref( $options->{allow_internal_select} ) eq 'HASH'
                 && $options->{allow_internal_select}{$field}
-                && !( ref($meta) eq 'HASH' && ( $meta->{hidden} || $meta->{redacted} ) ) )
+                && !(
+                    ref($meta) eq 'HASH'
+                    && ( $meta->{hidden} || $meta->{redacted} )
+                )
+            )
           )
         {
             push @$hidden, $field;

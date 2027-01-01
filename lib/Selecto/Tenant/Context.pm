@@ -9,7 +9,7 @@ use Cpanel::JSON::XS               ();
 use Selecto::Domain::QueryContract ();
 use Selecto::Identifier            ();
 use Selecto::Error                 ();
-use Selecto::TenantLimits           ();
+use Selecto::TenantLimits          ();
 
 sub boolean {
     my ( $class, $given, $label ) = @_;
@@ -29,7 +29,8 @@ sub boolean {
 sub undefined_tenant {
     my ( $code, $key ) = @_;
     _fail( $code,
-        "$key is undef: leave it out for an engine without a tenant on purpose" );
+        "$key is undef: leave it out for an engine without a tenant on purpose"
+    );
 }
 
 sub normalize {
@@ -142,9 +143,12 @@ sub report {
           && !defined( $context->{prefix} );
     }
     elsif ( @values > 1 ) { $reason = 'tenant_scope_ambiguous'; }
-    elsif ( defined( $context->{tenant_id} )
-        && !Selecto::TenantLimits->same_tenant( $domain, $field, $values[0],
-            $context->{tenant_id} ) )
+    elsif (
+        defined( $context->{tenant_id} )
+        && !Selecto::TenantLimits->same_tenant(
+            $domain, $field, $values[0], $context->{tenant_id}
+        )
+      )
     {
         $reason = 'tenant_scope_mismatch';
     }

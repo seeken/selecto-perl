@@ -8,7 +8,9 @@ our $VERSION = '0.6.0';
 
 my $AVAILABLE = 0;
 
-if ( !$ENV{SELECTO_PERL_NO_XS} && !( defined $ENV{SELECTO_XS} && !$ENV{SELECTO_XS} ) ) {
+if (   !$ENV{SELECTO_PERL_NO_XS}
+    && !( defined $ENV{SELECTO_XS} && !$ENV{SELECTO_XS} ) )
+{
     $AVAILABLE = eval {
         require XSLoader;
         XSLoader::load( 'Selecto', $VERSION );
@@ -16,10 +18,13 @@ if ( !$ENV{SELECTO_PERL_NO_XS} && !( defined $ENV{SELECTO_XS} && !$ENV{SELECTO_X
     } ? 1 : 0;
 
     if ( !$AVAILABLE ) {
-        # In source checkouts where only lib/ is on @INC, probe sibling blib/arch.
+
+      # In source checkouts where only lib/ is on @INC, probe sibling blib/arch.
         require File::Spec;
         my $abs = File::Spec->rel2abs(__FILE__);
-        if ( $abs =~ s{[/\\]lib[/\\]Selecto[/\\]XS\.pm\z}{/blib/arch} && -d $abs ) {
+        if ( $abs =~ s{[/\\]lib[/\\]Selecto[/\\]XS\.pm\z}{/blib/arch}
+            && -d $abs )
+        {
             local @INC = ( $abs, @INC );
             $AVAILABLE = eval {
                 require DynaLoader;

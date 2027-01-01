@@ -6,17 +6,17 @@ use Selecto::Telemetry::Projection ();
 use Selecto::Telemetry::SQLProof   ();
 
 my %OPERATION_KIND = (
-        _all_operation            => 'execute',
-        _stream_operation         => 'stream_open',
-        _compile_operation        => 'validate',
-        _preview_write_operation  => 'write_preview',
-        _execute_write_operation  => 'write_execute',
-        _execute_batch_operation  => 'write_execute',
-        _execute_graph_operation  => 'write_execute',
-        _preview_action_operation => 'write_preview',
-        _execute_action_operation => 'write_execute',
-        _projection_sum_operation => 'count'
-    );
+    _all_operation            => 'execute',
+    _stream_operation         => 'stream_open',
+    _compile_operation        => 'validate',
+    _preview_write_operation  => 'write_preview',
+    _execute_write_operation  => 'write_execute',
+    _execute_batch_operation  => 'write_execute',
+    _execute_graph_operation  => 'write_execute',
+    _preview_action_operation => 'write_preview',
+    _execute_action_operation => 'write_execute',
+    _projection_sum_operation => 'count'
+);
 
 sub attempt {
     my ( $class, $engine, $method, $args, $work ) = @_;
@@ -32,7 +32,8 @@ sub attempt {
         $active->domain( $engine->{telemetry_domain} // $engine->{domain}{name},
             $engine->{domain}->fingerprint );
         my $ctx = $engine->adapter->{_selecto_db_context};
-        $active->db_context_role($ctx->{role}) if $ctx && defined($ctx->{role});
+        $active->db_context_role( $ctx->{role} )
+          if $ctx && defined( $ctx->{role} );
         my $result = $work->();
         $active->{delivery_rows} = scalar( @{ $result->{rows} } )
           if $method eq '_all_operation'
@@ -56,7 +57,8 @@ sub attempt {
             $op->domain( $engine->{telemetry_domain} // $engine->{domain}{name},
                 $engine->{domain}->fingerprint );
             my $ctx = $engine->adapter->{_selecto_db_context};
-            $op->db_context_role($ctx->{role}) if $ctx && defined($ctx->{role});
+            $op->db_context_role( $ctx->{role} )
+              if $ctx && defined( $ctx->{role} );
             my $result;
             {
                 if ( $kind =~ /\Awrite_/ ) {
@@ -119,13 +121,15 @@ sub attempt {
 
 sub compile {
     my ( $class, $e, $q, $work ) = @_;
-    my $op       = Selecto::Telemetry->current_span;
-    my $t        = Selecto::Telemetry->current_telemetry;
+    my $op = Selecto::Telemetry->current_span;
+    my $t  = Selecto::Telemetry->current_telemetry;
+
     # Value-free audit projections are only needed when a sink requested them.
-    my $p = $t->{audit}
+    my $p =
+      $t->{audit}
       ? Selecto::Telemetry::Projection->query( $e->{domain}, $q )
       : undef;
-    my $shape = $p ? $p->{shape} : Selecto::Telemetry::Projection->shape($q);
+    my $shape    = $p ? $p->{shape} : Selecto::Telemetry::Projection->shape($q);
     my $override = ( $Selecto::Telemetry::SCOPE // {} )->{shape_override};
     $shape = $override
       if defined($override)
@@ -134,15 +138,18 @@ sub compile {
     $p->{shape} = $shape if $p;
     $op->shape($shape);
     $op->validated( $p, $e->{telemetry_audit} )
-      if $p && $op->{record}{attributes}{'selecto.operation.kind'} ne 'validate'
+      if $p
+      && $op->{record}{attributes}{'selecto.operation.kind'} ne 'validate'
       && !$op->{audit_intent};
     my $s = $t->start('compile');
     return $s->run(
         sub {
             my $statement = $work->();
             $op->validated( $p, $e->{telemetry_audit} )
-              if $p && $op->{record}{attributes}{'selecto.operation.kind'} ne
-              'validate' && !$op->{audit_intent};
+              if $p
+              && $op->{record}{attributes}{'selecto.operation.kind'} ne
+              'validate'
+              && !$op->{audit_intent};
             $e->{_telemetry_sql_proof} =
               Selecto::Telemetry::SQLProof->compile( $e->{domain}, $q,
                 $statement )

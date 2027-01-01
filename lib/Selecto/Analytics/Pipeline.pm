@@ -23,9 +23,8 @@ my %OP_CODE = (
 
 sub apply {
     my ( $class, $values, $transforms, $unit, $behavior ) = @_;
-    my $series =
-      $class->apply_series( $values, $transforms, $unit, $behavior );
-    my $raw        = $series->{raw_values};
+    my $series = $class->apply_series( $values, $transforms, $unit, $behavior );
+    my $raw    = $series->{raw_values};
     my $current    = $series->{values};
     my $derivation = $series->{transforms};
     return {
@@ -62,8 +61,11 @@ sub apply_column {
       unless ref($rows) eq 'ARRAY';
     Selecto::Error->throw( 'invalid_analytics',
         'analytical column index must be a non-negative integer' )
-      unless defined($col_index) && !ref($col_index) && "$col_index" =~ /\A\d+\z/;
-    return _apply_source( $rows, 0 + $col_index, $transforms, $unit, $behavior );
+      unless defined($col_index)
+      && !ref($col_index)
+      && "$col_index" =~ /\A\d+\z/;
+    return _apply_source( $rows, 0 + $col_index, $transforms, $unit,
+        $behavior );
 }
 
 sub _apply_source {
@@ -93,7 +95,7 @@ sub _apply_source {
           ? _decimal_parameter( $spec, 'alpha', 0, 1, 1 )
           : 0;
         push @specs, $spec;
-        push @ops, [ $OP_CODE{$type} // 0, $param ];
+        push @ops,   [ $OP_CODE{$type} // 0, $param ];
         push @derivation,
           {
             type        => $type,

@@ -283,7 +283,8 @@ sub _decision ( $self, $capability, $phase, $field, $operation, $args, $budget )
         },
         label => 'field policy capability request'
     );
-    my $decision = Selecto::DieScope::host($self->authorize,
+    my $decision = Selecto::DieScope::host(
+        $self->authorize,
         {
             capability => _scalar($capability),
             phase      => $phase,

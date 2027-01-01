@@ -25,9 +25,12 @@ sub apply {
     return $query
       unless grep { exists $contract->{$_} }
       qw(default_selected required_selected required_order_by required_group_by);
-    my $caps = defined( $options{capabilities} )
-      ? $options{capabilities}
-      : ( $domain->can('caller_capabilities') ? $domain->caller_capabilities : [] );
+    my $caps =
+      defined( $options{capabilities} ) ? $options{capabilities}
+      : (
+        $domain->can('caller_capabilities') ? $domain->caller_capabilities
+        : []
+      );
     my %caps_set = map { $_ => 1 } @$caps;
     Selecto::OperationBudget->new(
         limits => $limits,
@@ -40,18 +43,25 @@ sub apply {
         label => 'required query policy'
     );
     if ( my $retarget = $query->retarget_spec ) {
-        my $tpath = ref($retarget) eq 'HASH' ? ( $retarget->{path} // '' ) : "$retarget";
+        my $tpath =
+          ref($retarget) eq 'HASH' ? ( $retarget->{path} // '' ) : "$retarget";
         my ( @r_selected, @r_groups, @r_orders );
         if ( length $tpath ) {
             my $prefix = "$tpath.";
             for my $raw ( @{ _list( $contract, 'required_selected' ) } ) {
-                next unless defined($raw) && !ref($raw) && index( $raw, $prefix ) == 0;
+                next
+                  unless defined($raw)
+                  && !ref($raw)
+                  && index( $raw, $prefix ) == 0;
                 my $rel = substr( $raw, length($prefix) );
                 next unless _caller_has_capability( $domain, $raw, \%caps_set );
                 push @r_selected, Selecto::Expression->field($rel);
             }
             for my $raw ( @{ _list( $contract, 'required_group_by' ) } ) {
-                next unless defined($raw) && !ref($raw) && index( $raw, $prefix ) == 0;
+                next
+                  unless defined($raw)
+                  && !ref($raw)
+                  && index( $raw, $prefix ) == 0;
                 my $rel = substr( $raw, length($prefix) );
                 Selecto::Error->throw(
                     'operation_forbidden',
@@ -61,9 +71,14 @@ sub apply {
                 push @r_groups, Selecto::Expression->field($rel);
             }
             for my $raw ( @{ _list( $contract, 'required_order_by' ) } ) {
-                next unless ref($raw) eq 'ARRAY' && @$raw == 2 && !ref( $raw->[0] ) && defined( $raw->[1] ) && !ref( $raw->[1] );
+                next
+                  unless ref($raw) eq 'ARRAY'
+                  && @$raw == 2
+                  && !ref( $raw->[0] )
+                  && defined( $raw->[1] )
+                  && !ref( $raw->[1] );
                 next unless index( $raw->[0], $prefix ) == 0;
-                my $rel = substr( $raw->[0], length($prefix) );
+                my $rel  = substr( $raw->[0], length($prefix) );
                 my $expr = Selecto::Expression->field($rel);
                 $expr->{_domain_authored} = 1;
                 push @r_orders, [ $expr, $raw->[1] ];
@@ -71,7 +86,8 @@ sub apply {
         }
         return $query unless @r_selected || @r_groups || @r_orders;
         my %seen;
-        my @groups = grep { !$seen{ _key($_) }++ } ( @r_groups, @{ $query->groups } );
+        my @groups =
+          grep { !$seen{ _key($_) }++ } ( @r_groups, @{ $query->groups } );
         my @selected = @{ $query->selections };
         if ( @groups || grep { _aggregates($_) } @selected ) {
             my %grouped = map { ( _field_path($_) // '' ) => 1 } @groups;
@@ -79,10 +95,11 @@ sub apply {
             @r_selected = grep { $grouped{ _field_path($_) } } @r_selected;
             @r_orders   = grep { $grouped{ _field_path( $_->[0] ) } } @r_orders;
         }
-        %seen = ();
+        %seen     = ();
         @selected = grep { !$seen{ _key($_) }++ } ( @r_selected, @selected );
-        %seen = ();
-        my @merged_orders = grep { !$seen{ _key( $_->[0] ) }++ } ( @r_orders, @{ $query->orders } );
+        %seen     = ();
+        my @merged_orders = grep { !$seen{ _key( $_->[0] ) }++ }
+          ( @r_orders, @{ $query->orders } );
         return $query->_copy(
             selections => \@selected,
             groups     => \@groups,
@@ -151,7 +168,12 @@ sub apply {
                     "required_selected field $raw requires capability",
                     {
                         field => $raw,
-                        ( ref($meta) eq 'HASH' && defined( $meta->{capability} ) ? ( capability => $meta->{capability} ) : () ),
+                        (
+                            ref($meta) eq 'HASH'
+                              && defined( $meta->{capability} )
+                            ? ( capability => $meta->{capability} )
+                            : ()
+                        ),
                     }
                 );
             }
@@ -165,7 +187,7 @@ sub apply {
     @selected = grep { !$seen{ _key($_) }++ } ( @required, @selected );
     if ( $query->grouping_mode eq 'rollup' && @groups ) {
         my %req_dir = map { ( _key( $_->[0] ) => $_->[1] ) } @orders;
-        my %q_dir   = map { ( _key( $_->[0] ) => $_->[1] ) } @{ $query->orders };
+        my %q_dir = map { ( _key( $_->[0] ) => $_->[1] ) } @{ $query->orders };
         @orders = map {
             my $k   = _key($_);
             my $dir = $req_dir{$k} // $q_dir{$k} // 'asc';
@@ -173,9 +195,9 @@ sub apply {
         } @groups;
     }
     else {
-        %seen   = ();
-        @orders = grep { !$seen{ _key( $_->[0] ) }++ }
-          ( @orders, @{ $query->orders } );
+        %seen = ();
+        @orders =
+          grep { !$seen{ _key( $_->[0] ) }++ } ( @orders, @{ $query->orders } );
     }
     return $query->_copy(
         selections => \@selected,

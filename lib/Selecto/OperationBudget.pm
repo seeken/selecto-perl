@@ -63,7 +63,10 @@ sub consume_count {
 sub consume_value {
     my ( $self, $value, %options ) = @_;
     my $limits = $self->{limits};
-    if ( !ref($value) && !( _CORE_BOOL && builtin::is_bool($value) ) && ref($limits) eq 'Selecto::Limits' ) {
+    if (   !ref($value)
+        && !( _CORE_BOOL && builtin::is_bool($value) )
+        && ref($limits) eq 'Selecto::Limits' )
+    {
         my $tmp   = $value;
         my $bytes = defined($tmp) ? do { use bytes; length($tmp) } : 0;
         if ( $bytes <= $limits->{max_value_bytes} ) {
@@ -82,14 +85,15 @@ sub consume_value {
 # Returns the last admitted value (booleans as 1 or 0), as consume_value did.
 sub _consume_values {
     my ( $self, $values, $label ) = @_;
-    my $limits = $self->{limits};
-    my $counts = $self->{counts};
+    my $limits       = $self->{limits};
+    my $counts       = $self->{counts};
     my $plain_limits = ref($limits) eq 'Selecto::Limits';
-    my $value_max = $plain_limits ? $limits->{max_value_bytes}     : undef;
-    my $total_max = $plain_limits ? $limits->{max_parameter_bytes} : undef;
-    my $total     = $counts->{max_parameter_bytes} // 0;
-    my $touched   = 0;
+    my $value_max    = $plain_limits ? $limits->{max_value_bytes}     : undef;
+    my $total_max    = $plain_limits ? $limits->{max_parameter_bytes} : undef;
+    my $total        = $counts->{max_parameter_bytes} // 0;
+    my $touched      = 0;
     my $value;
+
     for my $item (@$values) {
         $value = $item;
         if ( ref($value) ) {
@@ -111,7 +115,8 @@ sub _consume_values {
         my $bytes = defined($tmp) ? do { use bytes; length($tmp) } : 0;
         if ( $bytes > ( $value_max //= $limits->get('max_value_bytes') ) ) {
             $counts->{max_parameter_bytes} = $total if $touched;
-            $limits->check_count( 'max_value_bytes', $bytes, $self->{code}, $label );
+            $limits->check_count( 'max_value_bytes', $bytes, $self->{code},
+                $label );
         }
         $total += $bytes;
         $touched = 1;
@@ -209,24 +214,23 @@ sub check_tree {
     my $root_charge = $options{root_charged} ? 0 : 1;
 
     if ( Selecto::XS::available() ) {
-        my $limits    = $self->{limits};
-        my $counts    = $self->{counts};
-        my $rem_nodes = $limits->get($nodes_limit) - ( $counts->{$nodes_limit} // 0 ) +
+        my $limits = $self->{limits};
+        my $counts = $self->{counts};
+        my $rem_nodes =
+          $limits->get($nodes_limit) -
+          ( $counts->{$nodes_limit} // 0 ) +
           ( 1 - $root_charge );
         my $rem_bytes =
-          $limits->get($byte_limit) - ( $counts->{"tree_bytes:$byte_limit"} // 0 );
+          $limits->get($byte_limit) -
+          ( $counts->{"tree_bytes:$byte_limit"} // 0 );
         my $rem_depth = $limits->get($depth_limit) - $start_depth;
         if ( $rem_nodes >= 1 && $rem_bytes >= 0 && $rem_depth >= 0 ) {
             my $scalar_max =
               defined($scalar_limit) ? $limits->get($scalar_limit) : -1;
-            my $res = Selecto::XS::check_tree_fast(
-                $value,
-                $rem_nodes,
-                $rem_depth,
-                $rem_bytes,
-                $scalar_max,
-                ( %allowed ? \%allowed : undef ),
-            );
+            my $res =
+              Selecto::XS::check_tree_fast( $value, $rem_nodes, $rem_depth,
+                $rem_bytes, $scalar_max, ( %allowed ? \%allowed : undef ),
+              );
             if ( defined $res ) {
                 $counts->{$nodes_limit} += $res->[0] - ( 1 - $root_charge );
                 $counts->{"tree_bytes:$byte_limit"} += $res->[1];
@@ -332,7 +336,8 @@ sub tree_remaining {
     my $counts = $self->{counts};
     return (
         $limits->get($nodes_limit) - ( $counts->{$nodes_limit} // 0 ),
-        $limits->get($byte_limit) - ( $counts->{"tree_bytes:$byte_limit"} // 0 ),
+        $limits->get($byte_limit) -
+          ( $counts->{"tree_bytes:$byte_limit"} // 0 ),
     );
 }
 

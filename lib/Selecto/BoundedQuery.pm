@@ -59,8 +59,8 @@ sub _prepare_operation {
     my $reader = $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
     Selecto::QueryBinding->assert_domain( $engine, $query );
-    $query = Selecto::PathAliases->request( $engine->domain, $query,
-        $engine->limits );
+    $query =
+      Selecto::PathAliases->request( $engine->domain, $query, $engine->limits );
     my $limits  = _limits( $engine, $args{limits} );
     my $adapter = $engine->adapter;
     require Selecto::DBContext;
@@ -127,7 +127,7 @@ sub _prepare_operation {
     # Compiler admission precedes clock sampling and cloning public arguments.
     my $compiled = $reader->compile($query);
     my $resolved =
-      $engine->adapter->can('resolve_read_query')
+        $engine->adapter->can('resolve_read_query')
       ? $engine->adapter->resolve_read_query($query)
       : $query;
     my $same_query = refaddr($resolved) == refaddr($query);
@@ -155,6 +155,7 @@ sub _prepare_operation {
                 $cap = $options->{limit}
                   if defined( $options->{limit} ) && $options->{limit} < $cap;
                 my @orders = @{ $options->{order_by} // [] };
+
                 for my $key (@keys) {
                     push @orders, [ $key, 'asc' ]
                       unless grep { $_->[0] eq $key } @orders;
@@ -170,9 +171,11 @@ sub _prepare_operation {
                 $expression = $bounded;
                 push @collections,
                   [
-                    scalar(@select), $cap,
+                    scalar(@select),
+                    $cap,
                     (
-                        $options->{values} ? ( defined($json_budget) ? 1 : 0, 1 )
+                        $options->{values}
+                        ? ( defined($json_budget) ? 1 : 0, 1 )
                         : defined($json_budget) ? (1)
                         :                         ()
                     )
@@ -181,7 +184,8 @@ sub _prepare_operation {
         }
         push @select, $expression;
     }
-    my $bounded = @collections ? $query->_copy( selections => \@select ) : $query;
+    my $bounded =
+      @collections ? $query->_copy( selections => \@select ) : $query;
     my $statement =
       !@collections && $same_query ? $compiled : $reader->compile($bounded);
     my $prepared = {
@@ -195,7 +199,7 @@ sub _prepare_operation {
         $PREPARED_POLICY{$prepared} = {
             policy        => $engine->_read_policy_identity,
             tenant_policy => 1,
-            statement     => Selecto::ConfiguredDomain->prepared_digest($prepared)
+            statement => Selecto::ConfiguredDomain->prepared_digest($prepared)
         };
     }
     return $prepared;
@@ -270,22 +274,25 @@ sub _all_operation {
       exists( $args{db_context} )
       ? Selecto::DBContext->validate( $engine->adapter, $args{db_context} )
       : $engine->adapter->{_selecto_db_context};
-    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($engine->adapter);
+    local $Selecto::ReadScope::READ =
+      Selecto::ReadScope::frame( $engine->adapter );
     local $engine->adapter->{_selecto_read_clock} =
       $engine->adapter->{_selecto_read_clock} // {};
     my $adapter = $engine->adapter;
     my $direct_own_pg =
          ref($adapter) eq 'Selecto::PostgreSQL'
       && !$adapter->_execution_db_context
-      && $adapter->can('_sample_read_clock') == \&Selecto::SQL::_sample_read_clock;
-    if (   !$direct_own_pg
+      && $adapter->can('_sample_read_clock') ==
+      \&Selecto::SQL::_sample_read_clock;
+    if (  !$direct_own_pg
         && $adapter->can('_bounded_clock_scope_needed')
         && $adapter->_bounded_clock_scope_needed )
     {
         {
             local $adapter->{_selecto_read_clock} = {
-                timezone => $query->timezone // $adapter->default_timezone // 'UTC',
-                today    => '2000-01-01'
+                timezone => $query->timezone // $adapter->default_timezone
+                  // 'UTC',
+                today => '2000-01-01'
             };
             $class->prepare( $engine, $query, %args );
         }
@@ -306,8 +313,11 @@ sub _all_operation {
             $engine->domain, $query, $engine->limits
         )
     );
-    my $result = $class->execute($engine, $class->prepare($engine,$read,%args),%args);
-    return $engine->_telemetry_transform(sub {Selecto::RowRevision->finish_read($result,$plan)});
+    my $result =
+      $class->execute( $engine, $class->prepare( $engine, $read, %args ),
+        %args );
+    return $engine->_telemetry_transform(
+        sub { Selecto::RowRevision->finish_read( $result, $plan ) } );
 }
 
 sub execute {
@@ -320,17 +330,24 @@ sub execute {
 sub _execute_operation {
     my ( $class, $engine, $prepared, %args ) = @_;
     require Selecto::DBContext;
-    my $adapter_context = exists($args{db_context}) ? delete($args{db_context})
+    my $adapter_context =
+      exists( $args{db_context} )
+      ? delete( $args{db_context} )
       : $engine->adapter->{_selecto_db_context};
-    $adapter_context = Selecto::DBContext->validate($engine->adapter, $adapter_context);
-    my $tenant = $engine->{scope}{tenant} // ($engine->{tenant_context} // {})->{tenant_id};
-    Selecto::DBContext->bind_tenant($engine->adapter, $adapter_context, $tenant);
+    $adapter_context =
+      Selecto::DBContext->validate( $engine->adapter, $adapter_context );
+    my $tenant = $engine->{scope}{tenant}
+      // ( $engine->{tenant_context} // {} )->{tenant_id};
+    Selecto::DBContext->bind_tenant( $engine->adapter, $adapter_context,
+        $tenant );
     local $engine->adapter->{_selecto_db_context} = $adapter_context;
-    local $engine->adapter->{_selecto_db_tenant} = $tenant;
+    local $engine->adapter->{_selecto_db_tenant}  = $tenant;
     my $active = Selecto::Telemetry->current_span;
-    $active->db_context_role($adapter_context->{role})
-      if $active && $active->{record}{role} eq 'operation'
-        && $adapter_context && defined($adapter_context->{role});
+    $active->db_context_role( $adapter_context->{role} )
+      if $active
+      && $active->{record}{role} eq 'operation'
+      && $adapter_context
+      && defined( $adapter_context->{role} );
     $engine->assert_tenant_boundary( access => 'read' );
     $engine->assert_domain_identity;
     _assert_prepared_policy( $engine, $prepared );
@@ -478,8 +495,8 @@ sub _execute_operation {
                 _assert_prepared_policy( $engine, $prepared );
                 $deadline->check( defer_rearm => 1 );
 
-                # Nothing has been sent since the savepoint: the query's read guard
-                # need not ask the server again where it runs.
+             # Nothing has been sent since the savepoint: the query's read guard
+             # need not ask the server again where it runs.
                 my $run = sub {
                     $engine->_telemetry_dispatch( 'SELECT',
                         sub { $adapter->execute_query( $guarded, @canonical ) }
@@ -490,7 +507,7 @@ sub _execute_operation {
                   ? $adapter->_under_new_savepoint($run)
                   : $run->();
                 if (
-                    !@$collections
+                       !@$collections
                     && Selecto::XS::available()
                     && Selecto::XS::admit_scalar_rows(
                         $result->{rows},

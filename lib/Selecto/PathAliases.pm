@@ -3,7 +3,7 @@ package Selecto::PathAliases;
 use 5.034;
 use strict;
 use warnings;
-use Scalar::Util qw(blessed refaddr);
+use Scalar::Util   qw(blessed refaddr);
 use Selecto::Error ();
 
 # Set once a domain with path aliases is loaded. Until then no query is read.
@@ -67,8 +67,7 @@ sub query {
         undef $own;
     }
     if ($own) {
-        for my $source (
-            map { @{ $query->{$_} } }
+        for my $source ( map { @{ $query->{$_} } }
             qw(ctes lateral_joins values_sources subqueries function_laterals json_rowsets array_rowsets)
           )
         {
@@ -110,8 +109,7 @@ sub query {
                     my %full;
                     for my $part (qw(query anchor recursive_query)) {
                         next unless defined $source->{$part};
-                        my $full =
-                          $class->query( $source->{domain} // $domain,
+                        my $full = $class->query( $source->{domain} // $domain,
                             $source->{$part} );
                         $full{$part} = $full
                           if refaddr($full) != refaddr( $source->{$part} );
@@ -142,15 +140,14 @@ sub request {
     require Selecto::OperationBudget;
     Selecto::OperationBudget->new(
         ( defined($limits) ? ( limits => $limits ) : () ),
-        code => 'invalid_query'
-      )->check_tree(
+        code => 'invalid_query' )->check_tree(
         $query,
         label           => 'query',
         allowed_classes => [
             qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association)
         ],
         allowed_base_classes => ['Selecto::Query']
-      );
+        );
     local $Selecto::Expression::_CONSTRUCTION_LIMITS = $limits
       // $Selecto::Expression::_CONSTRUCTION_LIMITS;
     return $class->query( $domain, $query );
@@ -169,7 +166,8 @@ sub _each {
     my $changed;
     my @new = map {
         my $new = $change->($_);
-        $changed = 1
+        $changed =
+          1
           if ref($new)
           ? !ref($_) || refaddr($new) != refaddr($_)
           : defined($new) && $new ne $_;
@@ -181,7 +179,8 @@ sub _each {
 sub _value {
     my ( $aliases, $value ) = @_;
     my $type = ref($value) or return $value;
-    return _each( $value, sub { ref( $_[0] ) ? _value( $aliases, $_[0] ) : $_[0] } )
+    return _each( $value,
+        sub { ref( $_[0] ) ? _value( $aliases, $_[0] ) : $_[0] } )
       if $type eq 'ARRAY';
     if ( $type eq 'HASH' ) {
         my %changed;
@@ -197,15 +196,15 @@ sub _value {
       || blessed($value) && $value->isa('Selecto::Expression');
     my $kind = $value->{kind};
     return $value if $kind eq 'literal';
-    my $given     = $value->{arguments};
-    my $arguments = $kind eq 'field'
-      ? _each( $given, sub { _field( $aliases, $_[0] ) } )
-      : $kind eq 'value'    ? _each( $given, sub { _ast( $aliases, $_[0] ) } )
-      : $kind eq 'exists'   ? _exists( $aliases, $given )
-      : $kind eq 'related_collection' || $kind eq 'related_rows'
-      ? _collection( $aliases, $kind, $given )
-      : $kind eq 'quantified' ? _quantified( $aliases, $given )
-      :                         _value( $aliases, $given );
+    my $given = $value->{arguments};
+    my $arguments =
+        $kind eq 'field'  ? _each( $given, sub { _field( $aliases, $_[0] ) } )
+      : $kind eq 'value'  ? _each( $given, sub { _ast( $aliases, $_[0] ) } )
+      : $kind eq 'exists' ? _exists( $aliases, $given )
+      : $kind eq 'related_collection'
+      || $kind eq 'related_rows' ? _collection( $aliases, $kind, $given )
+      : $kind eq 'quantified'    ? _quantified( $aliases, $given )
+      :                            _value( $aliases, $given );
     return $value if refaddr($arguments) == refaddr($given);
     my $full = ref($value)->new( $kind, @$arguments );
     return defined( $value->{alias_name} )
@@ -215,7 +214,7 @@ sub _value {
 
 # The condition of exists names fields of the association.
 sub _exists {
-    my ( $aliases, $given ) = @_;
+    my ( $aliases, $given )  = @_;
     my ( $path, @condition ) = @$given;
     my $full = _association( $aliases, $path );
     my $rest = _value( undef, \@condition );
@@ -227,7 +226,7 @@ sub _exists {
 # So do the fields, filters and order of a collection, and a collection in it.
 # The other expressions in it are named from the root.
 sub _collection {
-    my ( $aliases, $kind, $given ) = @_;
+    my ( $aliases, $kind, $given )  = @_;
     my ( $path, $fields, @options ) = @$given;
     my $full = _association( $aliases, $path );
     my $new  = _each(
@@ -283,8 +282,9 @@ sub _ast {
             \@arguments,
             sub {
                 my ( $condition, $value ) = @{ $_[0] };
-                my $full  = _ast( $aliases, $value );
-                my $guard = ref($condition)
+                my $full = _ast( $aliases, $value );
+                my $guard =
+                  ref($condition)
                   ? _filter( $aliases, $condition )
                   : $condition;
                 return $_[0]
@@ -299,7 +299,9 @@ sub _ast {
         $new = _each( \@arguments,
             sub { ref( $_[0] ) eq 'ARRAY' ? _ast( $aliases, $_[0] ) : $_[0] } );
     }
-    return refaddr($new) == refaddr( \@arguments ) ? $node : [ $operator, @$new ];
+    return refaddr($new) == refaddr( \@arguments )
+      ? $node
+      : [ $operator, @$new ];
 }
 
 # A filter array (Selecto::Expression/from_filter_ast).
@@ -321,15 +323,16 @@ sub _filter {
     my $name = lc $operator;
     my $new;
     if ( $name eq 'and' || $name eq 'or' || $name eq 'not' ) {
-        my $listed = @arguments == 1
+        my $listed =
+             @arguments == 1
           && ref( $arguments[0] ) eq 'ARRAY'
           && ref( $arguments[0][0] );
-        $new =
-          _each( $listed ? $arguments[0] : \@arguments,
-            sub { _filter( $aliases, $_[0] ) } );
+        $new = _each(
+            $listed ? $arguments[0] : \@arguments,
+            sub { _filter( $aliases, $_[0] ) }
+        );
         return $filter
-          if refaddr($new) ==
-          refaddr( $listed ? $arguments[0] : \@arguments );
+          if refaddr($new) == refaddr( $listed ? $arguments[0] : \@arguments );
         return [ $operator, $listed ? $new : @$new ];
     }
     my $first =
@@ -365,8 +368,7 @@ sub body {
     require Selecto::OperationBudget;
     Selecto::OperationBudget->new(
         ( defined($limits) ? ( limits => $limits ) : () ),
-        code => 'invalid_query'
-    )->check_tree( $body, label => 'query' );
+        code => 'invalid_query' )->check_tree( $body, label => 'query' );
     my %full = %$body;
     for my $key (qw(select filters group_by order_by)) {
         $full{$key} = _entry( $aliases, $body->{$key}, $key eq 'filters' )
@@ -397,7 +399,8 @@ sub _entry {
     return $filters ? $entry : _field( $aliases, $entry )
       unless ref($entry) eq 'HASH';
     my %full = %$entry;
-    $full{field} = _field( $aliases, $entry->{field} ) if exists $entry->{field};
+    $full{field} = _field( $aliases, $entry->{field} )
+      if exists $entry->{field};
     if ($filters) {
         $full{$_} = _entry( $aliases, $entry->{$_}, 1 )
           for grep { ref( $entry->{$_} ) eq 'ARRAY' } qw(any all);
@@ -467,8 +470,9 @@ sub _synonyms {
         next unless ref($relation) eq 'HASH';
         push @lists, map { $_->{synonyms} }
           grep { ref($_) eq 'HASH' }
-          map  { ref( $relation->{$_} ) eq 'HASH' ? values %{ $relation->{$_} } : () }
-          qw(columns associations);
+          map {
+            ref( $relation->{$_} ) eq 'HASH' ? values %{ $relation->{$_} } : ()
+          } qw(columns associations);
     }
     return map { tr/A-Z/a-z/r }
       grep { defined && !ref } map { ref($_) eq 'ARRAY' ? @$_ : () } @lists;
@@ -507,8 +511,8 @@ sub _check {
           if ( $reads // '' ) ne $alias;
         $ambiguous->('the id of a schema that several associations read')
           if 1 < grep { ( $_->{reads} // '' ) eq $alias }
-          map { values %{ $associations->($_) } }
-          undef, keys %{ $raw->{schemas} };
+          map         { values %{ $associations->($_) } } undef,
+          keys %{ $raw->{schemas} };
     }
     $ambiguous->("the end of another path than $path")
       if _elsewhere( $associations, \@steps, $alias );
@@ -529,7 +533,8 @@ sub _elsewhere {
         my $declared = $associations->($relation);
         for my $name ( keys %$declared ) {
             my $taken =
-              defined($along) && $along < @$steps && $steps->[$along] eq $name
+              defined($along)
+              && $along < @$steps && $steps->[$along] eq $name
               ? $along + 1
               : undef;
             next     if defined($taken) && $taken == @$steps;
@@ -559,9 +564,10 @@ sub declarations {
     return unless ref($aliases) eq 'HASH' && %$aliases;
 
     # A name that starts with an association of the root is that association's.
-    my $root = ref( $raw->{source} ) eq 'HASH' ? $raw->{source}{associations} : undef;
+    my $root =
+      ref( $raw->{source} ) eq 'HASH' ? $raw->{source}{associations} : undef;
     $aliases = {
-        map  { ( $_ => $aliases->{$_} ) }
+        map { ( $_ => $aliases->{$_} ) }
         grep {
                  /\A[A-Za-z_][A-Za-z0-9_]*\z/
               && defined( $aliases->{$_} )
@@ -577,9 +583,11 @@ sub declarations {
         my $full = _association( $aliases, $name );
         Selecto::Domain::_validation(
             sub {
-                _refuse( 'path_alias_in_declaration',
+                _refuse(
+                    'path_alias_in_declaration',
 "$name uses a path alias; a domain uses the full path $full",
-                    \@path );
+                    \@path
+                );
             }
         );
     };
@@ -587,7 +595,7 @@ sub declarations {
     for my $key ( grep { !$OPAQUE{$_} } keys %$raw ) {
         next
           if $key =~
-          /\A(?:schemas|joins|associations|path_aliases|source|extensions|domain_data|imports|events|co_domains|domain_dependencies)\z/;
+/\A(?:schemas|joins|associations|path_aliases|source|extensions|domain_data|imports|events|co_domains|domain_dependencies)\z/;
 
         # These may name a relation by its schema id.
         next
@@ -601,7 +609,8 @@ sub declarations {
         push @open, map { [ $source->{$_}, 'source', $_ ] }
           grep { exists $source->{$_} } qw(columns redact_fields);
     }
-    push @open, [ $raw->{extensions}{authorization}, qw(extensions authorization) ]
+    push @open,
+      [ $raw->{extensions}{authorization}, qw(extensions authorization) ]
       if ref( $raw->{extensions} ) eq 'HASH';
     while ( my $next = shift @open ) {
         my ( $value, @path ) = @$next;

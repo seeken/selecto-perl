@@ -25,8 +25,8 @@ sub compile {
         $sql->_exact_identity_compare
       ? $sql->_association_parent_types( $domain, $name )
       : undef;
-    my $from = $sql->_association_source_sql($edge) . ' AS '
-      . $sql->_sql_name($alias);
+    my $from =
+      $sql->_association_source_sql($edge) . ' AS ' . $sql->_sql_name($alias);
     my ( @where, @joins, $bridge_pair );
     my $bridge = $edge->through;
 
@@ -49,12 +49,12 @@ sub compile {
                 $exact );
         }
         push @on,
-          $sql->_constant_join_predicates(
-            $alias, $edge->_pins, $params, $edge->fields
-          );
+          $sql->_constant_join_predicates( $alias, $edge->_pins, $params,
+            $edge->fields );
         if ( ref( $edge->v3_where ) eq 'ARRAY' && @{ $edge->v3_where } ) {
-            my ( $w_only, $w_corr ) = $sql->_compile_v3_assoc_where(
-                $domain, $edge->v3_where, $alias, $outer, $params );
+            my ( $w_only, $w_corr ) =
+              $sql->_compile_v3_assoc_where( $domain, $edge->v3_where, $alias,
+                $outer, $params );
             push @on, @$w_only, @$w_corr;
         }
         push @on, $sql->_tenant_bound_sql( $edge, $alias, $params );
@@ -62,9 +62,11 @@ sub compile {
           $sql->_bridge_bound_sql( $domain, $name, $ba, $outer, $alias,
             $params );
         push @on, @$bridge_bound;
-        if ( ref( $bridge->{v3_where} ) eq 'ARRAY' && @{ $bridge->{v3_where} } ) {
-            my ( $b_only, $b_corr ) = $sql->_compile_v3_assoc_where(
-                $domain, $bridge->{v3_where}, $ba, $outer, $params );
+        if ( ref( $bridge->{v3_where} ) eq 'ARRAY' && @{ $bridge->{v3_where} } )
+        {
+            my ( $b_only, $b_corr ) =
+              $sql->_compile_v3_assoc_where( $domain, $bridge->{v3_where}, $ba,
+                $outer, $params );
             push @on, @$b_only, @$b_corr;
         }
         $from =
@@ -75,7 +77,10 @@ sub compile {
           . join( ' AND ', @on );
     }
     my $raw_where = $spec->{where};
-    if ( ref($raw_where) eq 'ARRAY' && @$raw_where && ref( $raw_where->[0] ) eq 'ARRAY' ) {
+    if (   ref($raw_where) eq 'ARRAY'
+        && @$raw_where
+        && ref( $raw_where->[0] ) eq 'ARRAY' )
+    {
         $raw_where = @$raw_where == 1 ? $raw_where->[0] : [ 'and', $raw_where ];
     }
     my $condition =
@@ -89,7 +94,8 @@ sub compile {
     my $anchor = $sql->_tenant_anchor( "${alias}_anchor", $alias );
     local $sql->{_selecto_tenant_anchor} = $anchor;
     my %paths;
-    $paths{$_} = 1
+    $paths{$_} =
+      1
       for $condition
       ? $sql->_expression_associations( $condition, $domain )
       : ();
@@ -133,12 +139,12 @@ sub compile {
               );
         }
         push @on,
-          $sql->_constant_join_predicates(
-            $na, $nested->_pins, $params, $nested->fields
-          );
+          $sql->_constant_join_predicates( $na, $nested->_pins, $params,
+            $nested->fields );
         if ( ref( $nested->v3_where ) eq 'ARRAY' && @{ $nested->v3_where } ) {
-            my ( $nw_only, $nw_corr ) = $sql->_compile_v3_assoc_where(
-                $domain, $nested->v3_where, $na, $pa, $params );
+            my ( $nw_only, $nw_corr ) =
+              $sql->_compile_v3_assoc_where( $domain, $nested->v3_where, $na,
+                $pa, $params );
             push @on, @$nw_only, @$nw_corr;
         }
         push @on,
@@ -154,9 +160,9 @@ sub compile {
     my $anchor_sql = $sql->_tenant_anchor_sql($anchor);
     $from = "$anchor_sql CROSS JOIN $from" if defined $anchor_sql;
     if ($bridge) {
-        my $ba   = 'aat_' . $name;
+        my $ba = 'aat_' . $name;
         push @where,
-            $sql->_qualified( $ba, $bridge->{owner_key} ) . ' = '
+          $sql->_qualified( $ba, $bridge->{owner_key} ) . ' = '
           . $sql->_association_owner_sql( $domain, $name, $params, $outer );
         if ( defined $bridge->{source_scope_key} ) {
             push @where,
@@ -188,21 +194,23 @@ sub compile {
               );
         }
         push @where,
-          $sql->_constant_join_predicates(
-            $alias, $edge->_pins, $params, $edge->fields
-          );
+          $sql->_constant_join_predicates( $alias, $edge->_pins, $params,
+            $edge->fields );
         if ( ref( $edge->v3_where ) eq 'ARRAY' && @{ $edge->v3_where } ) {
-            my ( $w_only, $w_corr ) = $sql->_compile_v3_assoc_where(
-                $domain, $edge->v3_where, $alias, $outer, $params );
+            my ( $w_only, $w_corr ) =
+              $sql->_compile_v3_assoc_where( $domain, $edge->v3_where, $alias,
+                $outer, $params );
             push @where, @$w_only, @$w_corr;
         }
-        push @where,
-          $sql->_tenant_bound_sql( $edge, $alias, $params );
+        push @where, $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
     push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias, $params );
-    push @where, $sql->_compile_v3_many_required( $domain, $name, $alias, $params );
+    push @where,
+      $sql->_compile_v3_many_required( $domain, $name, $alias, $params );
+
     # In brackets: an OR in the condition must not lift the owner or the tenant.
-    push @where, '(' . $sql->_compile_expression( $domain, $condition, $params ) . ')'
+    push @where,
+      '(' . $sql->_compile_expression( $domain, $condition, $params ) . ')'
       if $condition;
     my $value = uc( $spec->{function} ) . '('
       . $sql->_qualified( $alias, $spec->{field} ) . ')';

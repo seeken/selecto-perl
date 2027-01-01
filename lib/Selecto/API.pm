@@ -87,17 +87,49 @@ sub openapi_document ($self) { return $self->openapi; }
 
 sub request ( $self, $request, $handlers = {} ) {
     my $t = $self->telemetry // Selecto::Telemetry->current_telemetry;
-    return $self->_request_unobserved($request, $handlers) unless $t && ref($request) eq 'HASH';
+    return $self->_request_unobserved( $request, $handlers )
+      unless $t && ref($request) eq 'HASH';
     require Selecto::Telemetry::HTTP;
-    my $route = $self->_route($request->{method}, $request->{path});
-    my $template = ref($route) eq 'ARRAY' ? $self->base_path . '/' .
-        ($route->[0] eq 'resource' ? 'resources/{id}' : $route->[0] eq 'action' ? 'actions/{action}' : $route->[0])
-        : $route eq 'domain' ? $self->base_path . '/domain' : $route eq 'openapi' ? $self->base_path . '/openapi.json' : undef;
-    return Selecto::Telemetry::HTTP->request($t, {surface=>'api', method=>$request->{method},
-        scheme=>$request->{scheme}, route=>$template, headers=>$request->{headers}, server_span=>$request->{telemetry_server_span},
-        (ref($route) eq 'ARRAY' ? (operation_kind=>($route->[0] eq 'query'?'execute':$route->[0] eq 'resource'?'execute':ref($request->{body}) eq 'HASH' && ($request->{body}{phase}//'') eq 'preview'?'write_preview':'write_execute')) : ())},
-        sub { $self->_request_unobserved($request, $handlers) });
+    my $route = $self->_route( $request->{method}, $request->{path} );
+    my $template =
+      ref($route) eq 'ARRAY'
+      ? $self->base_path . '/'
+      . (
+          $route->[0] eq 'resource' ? 'resources/{id}'
+        : $route->[0] eq 'action'   ? 'actions/{action}'
+        :                             $route->[0]
+      )
+      : $route eq 'domain'  ? $self->base_path . '/domain'
+      : $route eq 'openapi' ? $self->base_path . '/openapi.json'
+      :                       undef;
+    return Selecto::Telemetry::HTTP->request(
+        $t,
+        {
+            surface     => 'api',
+            method      => $request->{method},
+            scheme      => $request->{scheme},
+            route       => $template,
+            headers     => $request->{headers},
+            server_span => $request->{telemetry_server_span},
+            (
+                ref($route) eq 'ARRAY'
+                ? (
+                    operation_kind => (
+                          $route->[0] eq 'query'    ? 'execute'
+                        : $route->[0] eq 'resource' ? 'execute'
+                        : ref( $request->{body} ) eq 'HASH'
+                          && ( $request->{body}{phase} // '' ) eq 'preview'
+                        ? 'write_preview'
+                        : 'write_execute'
+                    )
+                  )
+                : ()
+            )
+        },
+        sub { $self->_request_unobserved( $request, $handlers ) }
+    );
 }
+
 sub _request_unobserved ( $self, $request, $handlers = {} ) {
     Selecto::Error->throw( 'invalid_request',
         'canonical API request must be an object' )
@@ -270,8 +302,8 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
         require Selecto::AsOf;
         my $valid = eval { Selecto::AsOf->validate( $body->{as_of} ); 1 };
         return $self->_bounded_error_response( 422, 'invalid_query',
-            'as_of must be a valid ISO date, timestamp, or supported symbolic token' )
-          unless $valid;
+'as_of must be a valid ISO date, timestamp, or supported symbolic token'
+        ) unless $valid;
     }
 
     # Keep transport preconditions separate from the JSON write body. Hosts
@@ -343,13 +375,18 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
 
     # A required postcondition can fail in the adapter or in the engine.
     # Keep the checking phase, trigger and matched counts private.
-    if ( !$debug && $operation eq 'write' && @{ $self->domain->{required_filters} // [] } ) {
+    if (  !$debug
+        && $operation eq 'write'
+        && @{ $self->domain->{required_filters} // [] } )
+    {
         my $raw = ref( $error->{details} ) eq 'HASH' ? $error->{details} : {};
-        if ( $code eq 'write_scope_violation'
-            || $code eq 'query_rule_violation' && ( $raw->{truth_value} // '' ) eq 'false_or_unknown'
-            || $code eq 'required_data_rule_pending' && ( $raw->{reason} // '' ) eq 'trigger' )
+        if (   $code eq 'write_scope_violation'
+            || $code eq 'query_rule_violation'
+            && ( $raw->{truth_value} // '' ) eq 'false_or_unknown'
+            || $code eq 'required_data_rule_pending'
+            && ( $raw->{reason} // '' ) eq 'trigger' )
         {
-            $code = 'write_scope_violation';
+            $code    = 'write_scope_violation';
             $details = {};
         }
     }
@@ -363,7 +400,9 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
         { transaction_state => 'unknown' },
     ) if $code eq 'transaction_outcome_unknown';
     return $self->_bounded_error_response(
-        _error_integer( $error, 'status', error_status( $code, $error->{details} ) ),
+        _error_integer(
+            $error, 'status', error_status( $code, $error->{details} )
+        ),
         $code,
         $debug
         ? _error_string(
@@ -502,7 +541,8 @@ sub _download_filename ( $name, $extension ) {
 # (unsupported_scope_predicate) is 501; a misconfigured connection
 # (invalid_connection) is 500, and so is a write whose COMMIT got no answer
 # (transaction_outcome_unknown); every other refusal is 422.
-my %FORBIDDEN_CODES = map { $_ => 1 } qw(hidden_field missing_tenant_scope operation_forbidden);
+my %FORBIDDEN_CODES =
+  map { $_ => 1 } qw(hidden_field missing_tenant_scope operation_forbidden);
 
 # A tenant-scoped upsert on MySQL or MariaDB is refused (ON DUPLICATE KEY UPDATE matches any
 # unique key): the backend cannot do it, so it is 501 in every runtime, not a 422 request error.
@@ -543,7 +583,7 @@ sub error_status ( $code, $details = undef ) {
     return 500
       if defined($code) && !ref($code) && $code eq 'invalid_connection';
 
-# Never 503: that status invites a retry, and the write may have been saved.
+    # Never 503: that status invites a retry, and the write may have been saved.
     return 500
       if defined($code)
       && !ref($code)
@@ -676,18 +716,14 @@ sub _response ( $status, $value, $content_type ) {
 sub _domain_identity ( $domain, $domain_obj = undef ) {
     my $annotations =
       ref( $domain->{annotations} ) eq 'HASH' ? $domain->{annotations} : {};
-    my $fingerprint =
-      $domain->{domain_fingerprint}
-      // (
-        defined($domain_obj) && $domain_obj->can('fingerprint')
+    my $fingerprint = $domain->{domain_fingerprint} // (
+        defined($domain_obj)
+          && $domain_obj->can('fingerprint')
         ? $domain_obj->fingerprint
         : undef
-      );
-    my $version =
-         $domain->{domain_version}
-      // $annotations->{domain_version}
-      // $annotations->{version}
-      // '1.0.0';
+    );
+    my $version = $domain->{domain_version} // $annotations->{domain_version}
+      // $annotations->{version} // '1.0.0';
     my $identity = {
         fingerprint    => $fingerprint,
         name           => $domain->{name},
@@ -778,8 +814,11 @@ sub _manifest ( $identity, $base_path, $resources = 0 ) {
     };
 }
 
-sub _openapi ( $identity, $base_path, $resources = 0,
-    $published = { fields => [] } )
+sub _openapi (
+    $identity, $base_path,
+    $resources = 0,
+    $published = { fields => [] }
+  )
 {
     my %paths;
     for my $route ( @{ _routes( $base_path, $resources ) } ) {
@@ -918,7 +957,7 @@ sub _public_fields ($domain) {
                 : ()
             ),
             ( defined($description) ? ( description => $description ) : () ),
-            ( @$synonyms ? ( synonyms => $synonyms ) : () ),
+            ( @$synonyms            ? ( synonyms    => $synonyms )    : () ),
             (
                 ref($unit) eq 'HASH' && ( $unit->{kind} // '' ) ne 'scalar'
                 ? ( unit => dclone($unit) )
@@ -936,14 +975,14 @@ sub _public_fields ($domain) {
 sub _published_vocabulary ($domain) {
     my $associations = $domain->associations;
     my @associations =
-      map { { name => $_, synonyms => $domain->association_synonyms($_) } }
+      map  { { name => $_, synonyms => $domain->association_synonyms($_) } }
       grep { @{ $domain->association_synonyms($_) } }
       sort keys %$associations;
     my $synonyms = $domain->synonyms;
     return {
         fields => _public_fields($domain),
         ( @associations ? ( associations => \@associations ) : () ),
-        ( @$synonyms    ? ( synonyms     => $synonyms )       : () ),
+        ( @$synonyms    ? ( synonyms     => $synonyms )      : () ),
     };
 }
 

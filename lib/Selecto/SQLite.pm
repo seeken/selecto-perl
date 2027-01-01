@@ -20,16 +20,20 @@ Hash::Util::FieldHash::fieldhash( my %STREAM_QUERY_ONLY );
 # The catalog is still checked on each use by SQLite::FtsIndex.
 sub new {
     my ( $class, @args ) = @_;
-    my $self = $class->SUPER::new(@args);
+    my $self    = $class->SUPER::new(@args);
     my $indexes = delete $self->{fts5_indexes} // {};
-    Selecto::Error->throw( 'invalid_adapter', 'fts5_indexes must map root tables to indexes' )
+    Selecto::Error->throw( 'invalid_adapter',
+        'fts5_indexes must map root tables to indexes' )
       unless ref($indexes) eq 'HASH';
     for my $root ( keys %$indexes ) {
         my $index = $indexes->{$root};
-        Selecto::Error->throw( 'invalid_adapter', 'an FTS5 index requires a table and key' )
-          unless ref($index) eq 'HASH' && keys(%$index) == 2
-          && !grep { !defined($_) || ref($_) || !length($_) } @$index{qw(table key)};
-        $self->{fts5_indexes}{$root} = { %$index };
+        Selecto::Error->throw( 'invalid_adapter',
+            'an FTS5 index requires a table and key' )
+          unless ref($index) eq 'HASH'
+          && keys(%$index) == 2
+          && !grep { !defined($_) || ref($_) || !length($_) }
+          @$index{qw(table key)};
+        $self->{fts5_indexes}{$root} = {%$index};
     }
     return $self;
 }
@@ -37,11 +41,12 @@ sub new {
 sub fts5_index {
     my ( $self, $root ) = @_;
     my $index = ( $self->{fts5_indexes} // {} )->{$root};
-    return $index ? { %$index } : undef;
+    return $index ? {%$index} : undef;
 }
 
 sub normalize_error {
-    return Selecto::DieScope::selecto(\&normalize_error, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&normalize_error,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $error ) = @_;
 
@@ -49,6 +54,7 @@ sub normalize_error {
     # flow. DBI driver failures are strings and retain the normal refusal map.
     return $error if defined( blessed($error) );
     my $text = "$error";
+
     # SQLite's message is matched only at its start (after DBI's own
     # prefix), so no value in the statement can choose the kind.
     my $prefix = qr/\A(?:DBD::SQLite::\w+ \w+ failed: )?/;
@@ -112,20 +118,26 @@ sub _rollback_transaction {
     my ($self) = @_;
     my $dbh = $self->dbh;
     return $self->SUPER::_rollback_transaction
-        unless eval { $dbh->isa('DBI::db') && $dbh->{Driver}{Name} eq 'SQLite'
-            && $dbh->{AutoCommit} && _native_transaction_open($dbh) };
+      unless eval {
+             $dbh->isa('DBI::db')
+          && $dbh->{Driver}{Name} eq 'SQLite'
+          && $dbh->{AutoCommit}
+          && _native_transaction_open($dbh);
+      };
     return if eval {
         local $dbh->{PrintError} = 0;
         local $dbh->{RaiseError} = 1;
-        defined($dbh->do('ROLLBACK'))
-            or die Selecto::SQL::_dbi_error($dbh, 'database rollback failed');
+        defined( $dbh->do('ROLLBACK') )
+          or die Selecto::SQL::_dbi_error( $dbh, 'database rollback failed' );
         1;
     };
     Selecto::Adapter::_quarantine_handle($dbh);
     eval { local $dbh->{PrintError} = 0; $dbh->disconnect };
-    Selecto::Error->throw('transaction_state_unsafe',
+    Selecto::Error->throw(
+        'transaction_state_unsafe',
         'the write could not be rolled back: the connection was closed',
-        {state => 'unknown', reason => 'session_not_restored'});
+        { state => 'unknown', reason => 'session_not_restored' }
+    );
 }
 
 sub _row_revision_value_sql {
@@ -144,8 +156,8 @@ sub _reserve_row_revision {
     # reservation before the revision read, without touching any row.
     my $table   = $self->_sql_name( $command->relation );
     my $primary = $command->metadata->{__selecto_primary_key};
-    my $column  = $self->_sql_name(
-        ref($primary) eq 'ARRAY' ? $primary->[0] : $primary );
+    my $column =
+      $self->_sql_name( ref($primary) eq 'ARRAY' ? $primary->[0] : $primary );
     my $ok = eval {
         defined( $self->dbh->do("UPDATE $table SET $column = $column WHERE 0") )
           or die Selecto::SQL::_dbi_error( $self->dbh,
@@ -156,7 +168,8 @@ sub _reserve_row_revision {
 }
 
 sub ownership_storage {
-    return Selecto::DieScope::selecto(\&ownership_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&ownership_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, @edge ) = @_;
     $self->_assert_connection_usable;
@@ -164,7 +177,8 @@ sub ownership_storage {
 }
 
 sub rule_candidate_storage {
-    return Selecto::DieScope::selecto(\&rule_candidate_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&rule_candidate_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command ) = @_;
     $self->_assert_connection_usable;
@@ -172,7 +186,8 @@ sub rule_candidate_storage {
 }
 
 sub preview_write {
-    return Selecto::DieScope::selecto(\&preview_write, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&preview_write,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command ) = @_;
 
@@ -196,7 +211,8 @@ sub _admit_plan_storage {
 }
 
 sub rule_project_subject {
-    return Selecto::DieScope::selecto(\&rule_project_subject, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&rule_project_subject,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command, $values ) = @_;
     $self->_assert_connection_usable;
@@ -220,9 +236,11 @@ sub _admit_graph_storage {
                 $binding->{key} );
             $self->ownership_storage(
                 $nodes{ $binding->{from} }{command}->relation,
-                $binding->{key}, $node->{command}->relation,
+                $binding->{key},
+                $node->{command}->relation,
                 $binding->{field},
-                @{$graph->{_reference_domains}}{ $binding->{from}, $node->{id} }
+                @{ $graph->{_reference_domains} }{ $binding->{from},
+                    $node->{id} }
             );
         }
     }
@@ -261,7 +279,8 @@ sub dialect { return __PACKAGE__; }
 # it, and adds a sentinel that the bounded consumer must reject. No truncation
 # is presented as a successful value. Placeholders and their order are unchanged.
 sub bounded_result_statement {
-    return Selecto::DieScope::selecto(\&bounded_result_statement, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_result_statement,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, %args ) = @_;
     Selecto::Error->throw( 'unsupported_feature',
@@ -337,7 +356,8 @@ sub normalize_type {
 }
 
 sub insert_admission_storage {
-    return Selecto::DieScope::selecto(\&insert_admission_storage, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&insert_admission_storage,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $command, $types, %opts ) = @_;
     $self->_assert_connection_usable;
@@ -409,7 +429,8 @@ sub insert_admission_storage {
             $cast = 'INTEGER';
         }
         elsif ( $type eq 'date' ) {
-            $fail->() unless $declared eq 'DATE' || $declared =~ /CHAR|CLOB|TEXT/;
+            $fail->()
+              unless $declared eq 'DATE' || $declared =~ /CHAR|CLOB|TEXT/;
             $fail->() unless $collation eq 'BINARY';
             $cast = 'TEXT';
         }
@@ -436,7 +457,8 @@ sub insert_admission_storage {
 }
 
 sub supports {
-    return Selecto::DieScope::selecto(\&supports, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&supports,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $feature ) = @_;
     $self->_assert_connection_usable;
@@ -544,7 +566,8 @@ sub _validate_numeric_parameter {
 }
 
 sub admit_parameters {
-    return Selecto::DieScope::selecto(\&admit_parameters, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&admit_parameters,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $budget, $parameters, @options ) = @_;
     my $result =
@@ -588,7 +611,8 @@ sub _value_type_sql {
 }
 
 sub write_capabilities {
-    return Selecto::DieScope::selecto(\&write_capabilities, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&write_capabilities,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
@@ -648,7 +672,8 @@ sub _sqlite_version_at_least {
 }
 
 sub bounded_stream_supported {
-    return Selecto::DieScope::selecto(\&bounded_stream_supported, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&bounded_stream_supported,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     return $self->SUPER::bounded_stream_supported
@@ -749,12 +774,15 @@ s{('(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\])|--[^\n]*(?:\n|\z)|/\
 }
 
 sub execute_query {
-    return Selecto::DieScope::selecto(\&execute_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
-    local $self->{_selecto_db_context} = exists($context_options{db_context})
-      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $context_options{db_context} )
+      ? Selecto::DBContext->validate( $self, $context_options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     $self->_admit_hand_built($statement);
     $self->_query_transport_sql($statement);
@@ -789,7 +817,8 @@ sub execute_query {
 
 # Explicit trusted adapter tooling; governed Engine reads never use this.
 sub execute_query_unsafe {
-    return Selecto::DieScope::selecto(\&execute_query_unsafe, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&execute_query_unsafe,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, @arguments ) = @_;
     local $self->{_sqlite_query_unsafe} = 1;
@@ -830,18 +859,22 @@ sub _execute_statement {
 }
 
 sub stream_query {
-    return Selecto::DieScope::selecto(\&stream_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&stream_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement, @options ) = @_;
     my %context_options = @options;
-    local $self->{_selecto_db_context} = exists($context_options{db_context})
-      ? Selecto::DBContext->validate($self, $context_options{db_context}) : $self->{_selecto_db_context};
+    local $self->{_selecto_db_context} =
+      exists( $context_options{db_context} )
+      ? Selecto::DBContext->validate( $self, $context_options{db_context} )
+      : $self->{_selecto_db_context};
     $self->_execution_db_context;
     $self->_assert_connection_open;
     $self->_query_transport_sql($statement);
     my $dbh       = $self->dbh;
     my $guard     = $STREAM_QUERY_ONLY{$dbh};
     my $new_guard = !$guard;
+
     unless ($guard) {
         my ($prior) = $dbh->selectrow_array('PRAGMA query_only');
         Selecto::Error->throw( 'query_error',
@@ -904,7 +937,8 @@ sub _compile_pagination {
 }
 
 sub explain_query {
-    return Selecto::DieScope::selecto(\&explain_query, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&explain_query,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $self, $statement ) = @_;
     $self->_query_transport_sql($statement);
@@ -919,7 +953,8 @@ sub explain_query {
 }
 
 sub introspect_schema {
-    return Selecto::DieScope::selecto(\&introspect_schema, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&introspect_schema,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     $self->_assert_connection_usable;
@@ -961,7 +996,8 @@ sub introspect_schema {
 }
 
 sub feature_inventory {
-    return Selecto::DieScope::selecto(\&feature_inventory, [ref($_[0]) && exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&feature_inventory,
+        [ ref( $_[0] ) && exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     return [
@@ -1013,8 +1049,7 @@ sub _json_available {
                 my ( $left, $right ) = @_;
                 return undef unless defined($left) && defined($right);
                 my $json =
-                  Cpanel::JSON::XS->new->canonical->allow_nonref
-                  ->allow_bignum;
+                  Cpanel::JSON::XS->new->canonical->allow_nonref->allow_bignum;
                 my ( $a, $b );
                 return Selecto::ExactMath::run(
                     sub {
@@ -1045,7 +1080,7 @@ sub _json_available {
 # 18446744073709551616 (a number) does not equal "18446744073709551616" (a
 # string), as they did when both were read through Perl floats and strings.
 sub _json_equal_value {
-    my ( $left, $right ) = @_;
+    my ( $left,      $right )      = @_;
     my ( $left_type, $right_type ) = ( ref($left), ref($right) );
     if ( $left_type eq 'HASH' || $right_type eq 'HASH' ) {
         return 0
@@ -1141,9 +1176,9 @@ sub _compile_json_text {
     for my $reading ( $self->_json_path_readings($segments) ) {
         my $path = @paths ? 'path' . @paths : 'path';
         push @$params, $reading->[0];
-        push @paths, $self->placeholder( scalar @$params ) . " AS $path";
+        push @paths,   $self->placeholder( scalar @$params ) . " AS $path";
         push @texts,
-          "CASE JSON_TYPE(__selecto_json.doc, __selecto_json.$path) "
+            "CASE JSON_TYPE(__selecto_json.doc, __selecto_json.$path) "
           . q{WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN NULL }
           . "ELSE CAST(JSON_EXTRACT(__selecto_json.doc, __selecto_json.$path) AS TEXT) END";
     }
@@ -1164,9 +1199,12 @@ sub _compile_json_exists {
         push @$params, $readings[$_][0];
         $self->placeholder( scalar @$params ) . " AS path$_"
     } 0 .. $#readings;
-    my $tests = join( ' OR ',
-        map { "JSON_TYPE(__selecto_json.doc, __selecto_json.path$_) IS NOT NULL" }
-          0 .. $#readings );
+    my $tests = join(
+        ' OR ',
+        map {
+            "JSON_TYPE(__selecto_json.doc, __selecto_json.path$_) IS NOT NULL"
+        } 0 .. $#readings
+    );
     return
         "(SELECT $tests FROM (SELECT $source AS doc, "
       . join( ', ', @paths )
@@ -1373,11 +1411,19 @@ sub _read_date_sql {
     return 'date(' . $self->placeholder( scalar @$params ) . ')';
 }
 
-sub _epoch_instant_sql    { return $_[0]->_instant_text_sql( $_[1], \&_epoch_text_sql ); }
+sub _epoch_instant_sql {
+    return $_[0]->_instant_text_sql( $_[1], \&_epoch_text_sql );
+}
 sub _duration_instant_sql { return $_[1]; }
-sub _wall_instant_sql     { return $_[0]->_instant_text_sql( $_[1], \&_time_text_sql ); }
-sub _stored_instant_sql   { return $_[0]->_instant_text_sql( $_[1], \&_time_text_sql ); }
-sub _instant_date_sql     { return 'DATE(' . $_[0]->_time_argument( $_[1] ) . ')'; }
+
+sub _wall_instant_sql {
+    return $_[0]->_instant_text_sql( $_[1], \&_time_text_sql );
+}
+
+sub _stored_instant_sql {
+    return $_[0]->_instant_text_sql( $_[1], \&_time_text_sql );
+}
+sub _instant_date_sql { return 'DATE(' . $_[0]->_time_argument( $_[1] ) . ')'; }
 
 sub _text_instant_sql {
     my ( $self, $text ) = @_;
@@ -1412,7 +1458,8 @@ sub _time_argument {
 sub _time_text_sql {
     my ($value) = @_;
     my $zone = "LTRIM(SUBSTR($value, 20), '.0123456789')";
-    return "CASE WHEN SUBSTR($value, 20, 1) = '.'"
+    return
+        "CASE WHEN SUBSTR($value, 20, 1) = '.'"
       . " THEN DATETIME(SUBSTR($value, 1, 19) || $zone)"
       . " || RTRIM(SUBSTR($value, 20, LENGTH($value) - 19 - LENGTH($zone)), '.0')"
       . " ELSE DATETIME($value) END";
@@ -1420,8 +1467,10 @@ sub _time_text_sql {
 
 sub _epoch_text_sql {
     my ($value) = @_;
-    my $whole = "(CAST($value AS INTEGER) - ($value < CAST($value AS INTEGER)))";
-    return "CASE WHEN TYPEOF($value) = 'real'"
+    my $whole =
+      "(CAST($value AS INTEGER) - ($value < CAST($value AS INTEGER)))";
+    return
+        "CASE WHEN TYPEOF($value) = 'real'"
       . " THEN DATETIME($whole, 'unixepoch')"
       . " || RTRIM(SUBSTR(PRINTF('%.6f', $value - $whole), 2), '.0')"
       . " ELSE DATETIME($value, 'unixepoch') END";
@@ -1436,7 +1485,7 @@ my $PLAIN_NAME   = qr/(?:"[^"]+"|\w+)/;
 # bind by occurrence, read to the second.
 sub _instant_text_sql {
     my ( $self, $sql, $text ) = @_;
-    return $sql         if $sql =~ $INSTANT_TEXT;
+    return $sql          if $sql =~ $INSTANT_TEXT;
     return $text->($sql) if $sql =~ /\A$PLAIN_NAME(?:\.$PLAIN_NAME)?\z/;
     if ( $sql =~ /\bOVER\b|\b(?:MIN|MAX)\(/ ) {
         return $text->($sql) unless $sql =~ /\?/;
@@ -1444,7 +1493,8 @@ sub _instant_text_sql {
           ? "DATETIME($sql, 'unixepoch')"
           : 'DATETIME(' . $self->_time_argument($sql) . ')';
     }
-    return '(SELECT '
+    return
+        '(SELECT '
       . $text->('__selecto_instant.value')
       . " FROM (SELECT $sql AS value) AS __selecto_instant)";
 }
@@ -1503,6 +1553,7 @@ sub _validate_instant_timezone {
 
 sub _instant_operand {
     my $instant = shift->SUPER::_instant_operand(@_);
+
     # SQLite accepts offset-bearing timestamp text in stored UTC fields.
     # Retain its UTC representation normalization; numeric epochs are raw.
     return $instant && $instant->{type} eq 'epoch_datetime' ? $instant : undef;
@@ -1512,7 +1563,8 @@ sub _bound_instant { return shift->SUPER::_instant_operand(@_); }
 
 sub _compile_instant_bound {
     my ( $self, $domain, $instant, $value, $params ) = @_;
-    return $self->SUPER::_compile_instant_bound( $domain, $instant, $value, $params )
+    return $self->SUPER::_compile_instant_bound( $domain, $instant, $value,
+        $params )
       if $instant->{type} ne 'utc_datetime';
     $self->_validate_instant_timezone( $self->_read_timezone );
 
@@ -1574,8 +1626,8 @@ my %GUARD = (
 
 sub _seconds_guard {
     my ( $self, $column, $operator, $instant, $values, $params ) = @_;
-    return undef unless $GUARD{$operator};
-    return $self->_rounded_guard(@_[ 1 .. 5 ]) if $self->_rounds_up;
+    return unless $GUARD{$operator};
+    return $self->_rounded_guard( @_[ 1 .. 5 ] ) if $self->_rounds_up;
     my @bounds = map {
         'DATETIME('
           . $self->_compile_instant_bound( undef, $instant, $_, $params ) . ')'
@@ -1599,14 +1651,16 @@ sub _rounded_guard {
     if ( $operator eq '=' ) {
         my $rows = join ', ', map { "($_)" } @bounds;
         my $at   = '__selecto_bound.column1';
-        $guard = 'IN (SELECT COALESCE('
+        $guard =
+            'IN (SELECT COALESCE('
           . $later->( $at, '__selecto_by.column1' ) . ', '
           . $later->( $at, "'+0 days'" )
           . ") FROM (VALUES $rows) AS __selecto_bound"
           . " CROSS JOIN (VALUES ('+0 days'), ('+1 second'), ('+1 day')) AS __selecto_by)";
     }
     elsif ( $operator =~ /\A</ ) {
-        $guard = '<= COALESCE('
+        $guard =
+            '<= COALESCE('
           . $later->( $bounds[0], "'+1 day'" )
           . ", '9999-12-31 23:59:59')";
     }
@@ -1626,17 +1680,19 @@ sub _stored_text_column {
 }
 
 sub _instant_range_guard {
-    my ( $self, $domain, $operand, $value, undef, undef, $operator, $params ) = @_;
-    return undef unless $params;
+    my ( $self, $domain, $operand, $value, undef, undef, $operator, $params ) =
+      @_;
+    return unless $params;
     my ( $instant, $column ) = $self->_stored_text_column( $domain, $operand )
-      or return undef;
-    return $self->_seconds_guard( $column, $operator, $instant, [$value], $params );
+      or return;
+    return $self->_seconds_guard( $column, $operator, $instant, [$value],
+        $params );
 }
 
 sub _instant_in_guard {
     my ( $self, $domain, $operand, $values, $params ) = @_;
     my ( $instant, $column ) = $self->_stored_text_column( $domain, $operand )
-      or return undef;
+      or return;
     return $self->_seconds_guard( $column, '=', $instant, $values, $params );
 }
 
@@ -1646,22 +1702,25 @@ sub _instant_in_guard {
 # column serves the filter. The bounds have no fraction, so none is read.
 sub _stored_period_sql {
     my ( $self, $column, $range, $params ) = @_;
-    return undef if $column =~ /\?/;
+    return if $column =~ /\?/;
     require DateTime;
     my ( $start, $next ) = map {
         my %at;
         @at{qw(year month day hour minute second)} = split /\D/;
         DateTime->new(%at);
     } @$range;
-    my $date = sub { $_[0]->clone->add( hours => $_[1] )->ymd };
+    my $date    = sub { $_[0]->clone->add( hours => $_[1] )->ymd };
     my $between = sub {
         push @$params, @_[ 1, 2 ];
         return "$_[0] >= ? AND $_[0] < ?";
     };
-    my $near = $between->( $column, $date->( $start, -15 ), $date->( $next, 39 ) );
+    my $near =
+      $between->( $column, $date->( $start, -15 ), $date->( $next, 39 ) );
     my @inside = ( $date->( $start, 39 ), $date->( $next, -15 ) );
-    my $inside = $inside[0] lt $inside[1]
-      ? '(' . $between->( $column, @inside ) . ') OR ' : '';
+    my $inside =
+      $inside[0] lt $inside[1]
+      ? '(' . $between->( $column, @inside ) . ') OR '
+      : '';
     my $instant =
         "DATETIME(CASE WHEN SUBSTR($column, 20, 1) = '.'"
       . " THEN SUBSTR($column, 1, 19) || LTRIM(SUBSTR($column, 20), '.0123456789')"
@@ -1701,7 +1760,9 @@ sub _compile_write_instant {
         $self->_sql_name( Selecto::SQL::_write_field($field) ),
         $operator,
         $instant,
-        $expression->kind eq 'in' ? $value : [ Selecto::SQL::_write_literal($value) ],
+        $expression->kind eq 'in'
+        ? $value
+        : [ Selecto::SQL::_write_literal($value) ],
         $params
     );
     return defined($guard) ? "($guard AND $sql)" : $sql;
@@ -1785,8 +1846,7 @@ sub _compile_text_search {
 
     # BM25 weighs each word by the rows of the whole table that have it.
     Selecto::Error->throw( 'unsupported_feature',
-'the rank of a text search on SQLite counts the rows of every tenant'
-      )
+        'the rank of a text search on SQLite counts the rows of every tenant' )
       if $expression->kind eq 'text_rank' && defined $domain->tenant_field;
 
     # Both supported FTS shapes prove their catalog and index in main. A
@@ -1813,7 +1873,8 @@ sub _compile_text_search {
 'SQLite text search requires string/fts5 fields on the root FTS table'
           )
           unless !$resolved->{association}
-          && ( $resolved->{type} // '' ) =~ /\A(?:string|citext|fts5|text_search_document)\z/;
+          && ( $resolved->{type} // '' ) =~
+          /\A(?:string|citext|fts5|text_search_document)\z/;
         push @columns, $resolved->{field};
     }
     require Selecto::SQLite::FtsIndex;
@@ -1888,6 +1949,7 @@ sub _compile_datetime_format {
     Selecto::Error->throw( 'invalid_query',
         'datetime format requires a date or time field' )
       unless $resolved->{type} =~ /(?:date|time)/i;
+
     # SQLite calendar functions normalize timestamp offsets themselves. Keep
     # fractions here, while epoch fields still need their unixepoch conversion.
     local $self->{_suppress_field_timezone} =
@@ -2052,7 +2114,8 @@ sub _compile_count_bucket {
 
         # SQL places the clock before the source expression for anonymous binds.
         push @$params, @source_params;
-        $value = "(JULIANDAY($clock, 'start of day') - JULIANDAY("
+        $value =
+          "(JULIANDAY($clock, 'start of day') - JULIANDAY("
           . $self->_instant_date_sql($value) . '))'
           if $mode eq 'elapsed_days';
         push @$params, 0 + $boundary->[1];
@@ -2088,11 +2151,12 @@ sub _compile_bucket {
       && $type eq 'epoch_datetime'
       && $operand->kind eq 'field';
     my @source_params;
-    my $source = $self->_compile_expression( $domain, $operand, \@source_params );
+    my $source =
+      $self->_compile_expression( $domain, $operand, \@source_params );
     $source = $self->_time_argument($source)
       if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/;
-    my $value  = '__selecto_bucket.value';
-    my $clock  = $self->_has_read_date ? '__selecto_bucket.clock' : "'now'";
+    my $value = '__selecto_bucket.value';
+    my $clock = $self->_has_read_date ? '__selecto_bucket.clock' : "'now'";
     my $result;
 
     if ( $kind eq 'numeric_increment' || $kind eq 'year_increment' ) {
@@ -2337,10 +2401,13 @@ sub _exact_text_sql { return "($_[1] COLLATE BINARY)" }
 sub _compile_group_expression {
     my ( $self, $domain, $expression, $params, $byte_groups ) = @_;
     my $bound = @$params;
-    my $sql = $self->SUPER::_compile_group_expression( $domain, $expression, $params );
+    my $sql =
+      $self->SUPER::_compile_group_expression( $domain, $expression, $params );
 
     # The text below would need the values of an expression twice.
-    return @$params == $bound ? $self->_reused_group_sql( $sql, $expression, $byte_groups ) : $sql;
+    return @$params == $bound
+      ? $self->_reused_group_sql( $sql, $expression, $byte_groups )
+      : $sql;
 }
 
 sub _reused_group_sql {
@@ -2377,7 +2444,8 @@ sub _identity_equal_sql {
     $paste->() if ( $exact // 0 ) == 2;
     $paste->();
     my $bytes =
-      $self->_identity_bytes_sql($left) . ' = ' . $self->_identity_bytes_sql($right);
+        $self->_identity_bytes_sql($left) . ' = '
+      . $self->_identity_bytes_sql($right);
     return
       "($left = $right AND "
       . $self->_identity_pair_guard( $left, $right, $exact, $bytes ) . ')';
@@ -2388,7 +2456,8 @@ sub _identity_correlation_sql {
     my ( $self, $inner, $outer, $exact ) = @_;
     return "$inner IS $outer" unless $exact;
     my $bytes =
-      $self->_identity_bytes_sql($inner) . ' IS ' . $self->_identity_bytes_sql($outer);
+        $self->_identity_bytes_sql($inner) . ' IS '
+      . $self->_identity_bytes_sql($outer);
     return
       "($inner IS $outer AND "
       . $self->_identity_pair_guard( $inner, $outer, $exact, $bytes ) . ')';
@@ -2429,7 +2498,7 @@ package Selecto::SQLite::Stream;
 use Mojo::Base 'Selecto::Stream';
 
 sub next {
-    return Selecto::DieScope::selecto(\&next, [$_[0]{dbh}, $_[0]{sth}], @_)
+    return Selecto::DieScope::selecto( \&next, [ $_[0]{dbh}, $_[0]{sth} ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     return undef if $self->closed;
@@ -2437,7 +2506,7 @@ sub next {
 }
 
 sub close {
-    return Selecto::DieScope::selecto(\&close, [$_[0]{dbh}, $_[0]{sth}], @_)
+    return Selecto::DieScope::selecto( \&close, [ $_[0]{dbh}, $_[0]{sth} ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     return $self if $self->closed;

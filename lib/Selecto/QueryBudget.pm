@@ -41,7 +41,8 @@ q{SELECT prior, CAST(EXTRACT(EPOCH FROM CAST(prior AS pg_catalog.interval)) }
 use constant TRANSACTION_TIMEOUT_SQL => _transaction_timeout_sql('$1');
 
 sub supported {
-    return Selecto::DieScope::selecto(\&supported, [exists($_[1]{dbh}) ? $_[1]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&supported,
+        [ exists( $_[1]{dbh} ) ? $_[1]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $class, $adapter ) = @_;
     my $name = $adapter->name;
@@ -63,7 +64,8 @@ sub active {
 }
 
 sub begin {
-    return Selecto::DieScope::selecto(\&begin, [exists($_[1]{dbh}) ? $_[1]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&begin,
+        [ exists( $_[1]{dbh} ) ? $_[1]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ( $class, $adapter, %options ) = @_;
     Selecto::Adapter::_assert_handle_usable( $adapter->dbh );
@@ -205,16 +207,16 @@ sub begin {
         }
         elsif ( $name eq 'postgresql' ) {
 
-    # No transaction is open: the budget opens one of its own, in the same
-    # round trip as its transaction-scoped timeout (the stricter of the budget
-    # and the session setting), and its close ends it. Everything the budget
-    # guards runs in that transaction, so a transaction-mode connection pooler
-    # keeps the timeout, the guarded statements and the end on one server
-    # backend, and no statement of the budget's changes the session. As for
-    # the adapter's own writes, the transaction is opened as text and
-    # AutoCommit stays on while it is open.
-    # Nothing was open before, so a ROLLBACK can only end what this
-    # admission began, however far it got.
+      # No transaction is open: the budget opens one of its own, in the same
+      # round trip as its transaction-scoped timeout (the stricter of the budget
+      # and the session setting), and its close ends it. Everything the budget
+      # guards runs in that transaction, so a transaction-mode connection pooler
+      # keeps the timeout, the guarded statements and the end on one server
+      # backend, and no statement of the budget's changes the session. As for
+      # the adapter's own writes, the transaction is opened as text and
+      # AutoCommit stays on while it is open.
+      # Nothing was open before, so a ROLLBACK can only end what this
+      # admission began, however far it got.
             $self->{restore} = sub { _end_own_transaction( $dbh, 'ROLLBACK' ) };
             my ($prior) =
               $dbh->selectrow_array(
@@ -318,7 +320,7 @@ sub install_restore {
     Selecto::Error->throw( 'invalid_query_budget',
         'restore must be a callback' )
       unless ref($callback) eq 'CODE';
-    $self->{restore} = sub { Selecto::DieScope::host($callback, @_) };
+    $self->{restore} = sub { Selecto::DieScope::host( $callback, @_ ) };
     return $self;
 }
 
@@ -326,7 +328,7 @@ sub install_rearm {
     my ( $self, $callback ) = @_;
     Selecto::Error->throw( 'invalid_query_budget', 'rearm must be a callback' )
       unless ref($callback) eq 'CODE';
-    $self->{rearm} = sub { Selecto::DieScope::host($callback, @_) };
+    $self->{rearm} = sub { Selecto::DieScope::host( $callback, @_ ) };
     return $self;
 }
 
@@ -363,7 +365,7 @@ sub check {
 # Applies a deferred re-arm for the budget active on $dbh, if any, right before
 # a blocking operation. The deadline is checked again at that moment.
 sub before_blocking {
-    return Selecto::DieScope::selecto(\&before_blocking, [$_[1]], @_)
+    return Selecto::DieScope::selecto( \&before_blocking, [ $_[1] ], @_ )
       if $SIG{__DIE__};
     my ( $class, $dbh ) = @_;
     Selecto::Adapter::_assert_handle_usable($dbh);
@@ -410,7 +412,8 @@ sub _transaction_rearm {
 sub owns_transaction {
     my ( $class, $dbh ) = @_;
     my $self = $ACTIVE{ refaddr($dbh) // 0 };
-    return ref($self)
+    return
+         ref($self)
       && $self->{own_transaction}
       && !$self->{closed}
       && eval { $dbh->{AutoCommit} } ? 1 : 0;
@@ -489,7 +492,8 @@ sub _rearm {
 }
 
 sub close {
-    return Selecto::DieScope::selecto(\&close, [exists($_[0]{dbh}) ? $_[0]{dbh} : ()], @_)
+    return Selecto::DieScope::selecto( \&close,
+        [ exists( $_[0]{dbh} ) ? $_[0]{dbh} : () ], @_ )
       if $SIG{__DIE__};
     my ($self) = @_;
     return if $self->{closed};
@@ -500,7 +504,7 @@ sub close {
     }
     my $adapter = $self->{adapter};
     my $writes  = $self->{wrote} && eval { $self->{dbh}{AutoCommit} };
-    my $lost    = $writes && $adapter->_pg_transaction_status == 3;
+    my $lost    = $writes        && $adapter->_pg_transaction_status == 3;
     my $ok      = eval { $self->{restore}->(); 1 };
     delete $ACTIVE{ $self->{identity} };
     $adapter->_refuse_rolled_back if $ok && $lost;
@@ -513,7 +517,7 @@ sub close {
         # transaction-local, so the session is as it was before. The failure
         # is the guarded work's, and the handle stays usable.
         my $own_ended = $self->{own_transaction} && eval {
-            $self->{dbh}{Active}
+                 $self->{dbh}{Active}
               && $self->{dbh}{AutoCommit}
               && $adapter->_pg_transaction_status == 0;
         };

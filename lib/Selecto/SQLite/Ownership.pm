@@ -50,10 +50,9 @@ sub table {
 }
 
 sub verify {
-    my (
-        $class,      $adapter,     $parent_table,
-        $parent_key, $child_table, $child_key, $owner, $dependent
-    ) = @_;
+    my ( $class, $adapter, $parent_table,
+        $parent_key, $child_table, $child_key, $owner, $dependent )
+      = @_;
     my $parent = $class->table( $adapter, $parent_table );
     my $child  = $class->table( $adapter, $child_table );
     my ($pc)   = grep { _same( $_->{name}, $parent_key ) && !$_->{hidden} }
@@ -87,19 +86,28 @@ sub verify {
       && _upper( $pc->{type} ) eq 'INTEGER'
       && !$parent->{wr}
       && !grep { ( $_->{origin} // '' ) eq 'pk' } @$indexes;
+
     # In a governed graph, a tenant-local key is unique only with the
     # tenant that the engine binds on both sides of this association.
     my ( $tenant, $below );
     if ( $owner && $dependent && @{ $owner->primary_keys } == 2 ) {
         $tenant = $owner->tenant_field;
         $below  = $dependent->tenant_field;
-        if ( defined($tenant) && defined($below)
+        if (   defined($tenant)
+            && defined($below)
             && grep { $_ eq $tenant } @{ $owner->primary_keys } )
         {
-            my $pm = $dbh->sqlite_table_column_metadata( 'main', $parent->{name}, $tenant );
-            my $cm = $dbh->sqlite_table_column_metadata( 'main', $child->{name}, $below );
-            _fail() unless $pm && $cm && _affinity( $pm->{data_type} ) eq _affinity( $cm->{data_type} )
-              && _upper( $pm->{collation_name} ) eq 'BINARY' && _upper( $cm->{collation_name} ) eq 'BINARY';
+            my $pm =
+              $dbh->sqlite_table_column_metadata( 'main', $parent->{name},
+                $tenant );
+            my $cm = $dbh->sqlite_table_column_metadata( 'main', $child->{name},
+                $below );
+            _fail()
+              unless $pm
+              && $cm
+              && _affinity( $pm->{data_type} ) eq _affinity( $cm->{data_type} )
+              && _upper( $pm->{collation_name} ) eq 'BINARY'
+              && _upper( $cm->{collation_name} ) eq 'BINARY';
         }
         else { $tenant = undef }
     }
@@ -112,7 +120,9 @@ sub verify {
                 { Slice => {} }
             )
         };
-        @keys = grep { !_same( $_->{name}, $tenant ) || _upper( $_->{coll} ) ne 'BINARY' } @keys
+        @keys = grep {
+            !_same( $_->{name}, $tenant ) || _upper( $_->{coll} ) ne 'BINARY'
+          } @keys
           if defined($tenant) && @keys == 2;
         $unique = 1
           if @keys == 1
@@ -132,7 +142,7 @@ sub verify {
         )
       };
     for my $group ( values %groups ) {
-        next unless grep { _same( $_->{from}, $cc->{name} ) } @$group;
+        next    unless grep { _same( $_->{from}, $cc->{name} ) } @$group;
         _fail() unless _same( $group->[0]{table}, $parent->{name} );
         my %pairs = ( _lower($child_key) => $parent_key );
         $pairs{ _lower($below) } = $tenant if defined $tenant;
@@ -143,7 +153,8 @@ sub verify {
                 _fail() unless @pk == @$group;
                 $target = $pk[ $fk->{seq} ]{name};
             }
-            _fail() unless _same( $target, delete $pairs{ _lower( $fk->{from} ) } );
+            _fail()
+              unless _same( $target, delete $pairs{ _lower( $fk->{from} ) } );
         }
     }
     return 1;

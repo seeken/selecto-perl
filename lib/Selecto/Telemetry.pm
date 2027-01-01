@@ -8,12 +8,12 @@ use Digest::SHA                    qw(sha256_hex);
 use JSON::PP                       ();
 use Scalar::Util                   qw(blessed);
 use Storable                       qw(dclone);
-use Selecto::Telemetry::Record ();
+use Selecto::Telemetry::Record     ();
 use Selecto::Telemetry::Projection ();
 our ( $ACTIVE, $SCOPE );
-my ($RANDOM_BYTES, $RANDOM_PID, $RANDOM_THREAD) = ('', 0, 0);
+my ( $RANDOM_BYTES, $RANDOM_PID, $RANDOM_THREAD ) = ( '', 0, 0 );
 my $EMPTY = [];
-Internals::SvREADONLY(@$EMPTY, 1);
+Internals::SvREADONLY( @$EMPTY, 1 );
 my %NAMES = (
     operation     => 'selecto.operation',
     compile       => 'selecto.compile',
@@ -35,7 +35,8 @@ my %DURATION = (
     mcp_tool_call => 'mcp.server.operation.duration',
     http_server   => 'http.server.request.duration'
 );
-my %KIND = (execute => 'CLIENT', http_server => 'SERVER', mcp_tool_call => 'SERVER');
+my %KIND =
+  ( execute => 'CLIENT', http_server => 'SERVER', mcp_tool_call => 'SERVER' );
 my %DIM = map { $_ => 1 }
   qw(selecto.surface selecto.operation.kind selecto.query.shape selecto.outcome selecto.error.category error.type selecto.refusal.code selecto.budget.exhausted selecto.cache.result selecto.stream.result selecto.write.phase selecto.write.result db.system.name db.operation.name http.request.method http.route http.response.status_code url.scheme mcp.method.name gen_ai.tool.name gen_ai.operation.name network.transport mcp.protocol.version);
 
@@ -89,16 +90,20 @@ sub current_telemetry { $SCOPE  && $SCOPE->{telemetry} }
 
 sub id {
     my ( $class, $bytes ) = @_;
+
     # Consume each secure byte once. Forks and ithreads discard inherited
     # entropy before generating an ID; no shared file offset or PRNG state.
     my $thread = $INC{'threads.pm'} ? threads->tid : 0;
-    if ( $RANDOM_PID != $$ || $RANDOM_THREAD != $thread || length($RANDOM_BYTES) < $bytes ) {
+    if (   $RANDOM_PID != $$
+        || $RANDOM_THREAD != $thread
+        || length($RANDOM_BYTES) < $bytes )
+    {
         my $size = $bytes > 4096 ? $bytes : 4096;
         open my $f, '<:raw', '/dev/urandom' or die 'random source unavailable';
         read( $f, $RANDOM_BYTES, $size ) == $size
           or die 'random source unavailable';
         close $f;
-        ($RANDOM_PID, $RANDOM_THREAD) = ($$, $thread);
+        ( $RANDOM_PID, $RANDOM_THREAD ) = ( $$, $thread );
     }
     return unpack( 'H*', substr( $RANDOM_BYTES, 0, $bytes, '' ) );
 }
@@ -194,6 +199,7 @@ sub bind {
 sub _immutable {
     my ($v) = @_;
     if ( ref($v) eq 'HASH' ) {
+
         # Fresh detached hashes have no restricted-hash placeholders. Freeze
         # slots and keys in one pass, recursing only into actual containers.
         for ( values %$v ) {
@@ -221,8 +227,11 @@ sub _deliver {
     local $@;
     local $!;
     eval {
-        Selecto::ReadScope::host($self->{observer}, Selecto::Telemetry::Record->_snapshot( $record, $owned ),
-            $phase // $record->{record_type} );
+        Selecto::ReadScope::host(
+            $self->{observer},
+            Selecto::Telemetry::Record->_snapshot( $record, $owned ),
+            $phase // $record->{record_type}
+        );
         1;
     };
 }
@@ -247,33 +256,38 @@ sub metric {
             instrument  => $instrument,
             unit        => $unit,
             value       => $value,
-            attributes  =>
-              {
+            attributes  => {
                 map {
                     $DIM{$_}
-                      ? ( $_ => ref( $attrs->{$_} )
-                          ? dclone( $attrs->{$_} ) : $attrs->{$_} )
+                      ? (
+                        $_ => ref( $attrs->{$_} )
+                        ? dclone( $attrs->{$_} )
+                        : $attrs->{$_}
+                      )
                       : ()
                 } keys %$attrs
-              }
+            }
         },
-        undef, 1    # Fresh metric and allowlisted map: transfer ownership.
+        undef,
+        1    # Fresh metric and allowlisted map: transfer ownership.
     );
 }
 
 sub start {
     my ( $self, $role, @args ) = @_;
-    my $o = @args == 1 && ref( $args[0] ) eq 'HASH' ? $args[0] : { @args };
+    my $o = @args == 1 && ref( $args[0] ) eq 'HASH' ? $args[0] : {@args};
     die 'invalid telemetry role' unless exists $DURATION{$role};
     my $parent = exists( $o->{parent} ) ? $o->{parent} : $ACTIVE;
     my $scope  = $SCOPE // {};
+
     # Format one secure byte batch per span, including any root-only IDs.
     # Child spans consume only their own span ID; host operation IDs stay lazy.
-    my $needs_operation_id = !($parent && $parent->{owner})
-      && !defined($o->{operation_id} // $scope->{operation_id});
-    my $ids = __PACKAGE__->id(8 + ($parent ? 0 : 16) + ($needs_operation_id ? 16 : 0));
-    my $span_id = substr($ids, 0, 16, '');
-    my $trace_id = $parent ? $parent->{trace_id} : substr($ids, 0, 32, '');
+    my $needs_operation_id = !( $parent && $parent->{owner} )
+      && !defined( $o->{operation_id} // $scope->{operation_id} );
+    my $ids = __PACKAGE__->id(
+        8 + ( $parent ? 0 : 16 ) + ( $needs_operation_id ? 16 : 0 ) );
+    my $span_id  = substr( $ids, 0, 16, '' );
+    my $trace_id = $parent ? $parent->{trace_id} : substr( $ids, 0, 32, '' );
     my $attrs;
     if ( $parent && $parent->{owner} ) {
         $attrs = { %{ $parent->{owner}{record}{attributes} } };
@@ -287,8 +301,8 @@ sub start {
             'selecto.surface'        => $scope->{surface} // 'library',
             'selecto.operation.kind' => $o->{operation_kind}
               // $scope->{operation_kind} // 'execute',
-            'selecto.operation.id' => $o->{operation_id} // $scope->{operation_id}
-              // $ids
+            'selecto.operation.id' => $o->{operation_id}
+              // $scope->{operation_id} // $ids
         };
     }
     $attrs->{'selecto.operation.kind'} = $o->{operation_kind}
@@ -304,15 +318,15 @@ sub start {
       ? $parent->{flags}
       : ( !exists( $self->{sampled} ) || $self->{sampled} ? '01' : '00' );
     my $record = {
-        record_type => 'span',
-        role        => $role,
-        name        => $NAMES{$role} // '',
-        kind        => $KIND{$role} // 'INTERNAL',
-        trace_id       => $trace_id,
-        span_id        => $span_id,
-        parent_span_id => $parent ? $parent->{span_id} : undef,
-        state          => 'open',
-        status         => 'UNSET',
+        record_type             => 'span',
+        role                    => $role,
+        name                    => $NAMES{$role} // '',
+        kind                    => $KIND{$role}  // 'INTERNAL',
+        trace_id                => $trace_id,
+        span_id                 => $span_id,
+        parent_span_id          => $parent ? $parent->{span_id} : undef,
+        state                   => 'open',
+        status                  => 'UNSET',
         start_time_unix_seconds => time,
         attributes              => $attrs,
         events                  => $EMPTY,
@@ -333,7 +347,7 @@ sub start {
       },
       'Selecto::Telemetry::Span';
     $span->domain( $o->{domain}, $o->{fingerprint} ) if defined $o->{domain};
-    $span->shape( $o->{shape} )                    if defined $o->{shape};
+    $span->shape( $o->{shape} )                      if defined $o->{shape};
 
     if ( $role eq 'execute' ) {
         $span->database( $o->{db_system} // 'other_sql',
@@ -345,7 +359,8 @@ sub start {
         $record->{name} = "tools/call $tool";
         @{$attrs}{
             qw(mcp.method.name gen_ai.operation.name gen_ai.tool.name network.transport)
-        } = ( 'tools/call', 'execute_tool', $tool, $o->{transport} // 'pipe' );
+          } =
+          ( 'tools/call', 'execute_tool', $tool, $o->{transport} // 'pipe' );
         $attrs->{'mcp.protocol.version'} = $o->{protocol_version}
           if $o->{protocol_version};
         if (
@@ -357,7 +372,8 @@ sub start {
         {
             $record->{links} = [
 
-              { map { $_ => $ACTIVE->{$_} } qw(trace_id span_id) } ];
+                { map { $_ => $ACTIVE->{$_} } qw(trace_id span_id) }
+            ];
         }
     }
     if ( $role eq 'http_server' ) {
@@ -460,8 +476,8 @@ use warnings;
 # Copy only if an observer still holds a snapshot of this version.
 sub _writable {
     my ($s) = @_;
-    if ($s->{snapshot_guard}) {
-        $s->{record} = Storable::dclone($s->{record});
+    if ( $s->{snapshot_guard} ) {
+        $s->{record} = Storable::dclone( $s->{record} );
         delete $s->{snapshot_guard};
     }
 }
@@ -480,24 +496,28 @@ sub context {
 }
 
 sub _scope {
-    my ($s) = @_;
+    my ($s)   = @_;
     my $scope = $s->{scope};
-    my $a = $s->{record}{attributes};
-    return $scope if $scope->{telemetry}
+    my $a     = $s->{record}{attributes};
+    return $scope
+      if $scope->{telemetry}
       && $scope->{telemetry} == $s->{telemetry}
-      && ($scope->{operation_id} // '') eq $a->{'selecto.operation.id'}
-      && ($scope->{operation_kind} // '') eq $a->{'selecto.operation.kind'}
-      && ($scope->{surface} // '') eq $a->{'selecto.surface'};
-    return { %$scope, telemetry => $s->{telemetry},
-      operation_id => $a->{'selecto.operation.id'},
-      operation_kind => $a->{'selecto.operation.kind'},
-      surface => $a->{'selecto.surface'} };
+      && ( $scope->{operation_id}   // '' ) eq $a->{'selecto.operation.id'}
+      && ( $scope->{operation_kind} // '' ) eq $a->{'selecto.operation.kind'}
+      && ( $scope->{surface}        // '' ) eq $a->{'selecto.surface'};
+    return {
+        %$scope,
+        telemetry      => $s->{telemetry},
+        operation_id   => $a->{'selecto.operation.id'},
+        operation_kind => $a->{'selecto.operation.kind'},
+        surface        => $a->{'selecto.surface'}
+    };
 }
 
 sub activate {
     my ( $s, $work ) = @_;
     local $Selecto::Telemetry::ACTIVE = $s->context;
-    local $Selecto::Telemetry::SCOPE = $s->_scope;
+    local $Selecto::Telemetry::SCOPE  = $s->_scope;
     return $work->($s);
 }
 
@@ -508,7 +528,8 @@ sub publish {
         $phase // (
             $s->{record}{state} eq 'open' ? 'start' : $s->{termination}
               // 'stop'
-        ), $s
+        ),
+        $s
     ) if hex( $s->{flags} ) & 1;
     return $s;
 }
@@ -519,8 +540,8 @@ sub run {
     my ( $result, $ok, $error );
     {
         local $Selecto::Telemetry::ACTIVE = $s->context;
-        local $Selecto::Telemetry::SCOPE = $s->_scope;
-        $ok = eval { $result = $work->($s); 1 };
+        local $Selecto::Telemetry::SCOPE  = $s->_scope;
+        $ok    = eval { $result = $work->($s); 1 };
         $error = $@;
     }
     if ( !$ok ) {
@@ -704,7 +725,7 @@ sub audit {
 }
 
 sub db_context_role {
-    my ($s, $role) = @_;
+    my ( $s, $role ) = @_;
     $s->_writable;
     $s->{record}{attributes}{'selecto.db_context.role'} = $role;
     return $s;
@@ -729,7 +750,8 @@ sub _audit_attempt {
       @{$a}{
         qw(selecto.domain selecto.domain.fingerprint selecto.surface selecto.operation.id selecto.outcome)
       };
-    $r->{db_context_role} = $a->{'selecto.db_context.role'} if exists $a->{'selecto.db_context.role'};
+    $r->{db_context_role} = $a->{'selecto.db_context.role'}
+      if exists $a->{'selecto.db_context.role'};
     $r->{trace_id} = $s->{record}{trace_id};
     $r->{validated_intent} =
       Selecto::Telemetry::Projection->sanitize( $s->{audit_intent} );
@@ -739,23 +761,24 @@ sub _audit_attempt {
     }
     local $@;
     eval {
-        Selecto::ReadScope::host($sink, Selecto::Telemetry::_immutable( Storable::dclone($r) ) );
+        Selecto::ReadScope::host( $sink,
+            Selecto::Telemetry::_immutable( Storable::dclone($r) ) );
         1;
     }
 }
 
 sub finish {
     my ( $s, @options ) = @_;
-    return $s if $s->{record}{state} eq 'ended';
+    return $s     if $s->{record}{state} eq 'ended';
     $s->_writable if $s->{snapshot_guard};
-    my $o = @options ? { @options } : undef;
+    my $o = @options ? {@options} : undef;
     my $r = $s->{record};
     my $a = $r->{attributes};
     $a->{'selecto.outcome'} //= 'ok';
     $a->{'selecto.stream.result'} = $o->{stream_result}
       if $o && ( $o->{stream_result} // '' ) =~ /\A(?:completed|cancelled)\z/;
     $r->{duration_seconds} =
-      $o && exists( $o->{duration} )
+        $o && exists( $o->{duration} )
       ? $o->{duration}
       : Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) -
       $s->{monotonic};
@@ -775,9 +798,14 @@ sub finish {
         $s->{telemetry}->metric( 'selecto.write.lifecycle', 1, $a );
     }
     $s->audit
-      if $s->{telemetry}{audit} && (( $r->{role} eq 'operation'
-        && $a->{'selecto.operation.kind'} ne 'stream_open' )
-      || $r->{role} eq 'stream');
+      if $s->{telemetry}{audit}
+      && (
+        (
+               $r->{role} eq 'operation'
+            && $a->{'selecto.operation.kind'} ne 'stream_open'
+        )
+        || $r->{role} eq 'stream'
+      );
     return $s;
 }
 1;

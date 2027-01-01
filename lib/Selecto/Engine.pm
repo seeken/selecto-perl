@@ -1,6 +1,6 @@
 package Selecto::Engine;
 
-use Selecto::DieScope ();
+use Selecto::DieScope  ();
 use Selecto::ReadScope ();
 use 5.034;
 use strict;
@@ -16,13 +16,13 @@ use Selecto::Domain::Ref            ();
 use Selecto::Domain::Registry       ();
 use Selecto::Domain::Synthetic      ();
 use Selecto::Error                  ();
-use Selecto::Identifier ();
+use Selecto::Identifier             ();
 use Selecto::Query                  ();
 use Selecto::QueryEnforcement       ();
 use Selecto::TenantLimits           ();
 use Selecto::QueryLibrary           ();
 use Selecto::Write                  ();
-use Selecto::Write::ParentTenant   ();
+use Selecto::Write::ParentTenant    ();
 use Selecto::Write::Expression      ();
 use Selecto::Write::Scope           ();
 use Selecto::Write::Limits          ();
@@ -51,9 +51,10 @@ use Selecto::Telemetry              ();
 fieldhash my %ACTION_COMMAND_WORK;
 fieldhash my %CONFIGURED_DOMAIN;
 my $_JSON_CANONICAL = Cpanel::JSON::XS->new->allow_nonref(1)->canonical(1);
+
 sub _govern_graph_root {
-    my ($self, $node) = @_;
-    return $self->_governed_write($node->{command}, _graph_node => $node);
+    my ( $self, $node ) = @_;
+    return $self->_governed_write( $node->{command}, _graph_node => $node );
 }
 
 # The field expression of each tenant column a write compares with the
@@ -106,7 +107,9 @@ sub _admit_write_contract {
     my $writes =
       Selecto::Domain::Loaded::_raw_read_view( $self->{domain}->_writes_view );
     if ( ref( $self->{_v3_action_writes_override} ) eq 'HASH' ) {
-        $writes = _merge_v3_action_writes( $writes, $self->{_v3_action_writes_override}, $self->{domain} );
+        $writes =
+          _merge_v3_action_writes( $writes, $self->{_v3_action_writes_override},
+            $self->{domain} );
     }
     Selecto::Write::FieldValidators->admit_domain( { writes => $writes },
         limits => $self->{limits} );
@@ -180,7 +183,8 @@ sub _accepted_command_work {
     $domain //= $self->{domain};
     Selecto::Error->throw( 'action_plan_mismatch',
         'action command differs from accepted planning evidence' )
-      unless $record->{contract} eq $_JSON_CANONICAL->encode( $domain->contract )
+      unless $record->{contract} eq
+      $_JSON_CANONICAL->encode( $domain->contract )
       && $record->{digest} eq $self->_action_command_digest($command);
     return $record->{work};
 }
@@ -189,8 +193,8 @@ sub _retain_command_work {
     my ( $self, $command, $work ) = @_;
     $ACTION_COMMAND_WORK{$command} = {
         contract => $_JSON_CANONICAL->encode( $self->{domain}->contract ),
-        digest => $self->_action_command_digest($command),
-        work   => $work,
+        digest   => $self->_action_command_digest($command),
+        work     => $work,
       }
       if defined $work;
     return $command;
@@ -244,12 +248,15 @@ sub new {
     );
     $scope->{tenant} = $write_context->{tenant_id}
       if defined $write_context->{tenant_id};
+
     if ( $args{domain}->all_tenants ) {
         Selecto::Error->throw(
             'invalid_tenant_context',
             'all-tenants domain does not accept a tenant scope',
             { all_tenants => 1 }
-        ) if defined( $scope->{tenant} ) || defined( $write_context->{tenant_id} );
+          )
+          if defined( $scope->{tenant} )
+          || defined( $write_context->{tenant_id} );
     }
     my $limits = $args{limits} // Selecto::Limits->new;
     Selecto::Error->throw( 'invalid_limits',
@@ -272,34 +279,42 @@ sub new {
       && ( $mode eq 'strict' || $mode eq 'permissive' );
     my $domain = $args{domain};
     if ( exists $args{capabilities} ) {
-        Selecto::Error->throw( 'invalid_domain', 'capabilities must be a list of non-empty names' )
+        Selecto::Error->throw( 'invalid_domain',
+            'capabilities must be a list of non-empty names' )
           unless ref( $args{capabilities} ) eq 'ARRAY';
         my %seen;
         my @wanted;
         for my $name ( @{ $args{capabilities} } ) {
-            Selecto::Error->throw( 'invalid_domain', 'capabilities must be a list of non-empty names' )
+            Selecto::Error->throw( 'invalid_domain',
+                'capabilities must be a list of non-empty names' )
               if !defined($name) || ref($name) || "$name" eq '';
             push @wanted, "$name" unless $seen{"$name"}++;
         }
         @wanted = sort @wanted;
-        my @have = $domain->can('caller_capabilities') ? @{ $domain->caller_capabilities } : ();
+        my @have =
+          $domain->can('caller_capabilities')
+          ? @{ $domain->caller_capabilities }
+          : ();
         if ( join( "\0", @wanted ) ne join( "\0", @have ) ) {
             $domain = $domain->with_capabilities( \@wanted );
         }
     }
-    my $capabilities = $domain->can('caller_capabilities') ? $domain->caller_capabilities : [];
+    my $capabilities =
+      $domain->can('caller_capabilities') ? $domain->caller_capabilities : [];
     my $self = bless {
         query_mode => $mode,
         (
             map { exists( $args{$_} ) ? ( $_ => $args{$_} ) : () }
               qw(compile_cache compile_cache_size telemetry telemetry_domain telemetry_audit allow_all_tenants_public)
         ),
-        domain        => $domain,
-        adapter       => $args{adapter},
-        domain_ref    => $args{domain_ref},
-        scope         => $scope,
-        capabilities  => $capabilities,
-        context       => ref( $args{context} ) eq 'HASH' ? { %{ $args{context} } } : {},
+        domain       => $domain,
+        adapter      => $args{adapter},
+        domain_ref   => $args{domain_ref},
+        scope        => $scope,
+        capabilities => $capabilities,
+        context      => ref( $args{context} ) eq 'HASH'
+        ? { %{ $args{context} } }
+        : {},
         write_context => $write_context,
         write_policy  => _write_policy( $args{write_policy} ),
         limits        => $limits,
@@ -373,7 +388,8 @@ sub with_capabilities {
         %$self,
         domain       => $domain,
         capabilities => $domain->caller_capabilities,
-    }, ref($self);
+      },
+      ref($self);
     delete $copy->{_read_domain};
     delete $copy->{_admitted_write_contract};
     return $seal_domain->(
@@ -612,7 +628,9 @@ sub _ensure_read_scope {
     my $domain = $self->{domain};
     my $field  = $domain->tenant_field;
     _refuse_missing_tenant($field)
-      if defined($field) && !$domain->all_tenants && !$self->_host_names_scope( 'tenant', $field );
+      if defined($field)
+      && !$domain->all_tenants
+      && !$self->_host_names_scope( 'tenant', $field );
     return;
 }
 
@@ -636,8 +654,8 @@ sub _assert_engine_tenant_agrees {
         $domain )
       || grep {
         $_->[0] eq "$field"
-          && _excludes_tenant( Selecto::Expression->eq(@$_), $field, $tenant,
-            $domain )
+          && _excludes_tenant( Selecto::Expression->eq(@$_),
+            $field, $tenant, $domain )
       } @{ $self->{tenant_required_filters} // [] };
     return;
 }
@@ -807,23 +825,33 @@ sub _transaction_operation {
 }
 
 sub validate_query {
-    my ($self,$query)=@_;
+    my ( $self, $query ) = @_;
     my $t = $self->{telemetry} // Selecto::Telemetry->current_telemetry;
     return $self->_validate_query_unobserved($query) unless $t && $t->enabled;
-    return $t->operation({operation_kind=>'validate'},sub {
-        my ($op)=@_;$op->domain($self->{telemetry_domain}//$self->{domain}{name},$self->{domain}->fingerprint);
-        my $result=$self->_validate_query_unobserved($query);
-        require Selecto::Telemetry::Projection;
-        $op->shape(Selecto::Telemetry::Projection->query($self->{domain},$query)->{shape});
-        return $result;
-    });
+    return $t->operation(
+        { operation_kind => 'validate' },
+        sub {
+            my ($op) = @_;
+            $op->domain( $self->{telemetry_domain} // $self->{domain}{name},
+                $self->{domain}->fingerprint );
+            my $result = $self->_validate_query_unobserved($query);
+            require Selecto::Telemetry::Projection;
+            $op->shape(
+                Selecto::Telemetry::Projection->query(
+                    $self->{domain}, $query
+                )->{shape}
+            );
+            return $result;
+        }
+    );
 }
+
 sub _validate_query_unobserved {
     my ( $self, $query ) = @_;
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
-    $query = Selecto::PathAliases->request( $self->{domain}, $query,
-        $self->{limits} );
+    $query =
+      Selecto::PathAliases->request( $self->{domain}, $query, $self->{limits} );
     Selecto::OperationBudget->new(
         limits => $self->{limits},
         code   => 'invalid_query'
@@ -841,8 +869,8 @@ sub _validate_query_unobserved {
 
 sub query_filters {
     my ( $self, $query ) = @_;
-    $query = Selecto::PathAliases->request( $self->{domain}, $query,
-        $self->{limits} );
+    $query =
+      Selecto::PathAliases->request( $self->{domain}, $query, $self->{limits} );
     require Selecto::QueryPolicy;
     return Selecto::QueryPolicy->filters( $self->read_domain, $query,
         $self->{limits} );
@@ -851,59 +879,83 @@ sub query_filters {
 # All database entry points share transaction failure ownership. Pure metadata
 # getters/builders keep their existing surface and do not acquire a connection.
 sub _attempt_operation {
-    return Selecto::DieScope::selecto(\&_attempt_operation, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
-    my ($self, $method, @args) = @_;
-    return $self->_attempt_operation_unscoped($method, @args)
-      unless $method =~ /\A_(?:all|stream|projection_sum|execute_write|execute_batch|execute_graph|execute_action|preview_write|preview_action|transaction)_operation\z/;
-    my $offset = $method eq '_projection_sum_operation' ? 2 : 1;
+    return Selecto::DieScope::selecto(
+        \&_attempt_operation,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
+    my ( $self, $method, @args ) = @_;
+    return $self->_attempt_operation_unscoped( $method, @args )
+      unless $method =~
+/\A_(?:all|stream|projection_sum|execute_write|execute_batch|execute_graph|execute_action|preview_write|preview_action|transaction)_operation\z/;
+    my $offset  = $method eq '_projection_sum_operation' ? 2 : 1;
     my $context = $self->adapter->{_selecto_db_context};
-    for (my $i = $offset; $i + 1 < @args; $i += 2) {
-        Selecto::Error->throw('invalid_query', 'execution option names must be defined')
-          unless defined($args[$i]);
-        next if ref($args[$i]) || $args[$i] ne 'db_context';
-        $context = $args[$i + 1];
+    for ( my $i = $offset ; $i + 1 < @args ; $i += 2 ) {
+        Selecto::Error->throw( 'invalid_query',
+            'execution option names must be defined' )
+          unless defined( $args[$i] );
+        next if ref( $args[$i] ) || $args[$i] ne 'db_context';
+        $context = $args[ $i + 1 ];
         splice @args, $i, 2;
         $i -= 2;
     }
     require Selecto::DBContext;
-    $context = Selecto::DBContext->validate($self->adapter, $context);
-    Selecto::DBContext->bind_tenant($self->adapter, $context,
-        $self->{scope}{tenant} // ($self->{tenant_context} // {})->{tenant_id});
+    $context = Selecto::DBContext->validate( $self->adapter, $context );
+    Selecto::DBContext->bind_tenant( $self->adapter, $context,
+        $self->{scope}{tenant}
+          // ( $self->{tenant_context} // {} )->{tenant_id} );
     local $self->adapter->{_selecto_db_context} = $context;
-    local $self->adapter->{_selecto_db_tenant} = $self->{scope}{tenant}
-      // ($self->{tenant_context} // {})->{tenant_id};
-    return $self->_attempt_operation_unscoped($method, @args);
+    local $self->adapter->{_selecto_db_tenant}  = $self->{scope}{tenant}
+      // ( $self->{tenant_context} // {} )->{tenant_id};
+    return $self->_attempt_operation_unscoped( $method, @args );
 }
 
 sub _attempt_operation_unscoped {
     my ( $self, $method, @args ) = @_;
     require Selecto::Write::Session;
-    local $Selecto::ReadScope::READ = Selecto::ReadScope::frame($self->adapter);
-    if ($self->{telemetry} || $Selecto::Telemetry::SCOPE) {
+    local $Selecto::ReadScope::READ =
+      Selecto::ReadScope::frame( $self->adapter );
+    if ( $self->{telemetry} || $Selecto::Telemetry::SCOPE ) {
         require Selecto::Telemetry::Engine;
-        return Selecto::Telemetry::Engine->attempt($self, $method, \@args, sub {
-            Selecto::Write::Session->attempt($self, sub {
-                $self->adapter->_assert_connection_usable;
-                $self->$method(@args);
-            });
-        });
+        return Selecto::Telemetry::Engine->attempt(
+            $self, $method,
+            \@args,
+            sub {
+                Selecto::Write::Session->attempt(
+                    $self,
+                    sub {
+                        $self->adapter->_assert_connection_usable;
+                        $self->$method(@args);
+                    }
+                );
+            }
+        );
     }
-    return Selecto::Write::Session->attempt($self, sub {
-        $self->adapter->_assert_connection_usable;
-        $self->$method(@args);
-    });
+    return Selecto::Write::Session->attempt(
+        $self,
+        sub {
+            $self->adapter->_assert_connection_usable;
+            $self->$method(@args);
+        }
+    );
 }
 
 sub _telemetry_dispatch {
-    my ($self, $operation, $work) = @_;
-    return $work->() unless $self->{telemetry} || Selecto::Telemetry->current_telemetry;
+    my ( $self, $operation, $work ) = @_;
+    return $work->()
+      unless $self->{telemetry} || Selecto::Telemetry->current_telemetry;
     require Selecto::Telemetry::Engine;
-    return Selecto::Telemetry::Engine->dispatch($self, $operation, $work);
+    return Selecto::Telemetry::Engine->dispatch( $self, $operation, $work );
 }
+
 sub _telemetry_transform {
-    my ($self, $work) = @_;
-    return $work->() unless $self->{telemetry} || Selecto::Telemetry->current_telemetry;
+    my ( $self, $work ) = @_;
+    return $work->()
+      unless $self->{telemetry} || Selecto::Telemetry->current_telemetry;
     require Selecto::Telemetry::Engine;
     return Selecto::Telemetry::Engine->transform($work);
 }
@@ -915,18 +967,21 @@ sub compile {
 
 sub _compile_operation {
     my ( $self, $query, %options ) = @_;
-    Selecto::Error->throw('invalid_query', 'invalid compilation options')
+    Selecto::Error->throw( 'invalid_query', 'invalid compilation options' )
       if grep { $_ ne 'driver_values' } keys %options;
-    Selecto::Error->throw('invalid_query', 'driver_values must be a boolean')
-      if exists($options{driver_values})
-      && (!defined($options{driver_values}) || ref($options{driver_values})
-        || "$options{driver_values}" !~ /\A[01]\z/);
-    local $self->adapter->{_selecto_driver_values} = exists($options{driver_values})
-      ? $options{driver_values} : $self->adapter->{_selecto_driver_values};
+    Selecto::Error->throw( 'invalid_query', 'driver_values must be a boolean' )
+      if exists( $options{driver_values} )
+      && (!defined( $options{driver_values} )
+        || ref( $options{driver_values} )
+        || "$options{driver_values}" !~ /\A[01]\z/ );
+    local $self->adapter->{_selecto_driver_values} =
+      exists( $options{driver_values} )
+      ? $options{driver_values}
+      : $self->adapter->{_selecto_driver_values};
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
-    $query = Selecto::PathAliases->request( $self->{domain}, $query,
-        $self->{limits} );
+    $query =
+      Selecto::PathAliases->request( $self->{domain}, $query, $self->{limits} );
 
     # read_domain below is part of this same synchronous compile. Keep scope
     # validation per call, without repeating it when obtaining that domain.
@@ -944,12 +999,17 @@ sub _compile_operation {
         allowed_base_classes => ['Selecto::Query']
     );
     Selecto::QueryBinding->validate( $self, $query );
-    if (($self->{telemetry} || $Selecto::Telemetry::SCOPE) && !$self->{_telemetry_compiling}) {
+    if ( ( $self->{telemetry} || $Selecto::Telemetry::SCOPE )
+        && !$self->{_telemetry_compiling} )
+    {
         require Selecto::Telemetry::Engine;
-        return Selecto::Telemetry::Engine->compile($self, $query, sub {
-            local $self->{_telemetry_compiling} = 1;
-            $self->_compile_admitted_query( $query, $bytes, $host_calls );
-        }) if Selecto::Telemetry->current_span;
+        return Selecto::Telemetry::Engine->compile(
+            $self, $query,
+            sub {
+                local $self->{_telemetry_compiling} = 1;
+                $self->_compile_admitted_query( $query, $bytes, $host_calls );
+            }
+        ) if Selecto::Telemetry->current_span;
     }
     return $self->_compile_admitted_query( $query, $bytes, $host_calls );
 }
@@ -985,13 +1045,12 @@ sub _compile_admitted_query {
     # admitted below under them too, so the SQL adapter skips repeating the
     # identical checks for this exact query (nested queries are still checked).
     local $self->{adapter}{_selecto_admitted_query} = $query;
-    local $self->{adapter}{_selecto_admitted_size} = [ $bytes, $host_calls ];
+    local $self->{adapter}{_selecto_admitted_size}  = [ $bytes, $host_calls ];
 
-    # Selecto::SQL checks what a read without a tenant reaches while it compiles. Of the
-    # plan of another adapter nothing is known, so what the domain can reach
-    # counts.
-    if ( $self->_unbounded_read && !$self->{adapter}->isa('Selecto::SQL') )
-    {
+# Selecto::SQL checks what a read without a tenant reaches while it compiles. Of the
+# plan of another adapter nothing is known, so what the domain can reach
+# counts.
+    if ( $self->_unbounded_read && !$self->{adapter}->isa('Selecto::SQL') ) {
         my $tables = Selecto::TenantLimits->tenant_tables( $self->{domain} );
         my ($table) = sort keys %$tables;
         _refuse_missing_tenant( $tables->{$table} ) if defined $table;
@@ -1007,7 +1066,9 @@ sub _compile_admitted_query {
         ),
         $statement->params,
         label => 'statement parameter'
-    ) unless defined($already_admitted) && refaddr($already_admitted) == refaddr($statement);
+      )
+      unless defined($already_admitted)
+      && refaddr($already_admitted) == refaddr($statement);
     $self->assert_domain_identity;
     return $statement;
 }
@@ -1022,22 +1083,25 @@ sub all {
 # Validate before opening a read frame; sample only inside the frame that
 # will execute the admitted statement. A validation clock never reaches SQL.
 sub _with_read_compilation {
-    my ($self, $query, $work) = @_;
+    my ( $self, $query, $work ) = @_;
     my $statement;
     {
-        local $self->adapter->{_selecto_read_clock} =
-          {timezone => $query->timezone // $self->adapter->default_timezone // 'UTC', today => '2000-01-01'};
+        local $self->adapter->{_selecto_read_clock} = {
+            timezone => $query->timezone // $self->adapter->default_timezone
+              // 'UTC',
+            today => '2000-01-01'
+        };
         $statement = $self->compile($query);
     }
-    return $self->adapter->_guarded_read($statement, $work);
+    return $self->adapter->_guarded_read( $statement, $work );
 }
 
 sub _all_operation {
     my ( $self, $query, %options ) = @_;
-    $query = Selecto::PathAliases->request( $self->{domain}, $query,
-        $self->{limits} );
-    return $self->_with_read_compilation($query,
-        sub { $self->_all_operation($query, %options) })
+    $query =
+      Selecto::PathAliases->request( $self->{domain}, $query, $self->{limits} );
+    return $self->_with_read_compilation( $query,
+        sub { $self->_all_operation( $query, %options ) } )
       if $self->adapter->can('_read_clock_scope_needed')
       && $self->adapter->_read_clock_scope_needed($query);
 
@@ -1050,38 +1114,55 @@ sub _all_operation {
     ( $query, $revision ) = Selecto::RowRevision->prepare_read( $self, $query );
     my $statement = $self->compile($query);
     $self->assert_domain_identity;
-    unless ($options{export_scalars}) {
+
+    unless ( $options{export_scalars} ) {
         my %canonical = $self->_canonical_option(%options);
         return Selecto::RowRevision->finish_read(
-            $self->_decode_collections( $statement,
-                $self->{adapter}->execute_query($statement, %canonical),
-                %decode, %canonical ),
+            $self->_decode_collections(
+                $statement,
+                $self->{adapter}->execute_query( $statement, %canonical ),
+                %decode, %canonical
+            ),
             $revision
         ) unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
-        my $result = $self->_telemetry_dispatch('SELECT', sub {
-            $self->{adapter}->execute_query($statement, %canonical);
-        });
-        return $self->_telemetry_transform(sub {
-            Selecto::RowRevision->finish_read(
-                $self->_decode_collections( $statement, $result, %decode,
-                    %canonical ),
-                $revision );
-        });
+        my $result = $self->_telemetry_dispatch(
+            'SELECT',
+            sub {
+                $self->{adapter}->execute_query( $statement, %canonical );
+            }
+        );
+        return $self->_telemetry_transform(
+            sub {
+                Selecto::RowRevision->finish_read(
+                    $self->_decode_collections(
+                        $statement, $result, %decode, %canonical
+                    ),
+                    $revision
+                );
+            }
+        );
     }
 
     # Export scalars are opt-in: only adapters that provide them may be asked.
     Selecto::Error->throw( 'unsupported_feature',
         'configured adapter does not provide export scalars' )
       unless $self->{adapter}->supports('export_scalars');
-    my $result = $self->_telemetry_dispatch('SELECT', sub {
-        $self->{adapter}->execute_query($statement, export_scalars => 1);
-    });
-    return $self->_telemetry_transform(sub {
-        Selecto::RowRevision->finish_read(
-            $self->_decode_collections( $statement, $result, %decode,
-                export_scalars => 1 ),
-            $revision );
-    });
+    my $result = $self->_telemetry_dispatch(
+        'SELECT',
+        sub {
+            $self->{adapter}->execute_query( $statement, export_scalars => 1 );
+        }
+    );
+    return $self->_telemetry_transform(
+        sub {
+            Selecto::RowRevision->finish_read(
+                $self->_decode_collections(
+                    $statement, $result, %decode, export_scalars => 1
+                ),
+                $revision
+            );
+        }
+    );
 }
 
 # Related collection cells become array references of hash references (see
@@ -1109,8 +1190,15 @@ sub _decode_collections {
 # root (writes.scope.tenant on another column) reads bind tenant_field only; relations tenanted on the write-scope column pair with the
 # root by name and are never bound to the engine value.
 sub read_domain {
-    return Selecto::DieScope::selecto(\&read_domain, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
+    return Selecto::DieScope::selecto(
+        \&read_domain,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
     my ($self) = @_;
     $self->assert_domain_identity;
     $self->_ensure_read_scope;
@@ -1125,8 +1213,7 @@ sub read_domain {
                 'tenant_mismatch',
                 'required predicate excludes the engine tenant',
                 { tenant_field => "$field" },
-              )
-              if _excludes_tenant( $required, $field, $tenant, $domain );
+            ) if _excludes_tenant( $required, $field, $tenant, $domain );
             my $trusted = Selecto::Expression->eq( $field, $tenant );
             $trusted->{_source_scope} = 1 if $domain->{_preserves_targets};
             $domain = $domain->with_required_predicate(
@@ -1135,6 +1222,7 @@ sub read_domain {
                 : $trusted
             );
         }
+
         # Bind any additional Domain v3 row scopes (e.g. site => site_id)
         if ( !$domain->all_tenants ) {
             my $dscopes = $domain->scopes;
@@ -1163,7 +1251,10 @@ sub read_domain {
         if ( defined( my $condition = $self->{_host_condition} ) ) {
             my $required = $domain->required_predicate;
             $domain = $domain->with_required_predicate(
-                defined($required) ? Selecto::Expression->all( $required, $condition ) : $condition );
+                defined($required)
+                ? Selecto::Expression->all( $required, $condition )
+                : $condition
+            );
         }
         if ( @{ $self->{tenant_required_filters} // [] } ) {
             my @required = map { Selecto::Expression->eq(@$_) }
@@ -1178,8 +1269,8 @@ sub read_domain {
             # no tenant field nothing says which condition names it, so every
             # tenant-scoped relation the read reaches is refused.
             $domain = $domain->_derive_metadata(
-                _tenant_carry => [ Selecto::TenantLimits->undeclared($domain) ] )
-              unless defined $domain->tenant_field;
+                _tenant_carry => [ Selecto::TenantLimits->undeclared($domain) ]
+            ) unless defined $domain->tenant_field;
         }
         my $prefix = ( $self->{tenant_context} // {} )->{prefix};
         if ( defined $prefix ) {
@@ -1249,7 +1340,8 @@ sub _assert_tenant_boundary {
     # The trusted filters of the engine limit its reads and no write.
     return $self
       if $access eq 'read' && $self->_host_names_scope( 'tenant', $field )
-      || grep { _has_tenant_conjunct( $_, $field ) } _predicates_of_host( $self->{domain} );
+      || grep { _has_tenant_conjunct( $_, $field ) }
+      _predicates_of_host( $self->{domain} );
     my $given = $args{host_predicate};
     _refuse_missing_tenant($field)
       unless defined($given) && _has_tenant_conjunct( $given, $field );
@@ -1301,7 +1393,8 @@ sub _unbounded_read {
     return 1 if $self->{_public_reads};
     return 0 if ( $domain // $self->{domain} )->all_tenants;
     my $field = $self->{domain}->tenant_field;
-    return defined($field) && $self->_host_names_scope( 'tenant', $field ) ? 0 : 1;
+    return
+      defined($field) && $self->_host_names_scope( 'tenant', $field ) ? 0 : 1;
 }
 
 # Whether the host said which value a scope column of this domain has, or which values:
@@ -1314,10 +1407,12 @@ sub _host_names_scope {
     return 1 if defined $self->{scope}{$name};
     return 1
       if grep { _has_tenant_conjunct( $_, $field ) }
-      map     { Selecto::Expression->eq(@$_) } @{ $self->{tenant_required_filters} // [] };
+      map     { Selecto::Expression->eq(@$_) }
+      @{ $self->{tenant_required_filters} // [] };
     return 1
       if grep { _has_tenant_conjunct( $_, $field ) }
-      grep    { defined } $self->{_host_condition}, _predicates_of_host( $self->{domain} );
+      grep    { defined } $self->{_host_condition},
+      _predicates_of_host( $self->{domain} );
     return 0;
 }
 
@@ -1327,12 +1422,17 @@ sub _predicates_of_host {
     my ($domain) = @_;
     return () unless $domain->{_host_required_predicate};
     require Selecto::CanonicalJSON;
-    my $text = sub { Selecto::CanonicalJSON->encode( Selecto::Domain::_expression_value( $_[0] ) ) };
+    my $text = sub {
+        Selecto::CanonicalJSON->encode(
+            Selecto::Domain::_expression_value( $_[0] ) );
+    };
     my %authored;
     $authored{ $text->($_) }++
-      for map { _conjuncts( $_->{expression} ) } @{ $domain->{v3_required_filters} // [] };
-    return grep { ( $authored{ $text->($_) } // 0 ) < 1 || !$authored{ $text->($_) }-- }
-      _conjuncts( $domain->required_predicate );
+      for map { _conjuncts( $_->{expression} ) }
+      @{ $domain->{v3_required_filters} // [] };
+    return grep {
+        ( $authored{ $text->($_) } // 0 ) < 1 || !$authored{ $text->($_) }--
+    } _conjuncts( $domain->required_predicate );
 }
 
 sub _refuse_missing_tenant {
@@ -1377,10 +1477,10 @@ sub projection_sum {
 
 sub _projection_sum_operation {
     my ( $self, $query, $column, %options ) = @_;
-    $query = Selecto::PathAliases->request( $self->{domain}, $query,
-        $self->{limits} );
-    return $self->_with_read_compilation($query,
-        sub { $self->_projection_sum_operation($query, $column, %options) })
+    $query =
+      Selecto::PathAliases->request( $self->{domain}, $query, $self->{limits} );
+    return $self->_with_read_compilation( $query,
+        sub { $self->_projection_sum_operation( $query, $column, %options ) } )
       if $self->adapter->can('_read_clock_scope_needed')
       && $self->adapter->_read_clock_scope_needed($query);
 
@@ -1412,11 +1512,12 @@ sub stream {
 
 sub _stream_operation {
     my ( $self, $query, %options ) = @_;
-    $query = Selecto::PathAliases->request( $self->{domain}, $query,
-        $self->{limits} );
-    return $self->_with_read_compilation($query,
-        sub { $self->_stream_operation($query, %options) })
-      if !$options{bounded} && $self->adapter->can('_read_clock_scope_needed')
+    $query =
+      Selecto::PathAliases->request( $self->{domain}, $query, $self->{limits} );
+    return $self->_with_read_compilation( $query,
+        sub { $self->_stream_operation( $query, %options ) } )
+      if !$options{bounded}
+      && $self->adapter->can('_read_clock_scope_needed')
       && $self->adapter->_read_clock_scope_needed($query);
 
     local $self->adapter->{_selecto_read_clock} =
@@ -1430,21 +1531,29 @@ sub _stream_operation {
     my %canonical = $self->_canonical_option(%options);
     delete $options{canonical_values};
     my $statement;
-    my $deferred = $options{bounded}
+    my $deferred =
+         $options{bounded}
       && $self->adapter->can('_read_clock_scope_needed')
-      && !defined($self->adapter->{_selecto_read_clock}{today});
+      && !defined( $self->adapter->{_selecto_read_clock}{today} );
+
     if ($deferred) {
-        local $self->adapter->{_selecto_read_clock} =
-          {timezone => $query->timezone // $self->adapter->default_timezone // 'UTC', today => '2000-01-01'};
+        local $self->adapter->{_selecto_read_clock} = {
+            timezone => $query->timezone // $self->adapter->default_timezone
+              // 'UTC',
+            today => '2000-01-01'
+        };
         $statement = $self->compile($query);
     }
     else { $statement = $self->compile($query); }
     local $self->adapter->{_selecto_stream_compile} =
       $deferred ? sub { $self->compile($query) } : undef;
     $self->assert_domain_identity;
-    my $stream = $self->_telemetry_dispatch('SELECT', sub {
-      $self->{adapter}->stream_query( $statement, %options, %canonical );
-    });
+    my $stream = $self->_telemetry_dispatch(
+        'SELECT',
+        sub {
+            $self->{adapter}->stream_query( $statement, %options, %canonical );
+        }
+    );
     $stream->{on_failure} =
       sub { Selecto::Write::Session->poison( $self, $_[0] ); };
     if ( !$collection_json
@@ -1507,7 +1616,8 @@ sub _preview_write {
         accepted_input => $accepted_input
     );
     $self->preflight_write($command);
-    Selecto::Telemetry->validated_shape('detail') if $Selecto::Telemetry::ACTIVE;
+    Selecto::Telemetry->validated_shape('detail')
+      if $Selecto::Telemetry::ACTIVE;
     return $self->{adapter}->preview_write($command)
       unless Selecto::WriteRules->has_stored_rules( $self->{domain},
         $command->operation );
@@ -1564,7 +1674,8 @@ sub _execute_write {
       $command->operation eq 'delete'
       ? ( $self->{domain}->_writes_view // {} )->{owned_delete_guards}
       : undef;
-    my $has_owned_delete_guards = ref($owned_guards) eq 'HASH' && keys %$owned_guards;
+    my $has_owned_delete_guards =
+      ref($owned_guards) eq 'HASH' && keys %$owned_guards;
 
     my $fill_fields =
       $command->operation eq 'upsert'
@@ -1572,7 +1683,7 @@ sub _execute_write {
       : undef;
     my $has_fill_upsert = ref($fill_fields) eq 'HASH'
       && grep { exists $fill_fields->{$_} && defined $command->assignments->{$_} }
-         keys %{ $command->assignments // {} };
+      keys %{ $command->assignments // {} };
 
     my $has_v3_rf = $self->_has_v3_required_filters();
 
@@ -1581,7 +1692,8 @@ sub _execute_write {
       ? ( $self->{domain}->_writes_view // {} )->{transitions}
       : undef;
     my $has_transitions = ref($transitions) eq 'HASH'
-      && grep { exists $transitions->{$_} } keys %{ $command->assignments // {} };
+      && grep { exists $transitions->{$_} }
+      keys %{ $command->assignments // {} };
 
     # This exact object was preflighted on the line above.
     return $self->_execute_governed( execute_write => $command, 1 )
@@ -1593,18 +1705,22 @@ sub _execute_write {
         $command->operation );
     return $self->_rules_transaction(
         sub {
-            my $rf_pks = $has_v3_rf
+            my $rf_pks =
+                $has_v3_rf
               ? $self->_enforce_v3_required_filters_pre($command)
               : undef;
-            my $fill_post = $has_fill_upsert
+            my $fill_post =
+                $has_fill_upsert
               ? $self->_enforce_v3_fill_upsert_guard( $command, $fill_fields )
               : undef;
-            my $final_cmd = Selecto::WriteRules->has_stored_rules( $self->{domain}, $command->operation )
+            my $final_cmd =
+              Selecto::WriteRules->has_stored_rules( $self->{domain},
+                $command->operation )
               ? Selecto::WriteRules->govern(
-                    $self, $command,
-                    input_prepared  => 1,
-                    accepted_upsert => $accepted_upsert
-                )
+                $self, $command,
+                input_prepared  => 1,
+                accepted_upsert => $accepted_upsert
+              )
               : $command;
             $self->_enforce_v3_transitions( $final_cmd, $transitions )
               if $has_transitions;
@@ -1612,7 +1728,8 @@ sub _execute_write {
               if $has_owned_delete_guards;
             my $res = $self->_execute_governed( execute_write => $final_cmd );
             $fill_post->($res) if $fill_post;
-            $self->_enforce_v3_required_filters_post( $command, $res, $rf_pks, undef )
+            $self->_enforce_v3_required_filters_post( $command, $res, $rf_pks,
+                undef )
               if $has_v3_rf && $command->operation ne 'delete';
             return $res;
         }
@@ -1635,30 +1752,52 @@ sub _enforce_v3_transitions {
     return unless @$rows;
     require Selecto::Domain::V3::Values;
     my $domain = $self->{domain};
+
     for my $row (@$rows) {
         for my $col (@cols) {
             my $cur  = $row->{$col};
             my $next = $assignments->{$col};
-            if ( blessed($next) && $next->isa('Selecto::Write::Expression') && $next->kind eq 'literal' ) {
+            if (   blessed($next)
+                && $next->isa('Selecto::Write::Expression')
+                && $next->kind eq 'literal' )
+            {
                 $next = $next->arguments->[0];
             }
             my $kind = $domain->fields->{$col} // 'string';
+
             # The value that is there already is no step.
             if ( !defined($cur) && !defined($next) ) {
                 next;
             }
-            if ( defined($cur) && defined($next) && Selecto::Domain::V3::Values::alike( $kind, $cur, $next ) ) {
+            if (   defined($cur)
+                && defined($next)
+                && Selecto::Domain::V3::Values::alike( $kind, $cur, $next ) )
+            {
                 next;
             }
             my $allowed_map = $transitions->{$col};
             my $ok          = 0;
-            if ( defined($cur) && defined($next) && ref($allowed_map) eq 'HASH' ) {
+            if (   defined($cur)
+                && defined($next)
+                && ref($allowed_map) eq 'HASH' )
+            {
                 for my $from_key ( keys %$allowed_map ) {
-                    my $from_val = Selecto::Domain::V3::Values::keyed( $kind, $from_key );
-                    if ( Selecto::Domain::V3::Values::alike( $kind, $from_val, $cur ) ) {
+                    my $from_val =
+                      Selecto::Domain::V3::Values::keyed( $kind, $from_key );
+                    if (
+                        Selecto::Domain::V3::Values::alike(
+                            $kind, $from_val, $cur
+                        )
+                      )
+                    {
                         my $targets = $allowed_map->{$from_key};
-                        if ( ref($targets) eq 'ARRAY'
-                            && grep { Selecto::Domain::V3::Values::alike( $kind, $_, $next ) } @$targets )
+                        if (
+                            ref($targets) eq 'ARRAY'
+                            && grep {
+                                Selecto::Domain::V3::Values::alike( $kind, $_,
+                                    $next )
+                            } @$targets
+                          )
                         {
                             $ok = 1;
                             last;
@@ -1678,8 +1817,13 @@ sub _enforce_v3_transitions {
 
 sub _has_v3_required_filters {
     my ($self) = @_;
-    my $v3 = $self->{domain}->can('as_document') ? $self->{domain}->as_document : undef;
-    return ( ref($v3) eq 'HASH' && ref( $v3->{required_filters} ) eq 'ARRAY' && @{ $v3->{required_filters} } ) ? 1 : 0;
+    my $v3 =
+        $self->{domain}->can('as_document')
+      ? $self->{domain}->as_document
+      : undef;
+    return ( ref($v3) eq 'HASH'
+          && ref( $v3->{required_filters} ) eq 'ARRAY'
+          && @{ $v3->{required_filters} } ) ? 1 : 0;
 }
 
 sub _v3_expr_is_simple_root {
@@ -1697,7 +1841,10 @@ sub _v3_expr_is_simple_root {
     }
     my $is_stored_root = sub {
         my ($node) = @_;
-        return 0 unless blessed($node) && $node->isa('Selecto::Expression') && $node->kind eq 'field';
+        return 0
+          unless blessed($node)
+          && $node->isa('Selecto::Expression')
+          && $node->kind eq 'field';
         my $f = $node->arguments->[0];
         return 0 if !defined($f) || ref($f) || index( $f, '.' ) >= 0;
         my $m = eval { $domain->_field_metadata_view($f) };
@@ -1705,11 +1852,11 @@ sub _v3_expr_is_simple_root {
         return 1;
     };
     if ( $kind =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/ ) {
-        return $is_stored_root->( $args->[0] )
+        return
+             $is_stored_root->( $args->[0] )
           && blessed( $args->[1] )
           && $args->[1]->isa('Selecto::Expression')
-          && $args->[1]->kind eq 'literal'
-          ? 1 : 0;
+          && $args->[1]->kind eq 'literal' ? 1 : 0;
     }
     if ( $kind eq 'is_null' || $kind eq 'not_null' ) {
         return $is_stored_root->( $args->[0] );
@@ -1729,31 +1876,34 @@ sub _enforce_v3_required_filters_pre {
     my $domain  = $self->{domain};
     $domain->_require_held_filters() if $domain->can('_require_held_filters');
     my $op = $command->operation;
-    return undef unless $op eq 'update' || $op eq 'delete';
+    return unless $op eq 'update' || $op eq 'delete';
 
     require Selecto::Domain::V3::Check;
     my $v3    = $domain->as_document;
     my $parts = Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
     my $has_complex = grep {
-        !_v3_expr_is_simple_root( $domain, Selecto::Expression->from_filter_ast($_) )
+        !_v3_expr_is_simple_root( $domain,
+            Selecto::Expression->from_filter_ast($_) )
     } @$parts;
 
-    return undef unless $adapter->can('dbh') && $adapter->dbh;
+    return unless $adapter->can('dbh') && $adapter->dbh;
     my $pks = $domain->primary_keys;
     if ( @$pks != 1 ) {
         Selecto::Error->throw(
             'unsupported_feature',
-            'complex required_filters on composite primary key writes cannot be enforced',
+'complex required_filters on composite primary key writes cannot be enforced',
             { operation => $op }
         ) if $has_complex;
-        return undef;
+        return;
     }
     my $pk = $pks->[0];
 
     my $base_pred = Selecto::QueryEnforcement::combine(
         $command->predicate,
         $command->scope_predicate,
-        defined( $command->query_enforcement ) ? $command->query_enforcement->predicate : undef,
+        defined( $command->query_enforcement )
+        ? $command->query_enforcement->predicate
+        : undef,
     );
     local $adapter->{_selecto_scopes}  = $self->{scope};
     local $adapter->{_selecto_context} = {
@@ -1761,15 +1911,17 @@ sub _enforce_v3_required_filters_pre {
         %{ $self->{context}       // {} },
         ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
     };
-    # Find target rows visible under ALL domain required_filters (including associations/exists/computed)
+
+# Find target rows visible under ALL domain required_filters (including associations/exists/computed)
     my $q_vis = Selecto::Query->new->select($pk);
     $q_vis = $q_vis->where($base_pred) if defined $base_pred;
     my $stmt_vis = do {
         local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
         $adapter->compile( $domain, $q_vis );
     };
-    my $vis_rows = [ map { $_->[0] } @{ $adapter->execute_query($stmt_vis)->{rows} // [] } ];
-    my %vis_set  = map { ( "$_" => 1 ) } @$vis_rows;
+    my $vis_rows =
+      [ map { $_->[0] } @{ $adapter->execute_query($stmt_vis)->{rows} // [] } ];
+    my %vis_set = map { ( "$_" => 1 ) } @$vis_rows;
 
     # Also find target rows matched by command without complex required_filters
     if ($has_complex) {
@@ -1780,8 +1932,9 @@ sub _enforce_v3_required_filters_pre {
             local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
             $adapter->compile( $bare_dom, $q_raw );
         };
-        my $raw_rows = [ map { $_->[0] } @{ $adapter->execute_query($stmt_raw)->{rows} // [] } ];
-        my @blocked  = grep { !$vis_set{"$_"} } @$raw_rows;
+        my $raw_rows = [ map { $_->[0] }
+              @{ $adapter->execute_query($stmt_raw)->{rows} // [] } ];
+        my @blocked = grep { !$vis_set{"$_"} } @$raw_rows;
         if (@blocked) {
             Selecto::Error->throw(
                 'write_scope_violation',
@@ -1800,18 +1953,23 @@ sub _enforce_v3_required_filters_post {
     $domain->_require_held_filters() if $domain->can('_require_held_filters');
     return unless $adapter->can('dbh') && $adapter->dbh;
     my $v3 = $domain->as_document;
-    return unless ref($v3) eq 'HASH' && ref( $v3->{required_filters} ) eq 'ARRAY' && @{ $v3->{required_filters} };
+    return
+         unless ref($v3) eq 'HASH'
+      && ref( $v3->{required_filters} ) eq 'ARRAY'
+      && @{ $v3->{required_filters} };
 
     my $pks = $domain->primary_keys;
     if ( @$pks != 1 ) {
         require Selecto::Domain::V3::Check;
-        my $v3_parts = Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
+        my $v3_parts =
+          Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
         my $has_complex = grep {
-            !_v3_expr_is_simple_root( $domain, Selecto::Expression->from_filter_ast($_) )
+            !_v3_expr_is_simple_root( $domain,
+                Selecto::Expression->from_filter_ast($_) )
         } @$v3_parts;
         Selecto::Error->throw(
             'unsupported_feature',
-            'complex required_filters on composite primary key writes cannot be enforced',
+'complex required_filters on composite primary key writes cannot be enforced',
             { operation => $command->operation }
         ) if $has_complex;
         return;
@@ -1823,7 +1981,11 @@ sub _enforce_v3_required_filters_post {
     if ( $op eq 'update' && ref($pre_pks) eq 'ARRAY' && @$pre_pks ) {
         @check_pks = @$pre_pks;
     }
-    elsif ( $res && $res->can('row') && ref( $res->row ) eq 'HASH' && defined $res->row->{$pk} ) {
+    elsif ($res
+        && $res->can('row')
+        && ref( $res->row ) eq 'HASH'
+        && defined $res->row->{$pk} )
+    {
         @check_pks = ( $res->row->{$pk} );
     }
     elsif ( defined $command->assignments->{$pk} ) {
@@ -1834,7 +1996,8 @@ sub _enforce_v3_required_filters_post {
     require Selecto::Domain::V3::Check;
     my $d = Selecto::Domain::V3::Check->_new_state($v3);
     $d->_read();
-    my $v3_parts = Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
+    my $v3_parts =
+      Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
     my @staying_asts;
 
     if ( $op eq 'update' ) {
@@ -1857,7 +2020,7 @@ sub _enforce_v3_required_filters_post {
     return unless @staying_asts;
 
     my @exprs = map { Selecto::Expression->from_filter_ast($_) } @staying_asts;
-    my $rf_pred = @exprs == 1 ? $exprs[0] : Selecto::Expression->all(@exprs);
+    my $rf_pred   = @exprs == 1 ? $exprs[0] : Selecto::Expression->all(@exprs);
     my $check_dom = $domain->with_required_predicate($rf_pred);
 
     local $adapter->{_selecto_scopes}  = $self->{scope};
@@ -1866,17 +2029,23 @@ sub _enforce_v3_required_filters_post {
         %{ $self->{context}       // {} },
         ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
     };
-    my $q = Selecto::Query->new->select($pk)->where( Selecto::Expression->in( $pk, \@check_pks ) );
+    my $q = Selecto::Query->new->select($pk)
+      ->where( Selecto::Expression->in( $pk, \@check_pks ) );
     my $stmt = do {
         local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
         $adapter->compile( $check_dom, $q );
     };
-    my $ok_rows = [ map { $_->[0] } @{ $adapter->execute_query($stmt)->{rows} // [] } ];
+    my $ok_rows =
+      [ map { $_->[0] } @{ $adapter->execute_query($stmt)->{rows} // [] } ];
     if ( scalar(@$ok_rows) < scalar(@check_pks) ) {
         Selecto::Error->throw(
             'write_scope_violation',
             'written row leaves domain required_filters',
-            { operation => $op, expected => scalar(@check_pks), matched => scalar(@$ok_rows) }
+            {
+                operation => $op,
+                expected  => scalar(@check_pks),
+                matched   => scalar(@$ok_rows)
+            }
         );
     }
     return;
@@ -1887,65 +2056,77 @@ sub _enforce_v3_required_filters_post {
 sub _guard_mismatch {
     my ($command) = @_;
     Selecto::Error->throw(
-        'cardinality_mismatch', 'write affected an unexpected number of rows',
-        { expected => $command->metadata->{expected_cardinality} // [ 'exactly', 1 ] }
+        'cardinality_mismatch',
+        'write affected an unexpected number of rows',
+        {
+            expected => $command->metadata->{expected_cardinality}
+              // [ 'exactly', 1 ]
+        }
     );
 }
 
 sub _enforce_v3_fill_upsert_guard {
     my ( $self, $command, $fill_fields ) = @_;
     my $adapter = $self->{adapter};
-    return undef unless $adapter->can('dbh') && $adapter->dbh;
-    my $dbh      = $adapter->dbh;
-    my $domain   = $self->{domain};
-    my $meta     = $command->metadata // {};
-    my $conflict = ref( $meta->{conflict_target} ) eq 'ARRAY' ? $meta->{conflict_target} : return undef;
-    return undef unless @$conflict;
+    return unless $adapter->can('dbh') && $adapter->dbh;
+    my $dbh    = $adapter->dbh;
+    my $domain = $self->{domain};
+    my $meta   = $command->metadata // {};
+    my $conflict =
+      ref( $meta->{conflict_target} ) eq 'ARRAY'
+      ? $meta->{conflict_target}
+      : return;
+    return unless @$conflict;
 
     my $assign = $command->assignments // {};
-    my @assigned_fills = grep { exists $fill_fields->{$_} && defined $assign->{$_} } sort keys %$assign;
-    return undef unless @assigned_fills;
+    my @assigned_fills =
+      grep { exists $fill_fields->{$_} && defined $assign->{$_} }
+      sort keys %$assign;
+    return unless @assigned_fills;
 
     my @where;
     my @bind;
     for my $ck (@$conflict) {
-        return undef unless exists $assign->{$ck} && defined $assign->{$ck};
+        return unless exists $assign->{$ck} && defined $assign->{$ck};
         push @where,
           $adapter->_identity_values_sql(
             $adapter->_sql_name($ck),
             [ $assign->{$ck} ],
-            \@bind,
-            $adapter->_exact_identity_compare,
+            \@bind, $adapter->_exact_identity_compare,
           );
     }
-    my $dom_scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
+    my $dom_scopes  = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
     my %in_conflict = map { $_ => 1 } @$conflict;
     for my $sname ( sort keys %$dom_scopes ) {
         my $scol = $dom_scopes->{$sname};
         next if $in_conflict{$scol};
-        my $sval = exists( $assign->{$scol} ) ? $assign->{$scol} : ( $self->{scope} // {} )->{$sname};
+        my $sval =
+          exists( $assign->{$scol} )
+          ? $assign->{$scol}
+          : ( $self->{scope} // {} )->{$sname};
         next unless defined $sval;
         push @where,
           $adapter->_identity_values_sql(
             $adapter->_sql_name($scol),
-            [$sval],
-            \@bind,
-            $adapter->_exact_identity_compare,
+            [$sval], \@bind, $adapter->_exact_identity_compare,
           );
     }
 
-    my $tbl_sql  = $adapter->_relation_sql( undef, $domain->table );
-    my $sel_sql  = join( ', ', map { $adapter->_sql_name($_) } @assigned_fills );
-    my $w_sql    = join( ' AND ', @where );
-    my $existing = $dbh->selectrow_arrayref( "SELECT $sel_sql FROM $tbl_sql WHERE $w_sql LIMIT 1", {}, @bind );
-    return undef unless $existing;
+    my $tbl_sql = $adapter->_relation_sql( undef, $domain->table );
+    my $sel_sql = join( ', ', map { $adapter->_sql_name($_) } @assigned_fills );
+    my $w_sql   = join( ' AND ', @where );
+    my $existing = $dbh->selectrow_arrayref(
+        "SELECT $sel_sql FROM $tbl_sql WHERE $w_sql LIMIT 1",
+        {}, @bind );
+    return unless $existing;
 
     my @to_fill;
     for my $i ( 0 .. $#assigned_fills ) {
         my $col   = $assigned_fills[$i];
         my $cur   = $existing->[$i];
         my $in    = $assign->{$col};
-        my $wonly = Selecto::Domain::V3::Decode::is_bool( $fill_fields->{$col}{write_only} )
+        my $wonly = Selecto::Domain::V3::Decode::is_bool(
+            $fill_fields->{$col}{write_only} )
           && ${ $fill_fields->{$col}{write_only} };
         if ( defined $cur ) {
             _guard_mismatch($command) if $wonly || "$cur" ne "$in";
@@ -1955,13 +2136,15 @@ sub _enforce_v3_fill_upsert_guard {
         }
     }
 
-    return undef unless @to_fill;
+    return unless @to_fill;
     return sub {
         my @sets;
         my @ubind;
         for my $pair (@to_fill) {
             push @ubind, $pair->[1];
-            push @sets,  $adapter->_sql_name( $pair->[0] ) . ' = ' . $adapter->placeholder( scalar @ubind );
+            push @sets,
+              $adapter->_sql_name( $pair->[0] ) . ' = '
+              . $adapter->placeholder( scalar @ubind );
         }
         my @uwhere;
         for my $ck (@$conflict) {
@@ -1969,28 +2152,31 @@ sub _enforce_v3_fill_upsert_guard {
               $adapter->_identity_values_sql(
                 $adapter->_sql_name($ck),
                 [ $assign->{$ck} ],
-                \@ubind,
-                $adapter->_exact_identity_compare,
+                \@ubind, $adapter->_exact_identity_compare,
               );
         }
         for my $sname ( sort keys %$dom_scopes ) {
             my $scol = $dom_scopes->{$sname};
             next if $in_conflict{$scol};
-            my $sval = exists( $assign->{$scol} ) ? $assign->{$scol} : ( $self->{scope} // {} )->{$sname};
+            my $sval =
+              exists( $assign->{$scol} )
+              ? $assign->{$scol}
+              : ( $self->{scope} // {} )->{$sname};
             next unless defined $sval;
             push @uwhere,
               $adapter->_identity_values_sql(
                 $adapter->_sql_name($scol),
-                [$sval],
-                \@ubind,
-                $adapter->_exact_identity_compare,
+                [$sval], \@ubind, $adapter->_exact_identity_compare,
               );
         }
         for my $pair (@to_fill) {
             push @uwhere, $adapter->_sql_name( $pair->[0] ) . ' IS NULL';
         }
         $dbh->do(
-            "UPDATE $tbl_sql SET " . join( ', ', @sets ) . ' WHERE ' . join( ' AND ', @uwhere ),
+            "UPDATE $tbl_sql SET "
+              . join( ', ', @sets )
+              . ' WHERE '
+              . join( ' AND ', @uwhere ),
             {}, @ubind
         );
     };
@@ -2000,9 +2186,9 @@ sub _enforce_v3_owned_delete_guards {
     my ( $self, $command, $guards ) = @_;
     my $adapter = $self->{adapter};
     return unless $adapter->can('dbh') && $adapter->dbh;
-    my $dbh    = $adapter->dbh;
-    my $domain = $self->{domain};
-    my $pks    = $domain->primary_keys;
+    my $dbh        = $adapter->dbh;
+    my $domain     = $self->{domain};
+    my $pks        = $domain->primary_keys;
     my $dom_scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
 
     # Select PK columns + all declared scope columns of the parent domain
@@ -2017,7 +2203,9 @@ sub _enforce_v3_owned_delete_guards {
     my $pred = Selecto::QueryEnforcement::combine(
         $command->predicate,
         $command->scope_predicate,
-        defined( $command->query_enforcement ) ? $command->query_enforcement->predicate : undef,
+        defined( $command->query_enforcement )
+        ? $command->query_enforcement->predicate
+        : undef,
     );
     my $q = Selecto::Query->new->select(@select_cols);
     $q = $q->where($pred) if defined $pred;
@@ -2031,13 +2219,14 @@ sub _enforce_v3_owned_delete_guards {
         local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
         $adapter->compile( $domain, $q );
     };
-    my $parent_rows = $dbh->selectall_arrayref( $stmt->sql, {}, @{ $stmt->params } );
+    my $parent_rows =
+      $dbh->selectall_arrayref( $stmt->sql, {}, @{ $stmt->params } );
     return unless $parent_rows && @$parent_rows;
 
-    # Phase 1: check EVERY owned association across ALL rows BEFORE deleting any child row.
-    # Held rows are matched by `on` key alone (any tenant, any scope, any `where`);
-    # if any held row exists that the caller cannot delete or is outside caller scopes / `where`,
-    # refuse the parent delete.
+# Phase 1: check EVERY owned association across ALL rows BEFORE deleting any child row.
+# Held rows are matched by `on` key alone (any tenant, any scope, any `where`);
+# if any held row exists that the caller cannot delete or is outside caller scopes / `where`,
+# refuse the parent delete.
     my @pending_deletes;
     my %pk_set = map { ( $_ => 1 ) } @$pks;
     for my $aname ( sort keys %$guards ) {
@@ -2047,18 +2236,23 @@ sub _enforce_v3_owned_delete_guards {
         my @child_cols   = map { $on->{$_} } @parent_cols;
         my $child_scopes = ref( $g->{scopes} ) eq 'HASH' ? $g->{scopes} : {};
         my %on_p_seen    = map { ( $_ => 1 ) } @parent_cols;
-        # Domain v3: when a shared scope column is part of the parent's composite primary_key,
-        # the scope counts as matched in the owner key (so another tenant's row with the same
-        # local id does not share this parent's primary key).
+
+# Domain v3: when a shared scope column is part of the parent's composite primary_key,
+# the scope counts as matched in the owner key (so another tenant's row with the same
+# local id does not share this parent's primary key).
         for my $sname ( sort keys %$child_scopes ) {
             my $p_col = $dom_scopes->{$sname};
             my $c_col = $child_scopes->{$sname};
-            next unless defined($p_col) && defined($c_col) && $pk_set{$p_col} && !$on_p_seen{$p_col};
+            next
+              unless defined($p_col)
+              && defined($c_col)
+              && $pk_set{$p_col}
+              && !$on_p_seen{$p_col};
             push @parent_cols, $p_col;
             push @child_cols,  $c_col;
             $on_p_seen{$p_col} = 1;
         }
-        my $tbl_sql      = $adapter->_relation_sql( undef, $g->{source_table} );
+        my $tbl_sql = $adapter->_relation_sql( undef, $g->{source_table} );
 
         for my $prow (@$parent_rows) {
             my @key_bind;
@@ -2070,16 +2264,15 @@ sub _enforce_v3_owned_delete_guards {
                   $adapter->_identity_values_sql(
                     $adapter->_sql_name( $child_cols[$i] ),
                     [ $prow->[$idx] ],
-                    \@key_bind,
-                    $adapter->_exact_identity_compare,
+                    \@key_bind, $adapter->_exact_identity_compare,
                   );
             }
             next unless @key_conds;
 
             my $key_where = join( ' AND ', @key_conds );
             my ($held_total) = $dbh->selectrow_array(
-                "SELECT COUNT(*) FROM $tbl_sql WHERE $key_where", {}, @key_bind
-            );
+                "SELECT COUNT(*) FROM $tbl_sql WHERE $key_where",
+                {}, @key_bind );
             next unless $held_total && $held_total > 0;
 
             if ( !$g->{can_delete} ) {
@@ -2096,44 +2289,46 @@ sub _enforce_v3_owned_delete_guards {
                 my $c_col = $child_scopes->{$sname};
                 my $sval;
                 my $has_val = 0;
-                my $p_col = $dom_scopes->{$sname};
+                my $p_col   = $dom_scopes->{$sname};
                 if ( defined($p_col) && exists $col_idx{$p_col} ) {
                     $sval    = $prow->[ $col_idx{$p_col} ];
                     $has_val = defined $sval;
                 }
-                elsif ( ref( $self->{scope} ) eq 'HASH' && defined( $self->{scope}{$sname} ) ) {
+                elsif ( ref( $self->{scope} ) eq 'HASH'
+                    && defined( $self->{scope}{$sname} ) )
+                {
                     $sval    = $self->{scope}{$sname};
                     $has_val = 1;
                 }
-                elsif ( ref( $self->{write_context} ) eq 'HASH' && defined( $self->{write_context}{$c_col} ) ) {
+                elsif ( ref( $self->{write_context} ) eq 'HASH'
+                    && defined( $self->{write_context}{$c_col} ) )
+                {
                     $sval    = $self->{write_context}{$c_col};
                     $has_val = 1;
                 }
                 Selecto::Error->throw(
                     'missing_tenant_scope',
-                    "owned child delete requires trusted $sname scope for $aname",
+"owned child delete requires trusted $sname scope for $aname",
                     { association => $aname, scope => $sname, field => $c_col }
                 ) unless $has_val;
                 push @adm_conds,
                   $adapter->_identity_values_sql(
                     $adapter->_sql_name($c_col),
-                    [$sval],
-                    \@adm_bind,
-                    $adapter->_exact_identity_compare,
+                    [$sval], \@adm_bind, $adapter->_exact_identity_compare,
                   );
             }
 
             if ( ref( $g->{v3_where} ) eq 'ARRAY' && @{ $g->{v3_where} } ) {
-                my ( $w_only, $w_corr ) = $adapter->_compile_v3_assoc_where(
-                    $domain, $g->{v3_where}, $g->{source_table}, undef, \@adm_bind
-                );
+                my ( $w_only, $w_corr ) =
+                  $adapter->_compile_v3_assoc_where( $domain, $g->{v3_where},
+                    $g->{source_table}, undef, \@adm_bind );
                 push @adm_conds, @$w_only, @$w_corr;
             }
 
             my $adm_where = join( ' AND ', @adm_conds );
             my ($admitted) = $dbh->selectrow_array(
-                "SELECT COUNT(*) FROM $tbl_sql WHERE $adm_where", {}, @adm_bind
-            );
+                "SELECT COUNT(*) FROM $tbl_sql WHERE $adm_where",
+                {}, @adm_bind );
             if ( ( $admitted // 0 ) < $held_total ) {
                 Selecto::Error->throw(
                     'owned_children_prevent_delete',
@@ -2142,11 +2337,12 @@ sub _enforce_v3_owned_delete_guards {
                 );
             }
 
-            push @pending_deletes, [ "DELETE FROM $tbl_sql WHERE $adm_where", \@adm_bind ];
+            push @pending_deletes,
+              [ "DELETE FROM $tbl_sql WHERE $adm_where", \@adm_bind ];
         }
     }
 
-    # Phase 2: all owned associations admitted every held child row; cascade-delete them now.
+# Phase 2: all owned associations admitted every held child row; cascade-delete them now.
     for my $del (@pending_deletes) {
         $dbh->do( $del->[0], {}, @{ $del->[1] } );
     }
@@ -2161,26 +2357,39 @@ sub _execute_governed {
     $self->_ensure_write_context;
     $self->preflight_write($subject)
       unless $preflighted || $method eq 'execute_transaction';
-    Selecto::Telemetry->validated_shape('detail') if $Selecto::Telemetry::ACTIVE;
+    Selecto::Telemetry->validated_shape('detail')
+      if $Selecto::Telemetry::ACTIVE;
     local $self->{adapter}{_selecto_scopes}  = $self->{scope};
     local $self->{adapter}{_selecto_context} = {
         %{ $self->{write_context} // {} },
         %{ $self->{context}       // {} },
         ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
     };
-    return $self->{adapter}->$method($subject, Selecto::Write::Authorization->_issue($subject))
-        unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
-    my $op = eval { uc($subject->operation) } // 'OTHER';
-    return $self->_telemetry_dispatch($op, sub {
-        $self->{adapter}->$method($subject, Selecto::Write::Authorization->_issue($subject));
-    });
+    return $self->{adapter}
+      ->$method( $subject, Selecto::Write::Authorization->_issue($subject) )
+      unless $self->{telemetry} || $Selecto::Telemetry::SCOPE;
+    my $op = eval { uc( $subject->operation ) } // 'OTHER';
+    return $self->_telemetry_dispatch(
+        $op,
+        sub {
+            $self->{adapter}->$method( $subject,
+                Selecto::Write::Authorization->_issue($subject) );
+        }
+    );
 }
 
 # Capability discovery belongs to real dispatch, not adapter-neutral domain
 # governance/portable compilation. Admit the write before invoking a provider.
 sub preflight_write {
-    return Selecto::DieScope::selecto(\&preflight_write, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
+    return Selecto::DieScope::selecto(
+        \&preflight_write,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
     my ( $self, $write ) = @_;
     return Selecto::Write::Capabilities->preflight( $self->{adapter}, $write );
 }
@@ -2267,7 +2476,8 @@ sub _batch_engines {
           unless refaddr( $engine->{adapter} ) == refaddr( $self->{adapter} );
         Selecto::Error->throw( 'tenant_mismatch',
             'batch engines must agree on trusted write context' )
-          unless $_JSON_CANONICAL->encode( $engine->{write_context} ) eq $context;
+          unless $_JSON_CANONICAL->encode( $engine->{write_context} ) eq
+          $context;
     }
     return [@$engines];
 }
@@ -2298,7 +2508,8 @@ sub _execute_batch {
     my @owned_deletes;
     for my $i ( 0 .. $#commands ) {
         next unless $commands[$i]->operation eq 'delete';
-        my $g = ( $engines->[$i]->domain->_writes_view // {} )->{owned_delete_guards};
+        my $g =
+          ( $engines->[$i]->domain->_writes_view // {} )->{owned_delete_guards};
         push @owned_deletes, [ $i, $g ] if ref($g) eq 'HASH' && keys %$g;
     }
     my $has_stored = grep {
@@ -2312,7 +2523,8 @@ sub _execute_batch {
             sub {
                 for my $od (@owned_deletes) {
                     my ( $i, $g ) = @$od;
-                    $engines->[$i]->_enforce_v3_owned_delete_guards( $commands[$i], $g );
+                    $engines->[$i]
+                      ->_enforce_v3_owned_delete_guards( $commands[$i], $g );
                 }
                 return $self->_execute_governed( execute_batch => $prepared );
             }
@@ -2348,7 +2560,8 @@ sub _execute_batch {
             ) if $protected_insert && $other_delta;
             for my $od (@owned_deletes) {
                 my ( $i, $g ) = @$od;
-                $engines->[$i]->_enforce_v3_owned_delete_guards( $commands[$i], $g );
+                $engines->[$i]
+                  ->_enforce_v3_owned_delete_guards( $commands[$i], $g );
             }
             my $admitted = Selecto::WriteRules->_with_stored_failure_deferral(
                 sub {
@@ -2419,7 +2632,9 @@ sub _execute_graph {
       && Selecto::Write::Graph::_is_update_delta($graph)
       && !$root->{reference_only}
       && $root->{command}->operation eq 'update'
-      && !Selecto::WriteRules->has_stored_rules( $self->{domain}, 'update' ) ? {} : undef;
+      && !Selecto::WriteRules->has_stored_rules( $self->{domain}, 'update' )
+      ? {}
+      : undef;
     my $has_v3_rf = $self->_has_v3_required_filters();
     my @transition_nodes;
     for my $n ( @{ $prepared->{nodes} // [] } ) {
@@ -2427,7 +2642,9 @@ sub _execute_graph {
         my $ctx   = $contexts->{ $n->{id} } or next;
         my $trans = ( $ctx->{writes} // {} )->{transitions};
         next unless ref($trans) eq 'HASH' && keys %$trans;
-        next unless grep { exists $trans->{$_} } keys %{ $n->{command}->assignments // {} };
+        next
+          unless grep { exists $trans->{$_} }
+          keys %{ $n->{command}->assignments // {} };
         push @transition_nodes, [ $n, $ctx, $trans ];
     }
     my %written_child_tables;
@@ -2439,25 +2656,31 @@ sub _execute_graph {
             $written_child_tables{$sn} = 1 if defined $sn && $sn ne '';
         }
         for my $os ( @{ $prepared->{owned_sets} // [] } ) {
-            my $rels = ( $self->{domain}->_writes_view // {} )->{relationships} // {};
+            my $rels = ( $self->{domain}->_writes_view // {} )->{relationships}
+              // {};
             my $rspec = $rels->{ $os->{relationship} };
             $written_child_tables{ $rspec->{schema} } = 1
               if ref($rspec) eq 'HASH' && defined $rspec->{schema};
         }
     }
     my $work = sub {
-        my $rf_pks = $has_v3_rf
+        my $rf_pks =
+            $has_v3_rf
           ? $self->_enforce_v3_required_filters_pre( $root->{command} )
           : undef;
         $self->adapter->_protect_collection_candidates
-            if $prepared->{_requires_collection_flags} && $self->adapter->can('_protect_collection_candidates');
+          if $prepared->{_requires_collection_flags}
+          && $self->adapter->can('_protect_collection_candidates');
         $prepared =
           Selecto::WriteRules->admit_graph( $self, $prepared, $contexts,
             delta_root => $delta_root )
           if $prepared->{_requires_rules};
         for my $tn (@transition_nodes) {
             my ( $n, $ctx, $trans ) = @$tn;
-            my $eng = $n->{id} eq $root->{id} ? $self : $self->_graph_engine( $ctx->{domain} );
+            my $eng =
+                $n->{id} eq $root->{id}
+              ? $self
+              : $self->_graph_engine( $ctx->{domain} );
             $eng->_enforce_v3_transitions( $n->{command}, $trans );
         }
         my $result = $self->_execute_governed( execute_graph => $prepared );
@@ -2465,8 +2688,10 @@ sub _execute_graph {
             $root->{id}, $delta_root, $result )
           if $delta_root;
         if ( $has_v3_rf && $root->{command}->operation ne 'delete' ) {
-            my $root_res = $result && $result->can('node') ? $result->node( $root->{id} ) : undef;
-            $self->_enforce_v3_required_filters_post( $root->{command}, $root_res, $rf_pks, \%written_child_tables );
+            my $root_res = $result
+              && $result->can('node') ? $result->node( $root->{id} ) : undef;
+            $self->_enforce_v3_required_filters_post( $root->{command},
+                $root_res, $rf_pks, \%written_child_tables );
         }
         return $result;
     };
@@ -2477,7 +2702,9 @@ sub _execute_graph {
     return Selecto::DataRules->_with_proof_budget(
         sub {
             return $self->_rules_transaction($work)
-              if $prepared->{_requires_rules} || $has_v3_rf || @transition_nodes;
+              if $prepared->{_requires_rules}
+              || $has_v3_rf
+              || @transition_nodes;
             return $work->();
         },
         accepted_work => \@accepted,
@@ -2515,7 +2742,7 @@ sub _prepare_graph {
         else                      { delete $metadata->{returning} }
         $node->{command} = $node->{command}->with_metadata($metadata);
     }
-    my %submitted = map { $_->{id} => $_->{command} } @nodes;
+    my %submitted         = map { $_->{id} => $_->{command} } @nodes;
     my $relationship_work = Selecto::OperationBudget->new(
         limits => $self->{limits},
         code   => 'invalid_write_graph'
@@ -2547,13 +2774,14 @@ sub _prepare_graph {
     my $tenants =
       $self->_trusted_tenant_sets( $self->_host_required_predicate );
     my $govern = sub {
-        my ($node) = @_;
+        my ($node)   = @_;
         my $bindings = $node->{bindings};
-        my %limits = map { ( Scalar::Util::refaddr($_) => $_ ) }
+        my %limits   = map { ( Scalar::Util::refaddr($_) => $_ ) }
           grep { defined }
           map  { exists $contexts{$_} ? $contexts{$_}{limit} : undef }
           map  { $_->{from} } @$bindings;
-        my $limit = @$bindings
+        my $limit =
+          @$bindings
           ? Selecto::QueryEnforcement::combine( @limits{ sort keys %limits } )
           : _command_limit( $submitted{ $node->{id} } );
         local $self->{_graph_limit} = @$bindings ? $limit : undef;
@@ -2580,12 +2808,15 @@ sub _prepare_graph {
             input          => $rule_inputs{ $node->{id} },
             accepted_input => $accepted_inputs->{ $node->{id} }
         );
-        next if refaddr($normalized) == refaddr($node->{command});
+        next if refaddr($normalized) == refaddr( $node->{command} );
+
         # Rebuild from submitted scope, not previously derived pre-image guards.
-        $node->{command} = $submitted{$node->{id}}->with_assignments($normalized->assignments);
-        if ($node->{id} eq $nodes[0]{id}) {
+        $node->{command} = $submitted{ $node->{id} }
+          ->with_assignments( $normalized->assignments );
+        if ( $node->{id} eq $nodes[0]{id} ) {
             $node->{command} = $self->_govern_graph_root($node);
-        } else {
+        }
+        else {
             $govern->($node);
         }
     }
@@ -2611,7 +2842,8 @@ sub _prepare_graph {
         } @nodes
     );
     $prepared->{_requires_collection_flags} = scalar grep {
-        Selecto::Write::Policy->has_collection_flags($contexts{$_}{relationships})
+        Selecto::Write::Policy->has_collection_flags(
+            $contexts{$_}{relationships} )
     } keys %contexts;
     $prepared->{_requires_rules} ||= $prepared->{_requires_collection_flags};
     for my $set ( @{ $graph->owned_sets } ) {
@@ -2630,17 +2862,23 @@ sub _check_row_bounds {
     my %group;
     for my $node (@$nodes) {
         my $from = ( $node->{bindings}[0] // next )->{from};
-        push @{ $group{$from}{$_} }, { operation => $node->{command}->operation }
+        push @{ $group{$from}{$_} },
+          { operation => $node->{command}->operation }
           for @{ $contexts->{ $node->{id} }{through} // [] };
     }
-    my %all = map { ( "$_->{parent}/$_->{relationship}" => 1 ) } @{ $sets // [] };
+    my %all =
+      map { ( "$_->{parent}/$_->{relationship}" => 1 ) } @{ $sets // [] };
     for my $from ( sort keys %group ) {
         for my $name ( sort keys %{ $group{$from} } ) {
             Selecto::Write::Limits->check_row_bounds(
                 $contexts->{$from}{relationships}{$name},
                 $group{$from}{$name},
-                $all{"$from/$name"} || ( $contexts->{$from}{operation} // '' ) eq 'insert',
-                sub { Selecto::Error->throw( 'invalid_graph', $_[0], { relationship => $name, %{ $_[1] // {} } } ) }
+                $all{"$from/$name"}
+                  || ( $contexts->{$from}{operation} // '' ) eq 'insert',
+                sub {
+                    Selecto::Error->throw( 'invalid_graph', $_[0],
+                        { relationship => $name, %{ $_[1] // {} } } );
+                }
             );
         }
     }
@@ -2656,10 +2894,11 @@ sub _return_checked_keys {
     my %owned_identities;
     for my $set ( @{ $graph->{_governed_owned_sets} // [] } ) {
         for my $nid ( @{ $set->{nodes} // [] } ) {
-            $owned_identities{$nid}{$_} = 1 for @{ $set->{identity_fields} // [] };
+            $owned_identities{$nid}{$_} = 1
+              for @{ $set->{identity_fields} // [] };
         }
     }
-    my $add   = sub {
+    my $add = sub {
         my ( $node, @fields ) = @_;
         my $metadata = $node->{command}->metadata;
         my %returned = map { ( $_ => 1 ) } @{ $metadata->{returning} // [] };
@@ -2671,7 +2910,8 @@ sub _return_checked_keys {
         $node->{command} = $node->{command}->with_metadata($metadata);
     };
     for my $node ( @{ $graph->{nodes} } ) {
-        next if $node->{reference_only} || $node->{command}->operation eq 'delete';
+        next
+          if $node->{reference_only} || $node->{command}->operation eq 'delete';
         $add->( $node, @{ $contexts->{ $node->{id} }{domain}->primary_keys } )
           if Selecto::SQL::_checks_association($node);
     }
@@ -2680,9 +2920,14 @@ sub _return_checked_keys {
           for Selecto::Write::ParentTenant->of( $node->{command} );
     }
     for my $set ( @{ $graph->{_governed_owned_sets} } ) {
-        $add->( $nodes{ $set->{parent} }, map { $_->{key} } @{ $set->{limits}{comparisons} } )
-          if $set->{limits} && @{ $set->{limits}{comparisons} };
-        $add->( $nodes{ $set->{parent} }, map { $_->{key} } @{ $set->{tenants} } );
+        $add->(
+            $nodes{ $set->{parent} },
+            map { $_->{key} } @{ $set->{limits}{comparisons} }
+        ) if $set->{limits} && @{ $set->{limits}{comparisons} };
+        $add->(
+            $nodes{ $set->{parent} },
+            map { $_->{key} } @{ $set->{tenants} }
+        );
     }
     return;
 }
@@ -2734,7 +2979,8 @@ sub _govern_owned_sets {
         Selecto::Error->throw( 'write_operation_not_enabled',
             'relationship does not grant owned sync cleanup' )
           unless $policy->{owned_sync}
-          || ( $set->{reject_missing} && ( $edge->{omission} // '' ) eq 'reject_missing' );
+          || ( $set->{reject_missing}
+            && ( $edge->{omission} // '' ) eq 'reject_missing' );
         my $child      = _native_relationship_domain( $edge->{domain} );
         my $parent_key = $edge->{parent_key} // $parent->{primary_key};
         my $child_key  = $edge->{child_key}  // $edge->{foreign_key};
@@ -2821,18 +3067,22 @@ sub _govern_owned_sets {
         # necessary ownership condition survives alongside that later binding.
         # A tenant ownership key instead receives Scope's trusted equality.
         my $child_scope = $child->_write_limit_scope;
+
         # A row that the association leaves out is not in the set.
-        my $limits = $self->_association_limits( $parent->{domain},
+        my $limits =
+          $self->_association_limits( $parent->{domain},
             $set->{relationship}, $child, $parent_key, $child_key,
             owned_set => $set->{relationship} );
         my $ownership_scope = Selecto::QueryEnforcement::combine(
             (
-                $child_scope && $child_scope->{field} eq $child_key
-                ? undef
+                $child_scope && $child_scope->{field} eq $child_key ? undef
                 : Selecto::Expression->not_null($child_key)
             ),
-            $limits ? _stored_limits( $limits, owned_set => $set->{relationship} ) : undef
+            $limits
+            ? _stored_limits( $limits, owned_set => $set->{relationship} )
+            : undef
         );
+
         # The parent row and the kept rows choose what is deleted, so the
         # child's require_filter and its limit of one row do not apply.
         my $cleanup = $child_engine->_governed_write(
@@ -2844,11 +3094,10 @@ sub _govern_owned_sets {
             ),
             _owned_set => 1
         );
-        ($cleanup) =
-          $self->_confine_child_tenants( $cleanup,
-            $self->_graph_tenant_sets($tenants), $child,
-            owned_set => $set->{relationship} )
-          unless $child_scope;
+        ($cleanup) = $self->_confine_child_tenants(
+            $cleanup, $self->_graph_tenant_sets($tenants),
+            $child,   owned_set => $set->{relationship}
+        ) unless $child_scope;
         $child_engine->_require_write_tenant( $cleanup, undef,
             owned_set => $set->{relationship} );
         $child_engine->_child_tenant_held( $cleanup, [$parent],
@@ -2927,10 +3176,13 @@ sub _prepare_write_command {
         for my $field ( keys %$prep_assign ) {
             my $is_new = !exists( $gov_assign->{$field} );
             next unless $is_new || exists( $cmd_assign->{$field} );
-            if ( $is_new
+            if (
+                $is_new
                 || Selecto::WriteRules::_changed(
-                    $prep_assign->{$field}, $gov_assign->{$field}
-                ) )
+                    $prep_assign->{$field},
+                    $gov_assign->{$field}
+                )
+              )
             {
                 $cmd_assign->{$field} = $prep_assign->{$field};
                 $changed = 1;
@@ -2938,13 +3190,13 @@ sub _prepare_write_command {
         }
         if ($changed) {
             $command = $command->with_assignments(
-                $self->{domain}->normalize_write_assignments($cmd_assign)
-            );
+                $self->{domain}->normalize_write_assignments($cmd_assign) );
             $self->governed_write($command);
         }
     }
     my @pending =
-      Selecto::WriteRules->stored_stages( $self->{domain}, $command->operation );
+      Selecto::WriteRules->stored_stages( $self->{domain},
+        $command->operation );
     return Selecto::WriteRules->stamp_write_command(
         $self, $command,
         pending_stages => \@pending,
@@ -3018,15 +3270,19 @@ sub _post_image_scope {
 sub _staying_conditions {
     my ( $self, $command, $bound, @required ) = @_;
     my %tenant = map { ( $_ => 1 ) } @{
-        _root_tenant_fields( $self->{domain}->tenant_field,
-            $self->{domain}->_write_limit_scope )
+        _root_tenant_fields(
+            $self->{domain}->tenant_field,
+            $self->{domain}->_write_limit_scope
+        )
     };
     my ( @staying, @other );
     for my $condition (
         Selecto::SQL::_top_conjuncts( grep { defined } @required ) )
     {
         my @fields = Selecto::Expression->field_references($condition);
-        if ( grep { $tenant{$_} } @fields ) { push @staying, $condition }
+        if ( grep { $tenant{$_} } @fields ) {
+            push @staying, $condition;
+        }
         else { push @other, [ $condition, @fields ] }
     }
     return @staying unless @other && $command->operation eq 'update';
@@ -3037,13 +3293,19 @@ sub _staying_conditions {
     my $checked  = $adapter->can('_checks_written_rows')
       && $adapter->_checks_written_rows;
 
-    # Domain v3 exact may_leave semantics (fa7b864):
-    # A required filter entry is lifted ONLY if the write sets a field named in
-    # may_leave outside an exists, AND sets no other field of the filter not in may_leave.
-    my $v3_doc = $self->{domain}->can('as_document') ? $self->{domain}->as_document : undef;
-    if ( ref($v3_doc) eq 'HASH' && ref( $v3_doc->{required_filters} ) eq 'ARRAY' && @{ $v3_doc->{required_filters} } ) {
+# Domain v3 exact may_leave semantics (fa7b864):
+# A required filter entry is lifted ONLY if the write sets a field named in
+# may_leave outside an exists, AND sets no other field of the filter not in may_leave.
+    my $v3_doc =
+        $self->{domain}->can('as_document')
+      ? $self->{domain}->as_document
+      : undef;
+    if (   ref($v3_doc) eq 'HASH'
+        && ref( $v3_doc->{required_filters} ) eq 'ARRAY'
+        && @{ $v3_doc->{required_filters} } )
+    {
         require Selecto::Domain::V3::Check;
-        my $d     = Selecto::Domain::V3::Check->_new_state($v3_doc);
+        my $d = Selecto::Domain::V3::Check->_new_state($v3_doc);
         $d->_read();
         my $sets = $d->_given_by(undef);
         push @{ $sets->{source} }, sort keys %assigned;
@@ -3051,11 +3313,11 @@ sub _staying_conditions {
             $sets->{$_} = ['*'] for keys %{ $self->{_v3_written_tables} };
         }
         my @leaves = sort keys %$may_leave;
-        my $v3_parts = Selecto::Domain::V3::Check::_apart( $v3_doc->{required_filters} );
+        my $v3_parts =
+          Selecto::Domain::V3::Check::_apart( $v3_doc->{required_filters} );
         my %dom_lifted;
-        my @dom_exprs = map {
-            Selecto::Expression->from_filter_ast($_)
-        } @$v3_parts;
+        my @dom_exprs =
+          map { Selecto::Expression->from_filter_ast($_) } @$v3_parts;
         my $cjson = Cpanel::JSON::XS->new->canonical(1)->allow_nonref(1);
         for my $i ( 0 .. $#$v3_parts ) {
             if ( $d->_lifted( $v3_parts->[$i], \@leaves, $sets ) ) {
@@ -3069,6 +3331,7 @@ sub _staying_conditions {
             if ( defined($ck) && $dom_lifted{$ck} ) {
                 next;
             }
+
             # Non-domain host predicates fall back to simple may_leave check
             my $is_dom_filter = grep {
                 my $ek = eval { $cjson->encode( $_->to_hash ) };
@@ -3078,10 +3341,14 @@ sub _staying_conditions {
                 next if @fields && !grep { !$may_leave->{$_} } @fields;
             }
             my $touches = $checked
-              || grep { $assigned{$_} || $d->_sets( $sets, 'source', $_ ) } @fields;
+              || grep { $assigned{$_} || $d->_sets( $sets, 'source', $_ ) }
+              @fields;
+
             # Also check if any exists in condition touches a written table
             if ( !$touches ) {
-                for my $ap ( Selecto::Expression->association_references($condition) ) {
+                for my $ap (
+                    Selecto::Expression->association_references($condition) )
+                {
                     $touches = 1 if $d->_sets( $sets, 'source', "$ap." );
                 }
             }
@@ -3103,15 +3370,15 @@ sub _staying_conditions {
 sub _added_scope {
     my ( $self, $command ) = @_;
     my $compiled = Selecto::Write::Compiled->of($command) or return [];
-    my %own = map { ( refaddr($_) => 1 ) } @{ $compiled->{filters} };
+    my %own      = map { ( refaddr($_) => 1 ) } @{ $compiled->{filters} };
     return [
         map {
             $command->operation eq 'update'
               ? Selecto::QueryEnforcement::filter_as_read( $self->{domain},
                 $self->{adapter}, $_ )
               : $_
-          }
-          grep { !$own{ refaddr($_) } }
+        }
+        grep { !$own{ refaddr($_) } }
           Selecto::SQL::_top_conjuncts( $command->scope_predicate )
     ];
 }
@@ -3120,7 +3387,8 @@ sub _added_scope {
 # of one says nothing.
 sub _without_governed_metadata {
     my ($command) = @_;
-    return $command unless grep { /\A__selecto_/ } keys %{ $command->{metadata} };
+    return $command
+      unless grep { /\A__selecto_/ } keys %{ $command->{metadata} };
     my $metadata = $command->metadata;
     delete @{$metadata}{ grep { /\A__selecto_/ } keys %$metadata };
     return $command->with_metadata($metadata);
@@ -3136,7 +3404,8 @@ sub _require_compiled_tenant {
     my $tenant   = $compiled->{tenant} // return;
     my $domain   = $self->{domain};
     %where = ( relation => $command->relation, %where );
-    my @held = defined( $self->{scope}{tenant} )
+    my @held =
+      defined( $self->{scope}{tenant} )
       ? [ $self->{scope}{tenant} ]
       : grep { defined } map {
         _pin_set(
@@ -3145,9 +3414,8 @@ sub _require_compiled_tenant {
             ),
             $_
         )
-      } $domain->tenant_field // @{
-        _root_tenant_fields( undef, $domain->_write_limit_scope )
-      };
+      } $domain->tenant_field
+      // @{ _root_tenant_fields( undef, $domain->_write_limit_scope ) };
     Selecto::Error->throw(
         'missing_tenant_scope',
         'the command was compiled for a tenant, and this engine has none: run'
@@ -3162,12 +3430,21 @@ sub _require_compiled_tenant {
 }
 
 sub governed_write {
-    return Selecto::DieScope::selecto(\&governed_write, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
-    my ($self, $command, %details) = @_;
-    Selecto::Error->throw('invalid_write', 'graph governance is derived from a graph')
-        if grep { exists $details{$_} } qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node _owned_set);
-    return $self->_governed_write($command, %details);
+    return Selecto::DieScope::selecto(
+        \&governed_write,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
+    my ( $self, $command, %details ) = @_;
+    Selecto::Error->throw( 'invalid_write',
+        'graph governance is derived from a graph' )
+      if grep { exists $details{$_} }
+      qw(graph_node bound_fields reference_only candidate_state_provider protection hydration_results _graph_node _owned_set);
+    return $self->_governed_write( $command, %details );
 }
 
 # A domain whose source is read-only (Selecto::Domain->source_readonly)
@@ -3199,11 +3476,14 @@ sub _governed_write {
       unless blessed($command) && $command->isa('Selecto::Write::Command');
     my $writes =
       Selecto::Domain::Loaded::_raw_read_view( $self->{domain}->_writes_view );
+
     if ( ref( $self->{_v3_action_writes_override} ) eq 'HASH' ) {
-        $writes = _merge_v3_action_writes( $writes, $self->{_v3_action_writes_override}, $self->{domain} );
+        $writes =
+          _merge_v3_action_writes( $writes, $self->{_v3_action_writes_override},
+            $self->{domain} );
     }
     Selecto::Write::Policy->flat_relationships( $writes, $command->operation )
-        unless $graph_node;
+      unless $graph_node;
     my $accepted_work = $self->_accepted_command_work($command);
     $command = $self->_without_own_tenant($command);
 
@@ -3243,17 +3523,18 @@ sub _governed_write {
     $self->_require_guard_tenant( $command, %details );
     my $added = $self->_added_scope($command);
     require Selecto::Write::HostFields;
-    $command = Selecto::Write::HostFields->apply(
-        $command,
-        $writes,
-        $self->{write_context}
-    );
+    $command = Selecto::Write::HostFields->apply( $command, $writes,
+        $self->{write_context} );
     $command = $self->_materialize_write_context($command);
     $command = $self->_normalize_write_command($command);
     $command = $self->_filters_as_read($command);
-    my $required = $self->_required_as_read( $command->operation,
-        $self->required_write_guard( $command->operation, %details,
-            _conflict_target => $command->metadata->{conflict_target} ) );
+    my $required = $self->_required_as_read(
+        $command->operation,
+        $self->required_write_guard(
+            $command->operation, %details,
+            _conflict_target => $command->metadata->{conflict_target}
+        )
+    );
     my $trusted;
     ( $command, $trusted ) =
       $self->_apply_write_tenant( $command, $required, %details );
@@ -3280,20 +3561,28 @@ sub _governed_write {
         $command = $command->with_scope_predicate(
             Selecto::QueryEnforcement::combine( $existing, $required ) )
           unless _has_conjunct( $existing, $required )
-          || ( defined( $command->query_enforcement )
-            && _has_conjunct( $command->query_enforcement->host_predicate,
-                $required ) );
+          || (
+            defined( $command->query_enforcement )
+            && _has_conjunct(
+                $command->query_enforcement->host_predicate, $required
+            )
+          );
     }
     my $references = _domain_references( $self->{domain} );
     ( $command, my @defaults ) = _with_default_choices( $references, $command );
     push @$trusted, @defaults;
-    # Refuse caller write predicates or mutation expressions that read a column
-    # whose capability this caller lacks (before Write::Policy adds host guards).
+
+   # Refuse caller write predicates or mutation expressions that read a column
+   # whose capability this caller lacks (before Write::Policy adds host guards).
     if ( $self->{domain}->can('lacked_capability') ) {
         my %pk_set = map { ( $_ => 1 ) } @{ $self->{domain}->primary_keys };
         for my $field (
             ( grep { !$pk_set{$_} } _predicate_fields( $command->predicate ) ),
-            ( $command->operation ne 'delete' ? _mutation_reference_fields( $command->assignments ) : () )
+            (
+                $command->operation ne 'delete'
+                ? _mutation_reference_fields( $command->assignments )
+                : ()
+            )
           )
         {
             my $cap = $self->{domain}->lacked_capability($field);
@@ -3314,8 +3603,11 @@ sub _governed_write {
         any_count      => $owned_set,
         reference_only => $graph_node && $graph_node->{reference_only}
     );
-    $self->_validate_write_command( $command, trusted_field => $trusted,
-        reference_only => $graph_node && $graph_node->{reference_only} );
+    $self->_validate_write_command(
+        $command,
+        trusted_field  => $trusted,
+        reference_only => $graph_node && $graph_node->{reference_only}
+    );
     $self->_require_tenant_column( $command, %details );
     $self->_check_required_tenant_assignment( $command, $required, %details );
     $command = $self->_keep_stored_tenant( $command, %details );
@@ -3333,9 +3625,8 @@ sub _governed_write {
                 : ()
             ),
 
-            __selecto_self_references => _self_reference_fields(
-                _domain_references( $self->{domain} )
-            ),
+            __selecto_self_references =>
+              _self_reference_fields( _domain_references( $self->{domain} ) ),
 
             # Command construction copies metadata, so the shared memo is
             # never handed out.
@@ -3347,12 +3638,15 @@ sub _governed_write {
 
     # Set on every governed command, replacing any a caller supplied.
     my $guards = _foreign_key_guards(
-        $references, $command,
+        $references,
+        $command,
         $self->_reference_tenant_sets(
             $self->_trusted_tenant_sets($required), $required
         ),
         $self->_reference_limit(
-            Selecto::QueryEnforcement::combine( $required, _command_limit($command) )
+            Selecto::QueryEnforcement::combine(
+                $required, _command_limit($command)
+            )
         ),
         engine_scopes => $self->{scope},
         %details,
@@ -3360,11 +3654,8 @@ sub _governed_write {
     $self->_require_parent_choices( $guards, %details );
     $command = $command->with_foreign_key_guards($guards);
     require Selecto::RowRevision;
-    $command = Selecto::RowRevision->govern(
-        $command,
-        $writes,
-        $self->{domain}->primary_key
-    );
+    $command = Selecto::RowRevision->govern( $command, $writes,
+        $self->{domain}->primary_key );
     $command = $command->with_metadata(
         {
             %{ $command->metadata },
@@ -3385,7 +3676,8 @@ sub _filters_as_read {
     for my $part (qw(predicate scope_predicate)) {
         my $filter = $command->$part // next;
         my $read =
-          Selecto::QueryEnforcement::filter_as_read( $domain, $adapter, $filter );
+          Selecto::QueryEnforcement::filter_as_read( $domain, $adapter,
+            $filter );
         $read{$part} = $read if refaddr($read) != refaddr($filter);
     }
     return %read ? $command->_with(%read) : $command;
@@ -3452,17 +3744,20 @@ sub _only_names_second_tenant {
 sub _host_required_predicate {
     my ($self) = @_;
 
-    # A batch member is held to the domain of the engine that runs the batch too.
-    # Complex Domain v3 required_filters (associations, exists, computed columns)
-    # cannot be pushed directly into flat SQL UPDATE/DELETE WHERE clauses and are
-    # enforced transactionally via Selecto::Query in _enforce_v3_required_filters_*.
+# A batch member is held to the domain of the engine that runs the batch too.
+# Complex Domain v3 required_filters (associations, exists, computed columns)
+# cannot be pushed directly into flat SQL UPDATE/DELETE WHERE clauses and are
+# enforced transactionally via Selecto::Query in _enforce_v3_required_filters_*.
     my $raw_req = $self->{domain}->required_predicate;
     my $required;
     if ( defined $raw_req ) {
-        if ( !$self->{domain}{_host_required_predicate} && $self->_has_v3_required_filters ) {
+        if (  !$self->{domain}{_host_required_predicate}
+            && $self->_has_v3_required_filters )
+        {
             my @simple = grep { _v3_expr_is_simple_root( $self->{domain}, $_ ) }
               Selecto::SQL::_top_conjuncts($raw_req);
-            $required = @simple ? Selecto::QueryEnforcement::combine(@simple) : undef;
+            $required =
+              @simple ? Selecto::QueryEnforcement::combine(@simple) : undef;
         }
         else {
             $required = $raw_req;
@@ -3604,7 +3899,8 @@ sub _write_tenant_conditions {
           ? Selecto::Expression->eq( $column, $pins->[0] )
           : Selecto::Expression->in( $column, [@$pins] );
     }
-    push @conditions, map { $self->_inherited_conditions($_) } @{ $rules->{pinned} };
+    push @conditions,
+      map { $self->_inherited_conditions($_) } @{ $rules->{pinned} };
     return @conditions;
 }
 
@@ -3613,9 +3909,12 @@ sub _inherited_conditions {
     my ( $self, $column, %where ) = @_;
     my $root = $self->{_graph_root};
     return () unless $root && exists $root->{pinned}{$column};
-    return _child_conditions( $root->{required}, $column,
+    return _child_conditions(
+        $root->{required}, $column,
         $root->{pinned}{$column}, $self->{domain}->fields, $root->{tenants},
-        field => $column, %where );
+        field => $column,
+        %where
+    );
 }
 
 # a trusted engine tenant limits every write of a domain with a
@@ -3657,7 +3956,11 @@ sub _apply_write_tenant {
         );
     }
     return ( $command, \@trusted ) unless defined $tenant;
-    $self->_require_child_tenants( $rules, relation => $command->relation, %details );
+    $self->_require_child_tenants(
+        $rules,
+        relation => $command->relation,
+        %details
+    );
     if ( defined $column ) {
         my %where =
           ( relation => $command->relation, field => "$column", %details );
@@ -3687,13 +3990,18 @@ sub _apply_write_tenant {
         push @trusted, $pinned if $set;
     }
     if ( !$self->{domain}->all_tenants ) {
-        my $dscopes = $self->{domain}->can('scopes') ? ( $self->{domain}->scopes // {} ) : {};
+        my $dscopes =
+          $self->{domain}->can('scopes')
+          ? ( $self->{domain}->scopes // {} )
+          : {};
         for my $sname ( sort keys %$dscopes ) {
             next if $sname eq 'tenant';
             my $scol = $dscopes->{$sname};
-            my $sval = ref( $self->{scope} ) eq 'HASH' ? $self->{scope}{$sname} : undef;
+            my $sval =
+              ref( $self->{scope} ) eq 'HASH' ? $self->{scope}{$sname} : undef;
             next unless defined $sval;
-            my %swhere = ( relation => $command->relation, field => "$scol", %details );
+            my %swhere =
+              ( relation => $command->relation, field => "$scol", %details );
             for my $expression (
                 grep { defined } $required,
                 $command->predicate,
@@ -3704,7 +4012,8 @@ sub _apply_write_tenant {
               )
             {
                 Selecto::Error->throw( 'tenant_mismatch',
-                    "$sname value must match the trusted $sname scope", \%swhere )
+                    "$sname value must match the trusted $sname scope",
+                    \%swhere )
                   if _excludes_tenant( $expression, $scol, $sval );
             }
             push @trusted, $scol;
@@ -3766,11 +4075,11 @@ sub _pin_write_tenant {
         }
     }
 
-    # The tenant of the engine says nothing of the site, which the domain requires
-    # too. A host scope on the command alone holds the rows as well as a pin does.
+  # The tenant of the engine says nothing of the site, which the domain requires
+  # too. A host scope on the command alone holds the rows as well as a pin does.
     Selecto::Error->throw(
         'missing_tenant_scope',
-        "the domain requires a $column, and this write has none: name it with eq"
+"the domain requires a $column, and this write has none: name it with eq"
           . ' or in in a limit of the host',
         \%where
       )
@@ -3796,10 +4105,11 @@ sub _pin_write_tenant {
           } _conjuncts( $command->scope_predicate );
     }
     if ( my @open = $self->_inherited_conditions( $column, %where ) ) {
-        $command =
-          $command->with_scope_predicate(
-            Selecto::QueryEnforcement::combine( $command->scope_predicate,
-                @open ) );
+        $command = $command->with_scope_predicate(
+            Selecto::QueryEnforcement::combine(
+                $command->scope_predicate, @open
+            )
+        );
     }
     return ( $command, $sets || $inserts );
 }
@@ -3903,16 +4213,27 @@ sub _member_engine {
     if ($same) {
         $self->_refuse_readonly_source($command);
         my $host_writes = $host->_writes_view // {};
-        my $host_ops    = ref( $host_writes->{operations} ) eq 'HASH' ? $host_writes->{operations} : {};
-        my $host_acts   = $host->can('v3_actions') ? ( $host->v3_actions // {} ) : {};
+        my $host_ops =
+          ref( $host_writes->{operations} ) eq 'HASH'
+          ? $host_writes->{operations}
+          : {};
+        my $host_acts =
+          $host->can('v3_actions') ? ( $host->v3_actions // {} ) : {};
         if ( !keys(%$host_ops) && !keys(%$host_acts) ) {
             Selecto::Error->throw(
                 'write_operation_not_enabled',
                 'Domain source is read-only.',
-                { relation => $command->relation, operation => $command->operation, readonly => JSON::PP::true },
+                {
+                    relation  => $command->relation,
+                    operation => $command->operation,
+                    readonly  => JSON::PP::true
+                },
             );
         }
-        my $host_hb = ref( $host_writes->{host_bound_fields} ) eq 'HASH' ? $host_writes->{host_bound_fields} : {};
+        my $host_hb =
+          ref( $host_writes->{host_bound_fields} ) eq 'HASH'
+          ? $host_writes->{host_bound_fields}
+          : {};
         if ( keys %$host_hb ) {
             my $vals = $command->assignments // {};
             for my $f ( sort keys %$host_hb ) {
@@ -3940,7 +4261,7 @@ sub _member_engine {
 # that this engine's domain lists too. A second domain cannot loosen a condition.
 sub _member_may_leave {
     my ( $self, $engine ) = @_;
-    my %ours = map { ( $_ => 1 ) } @{ $self->{domain}->write_may_leave };
+    my %ours     = map { ( $_ => 1 ) } @{ $self->{domain}->write_may_leave };
     my %required = map { ( $_ => 1 ) }
       map { Selecto::Expression->field_references($_) }
       _conjuncts( $self->_host_required_predicate );
@@ -3958,7 +4279,8 @@ sub _missing_requirements {
     my $print = \&Selecto::QueryEnforcement::predicate_fingerprint_value;
     my %own   = map { ( $print->($_) => 1 ) }
       _conjuncts( $engine->{domain}->required_predicate );
-    return grep { !$own{ $print->($_) } }
+    return
+      grep { !$own{ $print->($_) } }
       _conjuncts( $self->{domain}->required_predicate );
 }
 
@@ -3975,7 +4297,8 @@ sub _same_relation_limits {
         _root_tenant_fields( $domain->tenant_field,
             $domain->_write_limit_scope )
     };
-    my $bound = defined( $self->{scope}{tenant} ) ? $self->_write_tenant_column : undef;
+    my $bound =
+      defined( $self->{scope}{tenant} ) ? $self->_write_tenant_column : undef;
     for my $field (
         @{
             _root_tenant_fields( $host->tenant_field,
@@ -3987,7 +4310,7 @@ sub _same_relation_limits {
         next unless $binds || $limited{$field};
         Selecto::Error->throw(
             'missing_tenant_scope',
-            "the engine limits its writes to a tenant by $field, which the domain"
+"the engine limits its writes to a tenant by $field, which the domain"
               . ' of this operation does not declare as its tenant column',
             { relation => $domain->table, field => $field }
           )
@@ -4021,10 +4344,10 @@ sub _same_relation_limits {
 sub _other_relation_limits {
     my ( $self, $engine ) = @_;
     my ( $host, $domain ) = ( $self->{domain}, $engine->{domain} );
-    my %tenant = map { ( $_ => 1 ) } @{
-        _root_tenant_fields( $host->tenant_field,
-            $host->_write_limit_scope )
-    };
+    my %tenant =
+      map { ( $_ => 1 ) }
+      @{ _root_tenant_fields( $host->tenant_field, $host->_write_limit_scope )
+      };
     my %member = map { ( $_ => 1 ) } @{
         _root_tenant_fields( $domain->tenant_field,
             $domain->_write_limit_scope )
@@ -4035,11 +4358,14 @@ sub _other_relation_limits {
         my @fields = Selecto::Expression->field_references($condition);
         _refuse_requirement( $host, $domain, '' ) unless @fields;
         for my $field (@fields) {
-            _refuse_requirement( $host, $domain, $field ) unless $tenant{$field};
+            _refuse_requirement( $host, $domain, $field )
+              unless $tenant{$field};
         }
         my $field  = $fields[0];
         my $column = $domain->tenant_field // '';
-        if ( !grep { !$member{$_} } @fields ) { $column = $field }
+        if ( !grep { !$member{$_} } @fields ) {
+            $column = $field;
+        }
         else {
             # One list of tenants can be asked of a column of another name.
             _refuse_requirement( $host, $domain, $field )
@@ -4049,14 +4375,16 @@ sub _other_relation_limits {
               && $condition->kind =~ /\A(?:eq|in)\z/
               && _is_tenant_comparison( $condition, $field );
             $condition =
-              Selecto::Expression->in( $column, _pin_set( $condition, $field ) );
+              Selecto::Expression->in( $column,
+                _pin_set( $condition, $field ) );
         }
 
         # The tenant of the engine already holds the member to one of them.
         next
           if defined($tenant)
           && $column eq ( $engine->_write_tenant_column // '' )
-          && grep { "$_" eq "$tenant" } @{ _pin_set( $condition, $column ) // [] };
+          && grep { "$_" eq "$tenant" }
+          @{ _pin_set( $condition, $column ) // [] };
         push @limits, $condition;
     }
     return @limits;
@@ -4066,7 +4394,7 @@ sub _refuse_requirement {
     my ( $host, $domain, $field ) = @_;
     Selecto::Error->throw(
         'query_rule_unsupported_field',
-        "the engine's domain requires a condition on $field that cannot be asked"
+"the engine's domain requires a condition on $field that cannot be asked"
           . ' of the relation of this operation: require it in the domain of the'
           . ' operation too, or run the operation on an engine of its own',
         {
@@ -4097,8 +4425,12 @@ sub _graph_engine {
     if ( blessed($domain) && $domain->can('scopes') ) {
         $allowed_scopes{$_} = 1 for keys %{ $domain->scopes };
     }
-    my $filtered_scope = ref( $self->{scope} ) eq 'HASH'
-      ? { map { $allowed_scopes{$_} ? ( $_ => $self->{scope}{$_} ) : () } keys %{ $self->{scope} } }
+    my $filtered_scope =
+      ref( $self->{scope} ) eq 'HASH'
+      ? {
+        map { $allowed_scopes{$_} ? ( $_ => $self->{scope}{$_} ) : () }
+          keys %{ $self->{scope} }
+      }
       : $self->{scope};
     my $engine = __PACKAGE__->new(
         domain => $domain,
@@ -4154,9 +4486,10 @@ sub _tenant_pins {
     my @sets = _pin_set( $self->_host_required_predicate, $column );
     if ( my $root = $self->{_graph_root} ) {
         push @sets,
-            exists $root->{pinned}{$column} ? $root->{pinned}{$column}
-          : ( $root->{bind} // '' ) eq $column ? [ $self->{scope}{tenant} // () ]
-          :   _pin_set( $root->{required}, $column );
+          exists $root->{pinned}{$column} ? $root->{pinned}{$column}
+          : ( $root->{bind} // '' ) eq $column
+          ? [ $self->{scope}{tenant} // () ]
+          : _pin_set( $root->{required}, $column );
     }
     my ( $pins, @more ) = grep { defined } @sets;
     for my $set (@more) {
@@ -4172,16 +4505,18 @@ sub _tenant_pins {
 sub _host_pins {
     my ( $self, $column ) = @_;
     my $root = $self->{_graph_root} or return 1;
-    return _pin_set( $self->_host_required_predicate, $column )
-      // ( exists $root->{pinned}{$column}
+    return _pin_set( $self->_host_required_predicate, $column ) // (
+        exists $root->{pinned}{$column}
         ? _pin_set( $root->{host}, $column )
-        : undef );
+        : undef
+    );
 }
 
 # What a host can do about a child whose tenant column $column nothing limits.
 sub _limit_remedy {
     my ($column) = @_;
-    return " Limit $column with eq or in: in with_required_predicate on the root's"
+    return
+        " Limit $column with eq or in: in with_required_predicate on the root's"
       . ' domain, or in required_filters of the nested domain. Or declare the'
       . " root's tenant column on the child";
 }
@@ -4192,16 +4527,23 @@ sub _limit_remedy {
 # host, unless the root's column is the only one that it declares.
 sub _require_child_tenants {
     my ( $self, $rules, %where ) = @_;
-    my $root  = $self->{_graph_root} or return;
+    my $root  = $self->{_graph_root}                or return;
     my $scope = $self->{domain}->_write_limit_scope or return;
-    my $bind  = $root->{bind} // '';
+    my $bind  = $root->{bind}  // '';
     my $bound = $rules->{bind} // '';
     my @columns =
       @{ _root_tenant_fields( $self->{domain}->tenant_field, $scope ) };
-    for my $column ( grep { $_ ne $bind && !exists $root->{pinned}{$_} } @columns ) {
-        $self->_require_within_limit( $root->{required}, $column,
-            $column eq $bound ? [ $self->{scope}{tenant} ] : $self->_tenant_pins($column),
-            %where );
+    for my $column ( grep { $_ ne $bind && !exists $root->{pinned}{$_} }
+        @columns )
+    {
+        $self->_require_within_limit(
+            $root->{required},
+            $column,
+            $column eq $bound
+            ? [ $self->{scope}{tenant} ]
+            : $self->_tenant_pins($column),
+            %where
+        );
     }
     for my $column ( grep { $_ ne $bound && $_ ne $bind } @columns ) {
         next
@@ -4223,7 +4565,7 @@ sub _require_child_tenants {
 # meaning; none can supply a context-owned identity.
 sub _materialize_write_context {
     my ( $self, $command, @bound ) = @_;
-    my $keys = _declared_foreign_keys( $self->{domain}->_writes_view );
+    my $keys  = _declared_foreign_keys( $self->{domain}->_writes_view );
     my %bound = map { ( $_ => 1 ) } @bound;
     return $command unless keys %$keys;
     my $assignments = $command->assignments;
@@ -4244,9 +4586,11 @@ sub _materialize_write_context {
               if $command->operation ne 'delete'
               && $spec->{required}
               && !$bound{$field}
-              && ( exists( $assignments->{$field} )
+              && (
+                exists( $assignments->{$field} )
                 ? _is_null( $assignments->{$field} )
-                : $command->operation ne 'update' );
+                : $command->operation ne 'update'
+              );
             next;
         }
         $context_keys{$field} = $spec;
@@ -4267,8 +4611,12 @@ sub _materialize_write_context {
     }
     my $values = Selecto::Write::Context->materialize(
         { constraints => { foreign_keys => \%context_keys } },
-        \%plain, $command->operation, $self->{write_context}, undef,
-        Selecto::Write::Compiled->filled($command) );
+        \%plain,
+        $command->operation,
+        $self->{write_context},
+        undef,
+        Selecto::Write::Compiled->filled($command)
+    );
     return Selecto::Write::Compiled->fill(
         $command->with_assignments( { %$assignments, %$values } ), $values );
 }
@@ -4328,22 +4676,30 @@ sub _keep_stored_tenant {
     my $assignments = $command->assignments;
     my $metadata    = $command->metadata;
     my %kept        = defined($field) ? ( $field => 1 ) : ();
+
     if ( $operation eq 'upsert' ) {
-        my %updated = map { ( $_ => 1 ) } @{ $metadata->{upsert_update_fields} // [] };
-        my %target  = map { ( $_ => 1 ) } @{ $metadata->{conflict_target}      // [] };
-        %kept = map { ( $_ => 1 ) } grep { $target{$_} || $kept{$_} && $updated{$_} }
+        my %updated =
+          map { ( $_ => 1 ) } @{ $metadata->{upsert_update_fields} // [] };
+        my %target =
+          map { ( $_ => 1 ) } @{ $metadata->{conflict_target} // [] };
+        %kept =
+          map  { ( $_ => 1 ) }
+          grep { $target{$_} || $kept{$_} && $updated{$_} }
           @{ _root_tenant_fields( $field, $domain->_write_limit_scope ) };
         return $command unless %updated;
     }
     my @fields = grep { exists $assignments->{$_} } sort keys %kept;
     return $command unless @fields;
     for (@fields) {
-        Selecto::Error->throw( 'tenant_mismatch', 'a tenant is assigned as a plain value',
-            { relation => $command->relation, field => $_, %details } )
-          unless _known_assignment( $assignments->{$_} );
+        Selecto::Error->throw(
+            'tenant_mismatch',
+            'a tenant is assigned as a plain value',
+            { relation => $command->relation, field => $_, %details }
+        ) unless _known_assignment( $assignments->{$_} );
     }
     $command =
-      $command->with_metadata( { %$metadata, __selecto_stored_tenants => \@fields } );
+      $command->with_metadata(
+        { %$metadata, __selecto_stored_tenants => \@fields } );
     return $command if $operation eq 'upsert';
 
     # One tenant is the one that the write gives, as checked before.
@@ -4402,7 +4758,8 @@ sub _require_write_tenant {
       if defined( $self->{scope}{tenant} )
       && defined( $self->_write_tenant_column );
     my $scope = $domain->_write_limit_scope;
-    my $field = $domain->tenant_field // ( $scope ? $scope->{field} : 'tenant_id' );
+    my $field = $domain->tenant_field
+      // ( $scope ? $scope->{field} : 'tenant_id' );
     return
       if grep { $_->kind eq 'eq' && _is_tenant_comparison( $_, $field ) }
       map { _conjuncts($_) } $required, _command_limit($command);
@@ -4453,9 +4810,10 @@ sub _child_tenant_held {
     return 1
       if $self->_has_tenant_column || grep { $_->{tenant_held} } @$parents;
     _refuse_unplaced_tenant(
-        'this engine has a tenant, the parent of this graph child is shared by all',
-        $command, %where )
-      if defined( $self->{scope}{tenant} ) && !$self->{domain}->write_shared;
+'this engine has a tenant, the parent of this graph child is shared by all',
+        $command,
+        %where
+    ) if defined( $self->{scope}{tenant} ) && !$self->{domain}->write_shared;
     return 0;
 }
 
@@ -4466,14 +4824,16 @@ sub _require_guard_tenant {
     my $guard  = $command->query_enforcement or return;
     my $tenant = $guard->{unplaced_tenant} // return;
     return
-      if defined( $self->{scope}{tenant} ) && "$self->{scope}{tenant}" eq "$tenant";
+      if defined( $self->{scope}{tenant} )
+      && "$self->{scope}{tenant}" eq "$tenant";
     Selecto::Error->throw(
         'missing_tenant_scope',
-        'the engine of the guarding query has a tenant, and this engine has not:'
+'the engine of the guarding query has a tenant, and this engine has not:'
           . ' write with an engine of that tenant',
         { relation => $command->relation, %where }
     ) if $self->{domain}->write_shared;
-    return _refuse_unplaced_tenant( 'the engine of the guarding query has a tenant',
+    return _refuse_unplaced_tenant(
+        'the engine of the guarding query has a tenant',
         $command, %where );
 }
 
@@ -4496,11 +4856,9 @@ sub _refuse_unplaced_tenant {
 sub _open_conditions {
     my ( $required, $column ) = @_;
     return grep {
-        !(
-            ( $_->kind eq 'eq' || $_->kind eq 'in' )
-            && _is_tenant_comparison( $_, $column )
-          )
-          && grep { defined($_) && !ref($_) && $_ eq $column }
+        !( ( $_->kind eq 'eq' || $_->kind eq 'in' )
+            && _is_tenant_comparison( $_, $column ) )
+        && grep { defined($_) && !ref($_) && $_ eq $column }
           Selecto::Expression->field_references($_)
     } _conjuncts($required);
 }
@@ -4510,9 +4868,10 @@ sub _open_conditions {
 # where the lists ($set) leave one tenant, and otherwise refused.
 sub _child_conditions {
     my ( $required, $column, $set, $fields, $tenants, %where ) = @_;
-    my %tenant     = map { ( $_ => 1 ) } @$tenants;
-    my $mixed      = sub {
-        return grep { !$tenant{$_} || !exists $fields->{$_} }
+    my %tenant = map { ( $_ => 1 ) } @$tenants;
+    my $mixed  = sub {
+        return
+          grep { !$tenant{$_} || !exists $fields->{$_} }
           Selecto::Expression->field_references( $_[0] );
     };
     my @conditions = _open_conditions( $required, $column );
@@ -4523,8 +4882,7 @@ sub _child_conditions {
           . " the conditions on $column: limit $column with eq or in, apart from"
           . ' other conditions',
         \%where
-      )
-      if grep { $mixed->($_) } @conditions;
+    ) if grep { $mixed->($_) } @conditions;
     return @conditions;
 }
 
@@ -4545,10 +4903,8 @@ sub _child_conditions {
 sub _confine_child_tenants {
     my ( $self, $command, $sets, $child, %details ) = @_;
     my $fields = $child->fields;
-    my $roots  = _root_tenant_fields(
-        $self->{domain}->tenant_field,
-        $self->{domain}->_write_limit_scope
-    );
+    my $roots  = _root_tenant_fields( $self->{domain}->tenant_field,
+        $self->{domain}->_write_limit_scope );
     my %columns =
       ref($sets) eq 'HASH'
       ? %{ $sets->{columns} }
@@ -4557,8 +4913,9 @@ sub _confine_child_tenants {
     my $own      = $child->tenant_field;
 
     # The root column that is its tenant, under the child's own name for it.
-    my $role    = $self->{domain}->tenant_field // $roots->[0];
-    my $renamed = defined($own)
+    my $role = $self->{domain}->tenant_field // $roots->[0];
+    my $renamed =
+         defined($own)
       && defined($role)
       && !exists( $columns{$own} ) ? $role : undef;
 
@@ -4577,7 +4934,8 @@ sub _confine_child_tenants {
         my %where =
           ( relation => $command->relation, field => $column, %details );
         my $by_engine = defined($bound) && $root eq $bound;
-        my @open = $by_engine
+        my @open =
+          $by_engine
           ? ()
           : map { $column eq $root ? $_ : _renamed_field( $_, $root, $column ) }
           _child_conditions( $required, $root, $set,
@@ -4585,15 +4943,17 @@ sub _confine_child_tenants {
             $roots, %where );
         next unless $set || @open;
         $held{$column} = $set if $set;
-        Selecto::Error->throw( 'tenant_mismatch',
+        Selecto::Error->throw(
+            'tenant_mismatch',
             'the domain is limited to no tenant that a graph child could have',
-            \%where )
-          if $set && !@$set;
+            \%where
+        ) if $set && !@$set;
         Selecto::Error->throw(
             'query_enforcement_unsupported_operation',
             'upsert is not supported on a graph child confined to a tenant set',
             \%where
         ) if $command->operation eq 'upsert';
+
         if ( $command->operation ne 'delete'
             && exists $command->assignments->{$column} )
         {
@@ -4609,20 +4969,21 @@ sub _confine_child_tenants {
                 { %{ $command->assignments }, $column => $tenant } );
             push @filled, $column;
         }
-        push @scopes,
-          @$set == 1
+        push @scopes, @$set == 1
           ? Selecto::Expression->eq( $column, $set->[0] )
           : Selecto::Expression->in( $column, [@$set] )
           if $set;
         push @scopes, @open;
     }
-    $self->_require_within_limit( $required, $own,
+    $self->_require_within_limit(
+        $required, $own,
         $held{$own} // ( @$roots || !defined($tenant) ? undef : [$tenant] ),
-        relation => $command->relation, %details )
-      if defined($own) && !exists( $columns{$own} );
+        relation => $command->relation,
+        %details
+    ) if defined($own) && !exists( $columns{$own} );
     Selecto::Error->throw(
         'missing_tenant_scope',
-        "the graph is limited to a tenant, but nothing says which $own this child"
+"the graph is limited to a tenant, but nothing says which $own this child"
           . ' may have.'
           . _limit_remedy($own),
         { relation => $command->relation, field => $own, %details }
@@ -4630,7 +4991,10 @@ sub _confine_child_tenants {
       if !@scopes
       && defined($own)
       && exists( $columns{$own} )
-      && ( grep { $columns{$_} || _open_conditions( $required, $_ ) } keys %columns )
+      && (
+        grep { $columns{$_} || _open_conditions( $required, $_ ) }
+        keys %columns
+      )
       && !$self->_graph_engine($child)->_tenant_pins($own);
     return ( $command, \@filled ) unless @scopes;
     return (
@@ -4647,8 +5011,9 @@ sub _confine_child_tenants {
 # read the children which the parent has already.
 sub _stored_child_conditions {
     my ( $self, $child_engine, %where ) = @_;
-    my $child   = $child_engine->{domain};
-    my $tenants = $self->_trusted_tenant_sets( $self->_graph_required_predicate );
+    my $child = $child_engine->{domain};
+    my $tenants =
+      $self->_trusted_tenant_sets( $self->_graph_required_predicate );
     if ( my $scope = $child->_write_limit_scope ) {
         if ( defined $self->{scope}{tenant} ) {
             $child_engine->_require_child_tenants(
@@ -4656,10 +5021,9 @@ sub _stored_child_conditions {
             return $child_engine->_write_tenant_conditions;
         }
         my $set = ref($tenants) eq 'HASH' ? $tenants->{any} : $tenants;
-        Selecto::Error->throw(
-            'required_data_rule_pending',
-            'stored child candidate requires trusted tenant scope'
-        ) unless $set && @$set;
+        Selecto::Error->throw( 'required_data_rule_pending',
+            'stored child candidate requires trusted tenant scope' )
+          unless $set && @$set;
         return Selecto::Expression->in( $scope->{field}, $set );
     }
     my ($held) = $self->_confine_child_tenants(
@@ -4680,10 +5044,11 @@ sub _require_within_limit {
     return
       unless grep { defined($_) && !ref($_) && $_ eq $column }
       map { Selecto::Expression->field_references($_) } $required // ();
-    my $limit = Selecto::TenantLimits->ids_on( $self->{domain}, $required, $column );
+    my $limit =
+      Selecto::TenantLimits->ids_on( $self->{domain}, $required, $column );
     my %limit = map { ( "$_" => 1 ) } @{ $limit // [] };
     return
-      if $set
+         if $set
       && $limit
       && !_open_conditions( $required, $column )
       && !grep { !$limit{"$_"} } @$set;
@@ -4731,8 +5096,9 @@ sub _trusted_tenant_sets {
     return {
         any     => $tenants,
         columns => {
-            $scope->{field} => $self->_required_tenants( $required, $scope->{field} ),
-            $field          => defined( $self->{scope}{tenant} )
+            $scope->{field} =>
+              $self->_required_tenants( $required, $scope->{field} ),
+            $field => defined( $self->{scope}{tenant} )
             ? [ $self->{scope}{tenant} ]
             : $self->_required_tenants( $required, $field ),
         },
@@ -4787,13 +5153,17 @@ sub _reference_limit {
         # The written row itself is held to the limits on its own columns, so
         # one tenant that they leave needs no list.
         my %own = map { ( $_ => 1 ) } grep { defined } $pair // $tenant_field;
-        for my $name ( sort keys %{ { %own, $authored ? () : ( $column => 1 ) } } ) {
+        for my $name (
+            sort keys %{ { %own, $authored ? () : ( $column => 1 ) } } )
+        {
             return []
               if !( $own{$name} && $set && @$set == 1 )
               && _open_conditions( $predicate, $name );
-            my $ids = Selecto::TenantLimits->ids_on( $domain, $predicate, $name )
+            my $ids =
+              Selecto::TenantLimits->ids_on( $domain, $predicate, $name )
               // next;
-            $set = $set
+            $set =
+              $set
               ? Selecto::TenantLimits->common( $set, $ids,
                 Selecto::TenantLimits->field_type( $domain, $name ) )
               : $ids;
@@ -4835,76 +5205,91 @@ sub _build_domain_references {
       ref( $contract->{schemas} ) eq 'HASH' ? $contract->{schemas} : {};
     my $associations = $domain->associations;
     my $scope        = $domain->_write_limit_scope;
-    return _with_parent_choices( {
-        table        => $domain->table,
-        primary_key  => $domain->primary_key,
-        tenant_field => $scope ? $scope->{field} : $domain->tenant_field,
-        tenant_data  => $scope || defined( $domain->tenant_field ) ? 1 : 0,
-        root_tenant_fields =>
-          _root_tenant_fields( $domain->tenant_field, $scope ),
-        shared_tables => $domain->_shared_table_names,
-        foreign_keys => _declared_foreign_keys( $contract->{writes} ),
-        composite_keys => ( ( $contract->{writes} // {} )->{constraints} // {} )->{composite_keys} // [],
-        defaults     => _declared_defaults( $contract->{writes} ),
-        schemas      => _schema_tenancy($schemas),
-        types        => $domain->fields,
-        associations => [
-            map {
-                my $association = $associations->{$_};
-                my $target =
-                  defined( $association->queryable )
-                  ? $schemas->{ $association->queryable }
-                  : undef;
-                my $conditional = keys( %{ $association->where // {} } )
-                  || $association->conditions
-                  || ( ref( $association->v3_where ) eq 'ARRAY' && @{ $association->v3_where } )
-                  ? 1
-                  : 0;
-                {
-                    name        => $_,
-                    owned       => Selecto::Domain::_owned_rows(
-                        $association->ownership, $contract, $_
-                    ),
-                    owner_key   => $association->owner_key,
-                    related_key => $association->related_key,
-                    on          => $association->on,
-                    cardinality => $association->cardinality,
-                    table       => $association->table,
-                    static      => defined( $association->values )
-                      || ( ref($target) eq 'HASH'
-                        && defined( $target->{values} ) ) ? 1 : 0,
-                    derived  => ( $association->can('derived') && defined( $association->derived ) ) ? 1 : 0,
-                    through  => defined( $association->through ) ? 1 : 0,
-                    conditional => $conditional,
-                    filtered    => Selecto::Write::Context::_filtered_lookup(
-                        $conditional,
-                        $association->related_key,
-                        $association->target_primary_key,
-                        ref($target) eq 'HASH' ? $target->{tenant_field} : undef
-                    ),
-                    source_scope_key    => $association->source_scope_key,
-                    target_scope_key    => $association->target_scope_key,
-                    authored_scope      => defined(
-                        ( $contract->{source}{associations}{$_} // {} )
-                        ->{target_scope_key}
-                    ) ? 1 : 0,
-                    target_tenant_field => (
-                        ref($target) eq 'HASH'
-                          && defined( $target->{tenant_field} )
-                          && !ref( $target->{tenant_field} )
-                    ) ? $target->{tenant_field} : undef,
-                    target_shared => (
-                        $association->target_shared
+    return _with_parent_choices(
+        {
+            table        => $domain->table,
+            primary_key  => $domain->primary_key,
+            tenant_field => $scope ? $scope->{field} : $domain->tenant_field,
+            tenant_data  => $scope || defined( $domain->tenant_field ) ? 1 : 0,
+            root_tenant_fields =>
+              _root_tenant_fields( $domain->tenant_field, $scope ),
+            shared_tables  => $domain->_shared_table_names,
+            foreign_keys   => _declared_foreign_keys( $contract->{writes} ),
+            composite_keys =>
+              ( ( $contract->{writes} // {} )->{constraints} // {} )
+              ->{composite_keys} // [],
+            defaults     => _declared_defaults( $contract->{writes} ),
+            schemas      => _schema_tenancy($schemas),
+            types        => $domain->fields,
+            associations => [
+                map {
+                    my $association = $associations->{$_};
+                    my $target =
+                      defined( $association->queryable )
+                      ? $schemas->{ $association->queryable }
+                      : undef;
+                    my $conditional =
+                         keys( %{ $association->where // {} } )
+                      || $association->conditions
+                      || ( ref( $association->v3_where ) eq 'ARRAY'
+                        && @{ $association->v3_where } )
+                      ? 1
+                      : 0;
+                    {
+                        name  => $_,
+                        owned => Selecto::Domain::_owned_rows(
+                            $association->ownership, $contract, $_
+                        ),
+                        owner_key   => $association->owner_key,
+                        related_key => $association->related_key,
+                        on          => $association->on,
+                        cardinality => $association->cardinality,
+                        table       => $association->table,
+                        static      => defined( $association->values )
                           || ( ref($target) eq 'HASH'
-                            && Selecto::Domain::V3::Decode::is_bool( $target->{tenant_field} )
-                            && !${ $target->{tenant_field} } )
-                    ) ? 1 : 0,
-                    target_primary_key => $association->target_primary_key,
-                    conditions         => $association->conditions,
-                }
-            } sort keys %$associations
-        ],
-    } );
+                            && defined( $target->{values} ) ) ? 1 : 0,
+                        derived => (
+                            $association->can('derived')
+                              && defined( $association->derived )
+                        ) ? 1 : 0,
+                        through     => defined( $association->through ) ? 1 : 0,
+                        conditional => $conditional,
+                        filtered => Selecto::Write::Context::_filtered_lookup(
+                            $conditional,
+                            $association->related_key,
+                            $association->target_primary_key,
+                            ref($target) eq 'HASH'
+                            ? $target->{tenant_field}
+                            : undef
+                        ),
+                        source_scope_key => $association->source_scope_key,
+                        target_scope_key => $association->target_scope_key,
+                        authored_scope   => defined(
+                            ( $contract->{source}{associations}{$_} // {} )
+                            ->{target_scope_key}
+                        ) ? 1 : 0,
+                        target_tenant_field => (
+                                 ref($target) eq 'HASH'
+                              && defined( $target->{tenant_field} )
+                              && !ref( $target->{tenant_field} )
+                        ) ? $target->{tenant_field} : undef,
+                        target_shared => (
+                            $association->target_shared
+                              || (
+                                ref($target) eq 'HASH'
+                                && Selecto::Domain::V3::Decode::is_bool(
+                                    $target->{tenant_field}
+                                )
+                                && !${ $target->{tenant_field} }
+                              )
+                        ) ? 1 : 0,
+                        target_primary_key => $association->target_primary_key,
+                        conditions         => $association->conditions,
+                    }
+                } sort keys %$associations
+            ],
+        }
+    );
 }
 
 # The same description from a raw contract, for a graph child's nested domain.
@@ -4919,79 +5304,87 @@ sub _contract_references {
         tenant_field => $source->{tenant_field} );
     my $associations =
       ref( $source->{associations} ) eq 'HASH' ? $source->{associations} : {};
-    return _with_parent_choices( {
-        table        => $source->{source_table} // $table,
-        primary_key  => $source->{primary_key}  // 'id',
-        tenant_field => $scope ? $scope->{field} : $source->{tenant_field},
-        tenant_data  => $scope || defined( $source->{tenant_field} ) ? 1 : 0,
-        root_tenant_fields =>
-          _root_tenant_fields( $source->{tenant_field}, $scope ),
-        foreign_keys => _declared_foreign_keys( $contract->{writes} ),
-        composite_keys => ( ( $contract->{writes} // {} )->{constraints} // {} )->{composite_keys} // [],
-        defaults     => _declared_defaults( $contract->{writes} ),
-        schemas      => _schema_tenancy($schemas),
-        types        => _column_types($source),
-        associations => [
-            map {
-                my $spec = $associations->{$_};
-                my $target =
-                  ref($spec) eq 'HASH' && defined( $spec->{queryable} )
-                  ? $schemas->{ $spec->{queryable} }
-                  : undef;
-                my $conditional = ref($spec) eq 'HASH'
-                  && ( ref( $spec->{where} ) eq 'HASH'
-                    && keys( %{ $spec->{where} } )
-                    || ref( $spec->{conditions} ) eq 'ARRAY'
-                    && @{ $spec->{conditions} }
-                    || ref( $spec->{v3_where} ) eq 'ARRAY'
-                    && @{ $spec->{v3_where} } ) ? 1 : 0;
-                ref($spec) eq 'HASH'
-                  ? {
-                    name        => $_,
-                    owned       => Selecto::Domain::_owned_rows(
-                        $spec->{ownership}, $contract, $_
-                    ),
-                    owner_key   => $spec->{owner_key},
-                    related_key => $spec->{related_key},
-                    on          => $spec->{on},
-                    cardinality => lc( $spec->{cardinality} // 'one' ),
-                    table       => ref($target) eq 'HASH'
-                    ? $target->{source_table}
-                    : $spec->{table},
-                    static => ref($target) eq 'HASH'
-                      && defined( $target->{values} ) ? 1 : 0,
-                    derived  => defined( $spec->{derived} ) ? 1 : 0,
-                    through  => defined( $spec->{through} ) ? 1 : 0,
-                    conditional => $conditional,
-                    filtered    => Selecto::Write::Context::_filtered_lookup(
-                        $conditional,
-                        $spec->{related_key},
-                        ref($target) eq 'HASH'
-                        ? @{$target}{qw(primary_key tenant_field)}
-                        : ()
-                    ),
-                    source_scope_key    => $spec->{source_scope_key},
-                    target_scope_key    => $spec->{target_scope_key},
-                    authored_scope => defined( $spec->{target_scope_key} ) ? 1 : 0,
-                    target_tenant_field => (
-                        ref($target) eq 'HASH'
-                          && defined( $target->{tenant_field} )
-                          && !ref( $target->{tenant_field} )
-                    ) ? $target->{tenant_field} : undef,
-                    target_shared => (
-                        ref($target) eq 'HASH'
-                          && Selecto::Domain::V3::Decode::is_bool( $target->{tenant_field} )
-                          && !${ $target->{tenant_field} }
-                    ) ? 1 : 0,
-                    target_primary_key => ref($target) eq 'HASH'
-                    ? $target->{primary_key}
-                    : undef,
-                    conditions => $spec->{conditions},
-                  }
-                  : ()
-            } sort keys %$associations
-        ],
-    } );
+    return _with_parent_choices(
+        {
+            table        => $source->{source_table} // $table,
+            primary_key  => $source->{primary_key}  // 'id',
+            tenant_field => $scope ? $scope->{field} : $source->{tenant_field},
+            tenant_data => $scope || defined( $source->{tenant_field} ) ? 1 : 0,
+            root_tenant_fields =>
+              _root_tenant_fields( $source->{tenant_field}, $scope ),
+            foreign_keys   => _declared_foreign_keys( $contract->{writes} ),
+            composite_keys =>
+              ( ( $contract->{writes} // {} )->{constraints} // {} )
+              ->{composite_keys} // [],
+            defaults     => _declared_defaults( $contract->{writes} ),
+            schemas      => _schema_tenancy($schemas),
+            types        => _column_types($source),
+            associations => [
+                map {
+                    my $spec = $associations->{$_};
+                    my $target =
+                      ref($spec) eq 'HASH' && defined( $spec->{queryable} )
+                      ? $schemas->{ $spec->{queryable} }
+                      : undef;
+                    my $conditional = ref($spec) eq 'HASH'
+                      && ( ref( $spec->{where} ) eq 'HASH'
+                        && keys( %{ $spec->{where} } )
+                        || ref( $spec->{conditions} ) eq 'ARRAY'
+                        && @{ $spec->{conditions} }
+                        || ref( $spec->{v3_where} ) eq 'ARRAY'
+                        && @{ $spec->{v3_where} } ) ? 1 : 0;
+                    ref($spec) eq 'HASH'
+                      ? {
+                        name  => $_,
+                        owned => Selecto::Domain::_owned_rows(
+                            $spec->{ownership}, $contract, $_
+                        ),
+                        owner_key   => $spec->{owner_key},
+                        related_key => $spec->{related_key},
+                        on          => $spec->{on},
+                        cardinality => lc( $spec->{cardinality} // 'one' ),
+                        table       => ref($target) eq 'HASH'
+                        ? $target->{source_table}
+                        : $spec->{table},
+                        static => ref($target) eq 'HASH'
+                          && defined( $target->{values} ) ? 1 : 0,
+                        derived     => defined( $spec->{derived} ) ? 1 : 0,
+                        through     => defined( $spec->{through} ) ? 1 : 0,
+                        conditional => $conditional,
+                        filtered => Selecto::Write::Context::_filtered_lookup(
+                            $conditional,
+                            $spec->{related_key},
+                            ref($target) eq 'HASH'
+                            ? @{$target}{qw(primary_key tenant_field)}
+                            : ()
+                        ),
+                        source_scope_key => $spec->{source_scope_key},
+                        target_scope_key => $spec->{target_scope_key},
+                        authored_scope   => defined( $spec->{target_scope_key} )
+                        ? 1
+                        : 0,
+                        target_tenant_field => (
+                                 ref($target) eq 'HASH'
+                              && defined( $target->{tenant_field} )
+                              && !ref( $target->{tenant_field} )
+                        ) ? $target->{tenant_field} : undef,
+                        target_shared => (
+                            ref($target) eq 'HASH'
+                              && Selecto::Domain::V3::Decode::is_bool(
+                                $target->{tenant_field}
+                              )
+                              && !${ $target->{tenant_field} }
+                        ) ? 1 : 0,
+                        target_primary_key => ref($target) eq 'HASH'
+                        ? $target->{primary_key}
+                        : undef,
+                        conditions => $spec->{conditions},
+                      }
+                      : ()
+                } sort keys %$associations
+            ],
+        }
+    );
 }
 
 # Adds parent_choices to a references description: the keys that conditions take
@@ -5004,7 +5397,7 @@ sub _with_parent_choices {
     my ($references) = @_;
     my @associations = @{ $references->{associations} };
     my %chosen =
-      map  { ( $_->{owner_key} => 1 ) }
+      map { ( $_->{owner_key} => 1 ) }
       grep {
         defined( $_->{owner_key} )
           && ( @{ $_->{conditions} // [] }
@@ -5013,7 +5406,7 @@ sub _with_parent_choices {
     my @choices;
     for my $field ( sort keys %chosen ) {
         my @parents = grep {
-            ( $_->{owner_key} // '' ) eq $field
+                 ( $_->{owner_key} // '' ) eq $field
               && $_->{cardinality} eq 'one'
               && !$_->{through}
               && !$_->{static}
@@ -5028,11 +5421,12 @@ sub _with_parent_choices {
         my $target = _foreign_key_target( $references, $field );
         $tables{ $target->{relation} } = 1
           if $target
-          && !grep {
-            Selecto::Identifier::same_table( $_, $target->{relation} )
-          } keys %tables;
+          && !
+          grep { Selecto::Identifier::same_table( $_, $target->{relation} ) }
+          keys %tables;
         push @choices, { field => $field, parents => \@parents }
-          if @parents && keys(%tables) > 1
+          if @parents
+          && keys(%tables) > 1
           && ( $target || grep { @{ $_->{conditions} // [] } } @parents );
     }
     $references->{parent_choices} = \@choices;
@@ -5068,10 +5462,12 @@ sub _declared_defaults {
     return {} unless ref($fields) eq 'HASH';
     return {
         map { ( $_ => $fields->{$_}{default} ) }
-          grep {
-            my $default = ref( $fields->{$_} ) eq 'HASH' ? $fields->{$_}{default} : undef;
-            defined($default) && ( !ref($default) || JSON::PP::is_bool($default) )
-          } keys %$fields
+        grep {
+            my $default =
+              ref( $fields->{$_} ) eq 'HASH' ? $fields->{$_}{default} : undef;
+            defined($default)
+              && ( !ref($default) || JSON::PP::is_bool($default) )
+        } keys %$fields
     };
 }
 
@@ -5099,7 +5495,7 @@ sub _column_types {
 sub _referenced_column_types {
     my ( $references, $relation, $column ) = @_;
     my @types =
-      map { defined( $_->{types}{$column} ) ? ( $_->{types}{$column} ) : () }
+      map  { defined( $_->{types}{$column} ) ? ( $_->{types}{$column} ) : () }
       grep { Selecto::Identifier::same_table( $_->{table}, $relation ) }
       @{ $references->{schemas} // [] };
     push @types, $references->{types}{$column}
@@ -5116,12 +5512,15 @@ sub _schema_tenancy {
             ref($schema) eq 'HASH'
               ? {
                 table        => $schema->{source_table} // $_,
-                tenant_field => ( defined( $schema->{tenant_field} ) && !ref( $schema->{tenant_field} ) )
-                  ? $schema->{tenant_field}
-                  : undef,
-                static       => defined( $schema->{values} ) ? 1 : 0,
-                types        => _column_types($schema),
-                stores       => {
+                tenant_field => (
+                    defined( $schema->{tenant_field} )
+                      && !ref( $schema->{tenant_field} )
+                  )
+                ? $schema->{tenant_field}
+                : undef,
+                static => defined( $schema->{values} ) ? 1 : 0,
+                types  => _column_types($schema),
+                stores => {
                     map { ( defined($_) && !ref($_) ? ( "$_" => 1 ) : () ) } (
                         ref( $schema->{fields} ) eq 'ARRAY'
                         ? @{ $schema->{fields} }
@@ -5142,7 +5541,8 @@ sub _schema_tenancy {
 sub _null_value {
     my ($value) = @_;
     return 1 unless defined $value;
-    return ref($value) eq 'Selecto::Write::Expression'
+    return
+         ref($value) eq 'Selecto::Write::Expression'
       && $value->kind eq 'literal'
       && !defined $value->arguments->[0] ? 1 : 0;
 }
@@ -5168,10 +5568,10 @@ sub _null_value {
 # it, "tenanted" says so. "graph" is the domain of the root.
 sub _foreign_key_guards {
     my ( $references, $command, $sets, $limit, %details ) = @_;
-    my $sources = delete( $details{sources} ) // {};
-    my $below   = delete( $details{below} )   // {};
-    my $graph   = delete $details{graph};
-    my $above   = delete $details{tenanted};
+    my $sources       = delete( $details{sources} ) // {};
+    my $below         = delete( $details{below} )   // {};
+    my $graph         = delete $details{graph};
+    my $above         = delete $details{tenanted};
     my $lineage       = delete $details{lineage};
     my $engine_scopes = delete $details{engine_scopes} // {};
     _assert_reference_agreement( $references, undef, %details );
@@ -5187,40 +5587,49 @@ sub _foreign_key_guards {
     my $work   = Selecto::OperationBudget->new( code => 'invalid_domain' );
     my $output = Selecto::OperationBudget->new( code => 'invalid_write' );
     my $foreign_keys = $references->{foreign_keys};
+
     for my $choice ( @{ $references->{parent_choices} } ) {
         my $source = $below->{ $choice->{field} };
-        _require_known_choice( $references, $choice, $command, $source,
-            relation => $relation, %details )
-          if _held_choice( $references, $choice, $source, $tenant_scoped );
+        _require_known_choice(
+            $references, $choice, $command, $source,
+            relation => $relation,
+            %details
+        ) if _held_choice( $references, $choice, $source, $tenant_scoped );
     }
 
-    # A host may admit several tenants, or any. The references of a row are then held to
-    # the tenant of that row.
+# A host may admit several tenants, or any. The references of a row are then held to
+# the tenant of that row.
     my $any = _any_tenant( $references, $columns, $tenants, $limit, $lineage );
     if ($any) {
         my $limited = $limit;
         $limit = sub { return $limited->(@_) // $any };
     }
-    my $rows = _row_tenants( $references, $command, $columns, $tenants, $limit, $lineage, \%details );
+    my $rows = _row_tenants(
+        $references, $command, $columns, $tenants,
+        $limit,      $lineage, \%details
+    );
 
-    # A column that a reference compares with a scope of the other table has the value
-    # of the engine's scope.
+# A column that a reference compares with a scope of the other table has the value
+# of the engine's scope.
     my $scopes_agree = sub {
         my ($target) = @_;
         return unless ref( $target->{on_scopes} ) eq 'HASH';
-        my $tscopes = ref( $target->{scopes} ) eq 'HASH' ? $target->{scopes} : {};
+        my $tscopes =
+          ref( $target->{scopes} ) eq 'HASH' ? $target->{scopes} : {};
         my %col_to_scope = map { $tscopes->{$_} => $_ } keys %$tscopes;
         for my $local_col ( sort keys %{ $target->{on_scopes} } ) {
             next unless exists $assignments->{$local_col};
             my $tcol  = $target->{on_scopes}{$local_col};
             my $sname = $col_to_scope{$tcol};
             next unless defined $sname;
-            my $want_val = $sname eq 'tenant'
+            my $want_val =
+              $sname eq 'tenant'
               ? ( $tenants ? $tenants->[0] : $engine_scopes->{tenant} )
               : $engine_scopes->{$sname};
             next unless defined $want_val;
             my $got_val = $assignments->{$local_col};
-            _guard_mismatch($command) if !defined($got_val) || "$got_val" ne "$want_val";
+            _guard_mismatch($command)
+              if !defined($got_val) || "$got_val" ne "$want_val";
         }
         return;
     };
@@ -5236,7 +5645,8 @@ sub _foreign_key_guards {
         );
         my $spec   = $foreign_keys->{$field};
         my $target = ref($spec) eq 'HASH' ? $spec->{references} : undef;
-        Selecto::Write::Limits->refuse_conditional_reference( $field, $spec, %details )
+        Selecto::Write::Limits->refuse_conditional_reference( $field, $spec,
+            %details )
           if $sources->{$field} || !_null_value( $assignments->{$field} );
         Selecto::Error->throw(
             'invalid_domain',
@@ -5261,13 +5671,22 @@ sub _foreign_key_guards {
             declared      => 1,
             tenancy       => _declared_tenancy( $references, $target, $graph ),
             context_owned => ref( $spec->{source} ) ? 1 : 0,
-            ( ref( $target->{scopes} ) eq 'HASH' ? ( target_scopes => $target->{scopes} ) : () ),
-            ( ref( $spec->{v3_where} ) eq 'ARRAY' ? ( v3_where => $spec->{v3_where} ) : () ),
+            (
+                ref( $target->{scopes} ) eq 'HASH'
+                ? ( target_scopes => $target->{scopes} )
+                : ()
+            ),
+            (
+                ref( $spec->{v3_where} ) eq 'ARRAY'
+                ? ( v3_where => $spec->{v3_where} )
+                : ()
+            ),
         };
         $scopes_agree->($target);
         my ($matched_assoc) = grep {
-                 $_->{owner_key} eq $field
-              && Selecto::Identifier::same_table( $_->{table}, $candidate->{relation} )
+            $_->{owner_key} eq $field
+              && Selecto::Identifier::same_table( $_->{table},
+                $candidate->{relation} )
               && defined( $_->{source_scope_key} )
               && defined( $_->{target_scope_key} )
               && $_->{source_scope_key} ne $_->{target_scope_key}
@@ -5276,8 +5695,7 @@ sub _foreign_key_guards {
 
         # An association that pairs the tenant of the root with a column of that
         # table says that the table has tenants.
-        $candidate->{tenancy} =
-          [ 'error', 'foreign_key_tenant_field_conflict' ]
+        $candidate->{tenancy} = [ 'error', 'foreign_key_tenant_field_conflict' ]
           if $candidate->{tenancy}[0] eq 'shared'
           && grep {
             my $own = $_->{source_scope_key};
@@ -5286,7 +5704,8 @@ sub _foreign_key_guards {
               && defined( $_->{table} )
               && Selecto::Identifier::same_table( $_->{table},
                 $candidate->{relation} )
-              && grep { $_ eq $own } @{ $references->{root_tenant_fields} // [] }
+              && grep { $_ eq $own }
+              @{ $references->{root_tenant_fields} // [] }
           } @{ $references->{associations} };
 
         # A foreign key that records no tenancy of its own does not drop the
@@ -5295,7 +5714,7 @@ sub _foreign_key_guards {
         # nothing declares the target's tenancy.
         if ( $candidate->{tenancy}[0] eq 'undeclared' ) {
             my ($association) = grep {
-                     $_->{owner_key} eq $field
+                $_->{owner_key} eq $field
                   && Selecto::Identifier::same_table( $_->{table},
                     $candidate->{relation} )
             } _guarded_associations($references);
@@ -5317,21 +5736,23 @@ sub _foreign_key_guards {
           || !exists( $assignments->{$field} ) && !$sources->{$field};
         my $tenancy = _association_tenancy( $references, $association );
 
-        # The association names the row by another field than its key, and no foreign key
-        # is declared: there may be none. One of another tenant is refused.
+# The association names the row by another field than its key, and no foreign key
+# is declared: there may be none. One of another tenant is refused.
         my $optional = defined( $association->{related_key} )
-          && $association->{related_key} ne ( $association->{target_primary_key} // 'id' );
+          && $association->{related_key} ne
+          ( $association->{target_primary_key} // 'id' );
         next
           if $optional
-          && ( $tenancy->[0] eq 'shared' || _keyed_per_tenant( $references, $association ) );
+          && ( $tenancy->[0] eq 'shared'
+            || _keyed_per_tenant( $references, $association ) );
         push @candidates,
           {
             field        => $field,
             relation     => $association->{table},
             target_field => $association->{related_key}
               // $association->{target_primary_key} // 'id',
-            tenancy      => $tenancy,
-            association  => $association,
+            tenancy     => $tenancy,
+            association => $association,
             ( $optional ? ( outside => 1, optional => 1 ) : () ),
           };
     }
@@ -5342,14 +5763,31 @@ sub _foreign_key_guards {
             label => 'foreign-key work' );
         my $field = $association->{owner_key};
         next
-          if ( $declared{$field}
-            && ( ( exists( $assignments->{$field} ) && !_null_value( $assignments->{$field} ) ) || $sources->{$field} ) )
+          if (
+            $declared{$field}
+            && (
+                (
+                    exists( $assignments->{$field} )
+                    && !_null_value( $assignments->{$field} )
+                )
+                || $sources->{$field}
+            )
+          )
           || $command->operation eq 'update'
-          && ( !exists( $assignments->{$field} ) || _names_same_row( $references, $command ) );
+          && ( !exists( $assignments->{$field} )
+            || _names_same_row( $references, $command ) );
         my $tenancy = _association_tenancy( $references, $association );
-        _unsaid_owner( $association, field => $field, relation => $relation, %details )
-          if $tenancy->[0] eq 'undeclared' && $tenant_scoped && !$association->{owned}
-          && _unrecorded_tenancy( $references, $association->{table} )->[0] eq 'undeclared';
+        _unsaid_owner(
+            $association,
+            field    => $field,
+            relation => $relation,
+            %details
+          )
+          if $tenancy->[0] eq 'undeclared'
+          && $tenant_scoped
+          && !$association->{owned}
+          && _unrecorded_tenancy( $references, $association->{table} )->[0] eq
+          'undeclared';
         next unless $tenancy->[0] eq 'tenant';
         push @candidates,
           {
@@ -5366,10 +5804,14 @@ sub _foreign_key_guards {
       for grep { $_->{tenancy}[0] eq 'undeclared' } @candidates;
     my @composite;
     for my $spec ( @{ $references->{composite_keys} // [] } ) {
-        $work->consume_count( 'max_expression_nodes', scalar( @{ $spec->{keys} } ),
-            label => 'foreign-key work' );
-        my $candidate = _composite_candidate( $references, $command, $spec, $sources, $graph, %details )
-          // next;
+        $work->consume_count(
+            'max_expression_nodes',
+            scalar( @{ $spec->{keys} } ),
+            label => 'foreign-key work'
+        );
+        my $candidate =
+          _composite_candidate( $references, $command, $spec, $sources, $graph,
+            %details ) // next;
         $scopes_agree->( $spec->{references} );
         push @composite, $candidate;
     }
@@ -5417,23 +5859,29 @@ sub _foreign_key_guards {
               && grep { $_ eq ( $association->{source_scope_key} // '' ) }
               @{ $references->{root_tenant_fields} // [] } )
           || ( $candidate->{declared}
-              && ref( $candidate->{target_scopes} ) eq 'HASH'
-              && defined( $candidate->{target_scopes}{tenant} )
-              && @{ $references->{root_tenant_fields} // [] } );
+            && ref( $candidate->{target_scopes} ) eq 'HASH'
+            && defined( $candidate->{target_scopes}{tenant} )
+            && @{ $references->{root_tenant_fields} // [] } );
         my @conditions =
-            $kind ne 'tenant' ? ()
+          $kind ne 'tenant'
+          ? ()
           : !$columns ? (
             map { defined( $_->[1] ) ? $_ : () } [
                 $tenant_field,
-                $limit->( $tenants, $tenant_field, $candidate->{tenancy}[2], $authored ),
-                _own_tenant( $references, $tenant_field, $candidate->{tenancy}[2] )
+                $limit->(
+                    $tenants,                 $tenant_field,
+                    $candidate->{tenancy}[2], $authored
+                ),
+                _own_tenant(
+                    $references, $tenant_field, $candidate->{tenancy}[2]
+                )
             ]
           )
           : map {
             my $set = $limit->( $columns->{ $_->[1] }, @$_, $authored );
             Selecto::Error->throw(
                 'missing_tenant_scope',
-                'a referenced table with two tenant columns needs a value for each',
+'a referenced table with two tenant columns needs a value for each',
                 {
                     %where,
                     referenced   => $candidate->{relation},
@@ -5470,8 +5918,8 @@ sub _foreign_key_guards {
     # or text column exactly.
     my $within = sub {
         my ( $candidate, $condition ) = @_;
-        my $type = _agreed_type( $references, $candidate->{relation},
-            $condition->[0] );
+        my $type =
+          _agreed_type( $references, $candidate->{relation}, $condition->[0] );
         return {
             tenant_field => $condition->[0],
             tenants      => [ @{ $condition->[1] } ],
@@ -5479,8 +5927,8 @@ sub _foreign_key_guards {
         };
     };
 
-    # A new row may refer to itself, as a manager who has no other one: there is no
-    # stored row to look for, and it has its own tenant.
+ # A new row may refer to itself, as a manager who has no other one: there is no
+ # stored row to look for, and it has its own tenant.
     my $value_is_own = sub {
         my ( $candidate, $value ) = @_;
         my $key = $candidate->{target_field};
@@ -5488,15 +5936,18 @@ sub _foreign_key_guards {
           if $command->operation eq 'update'
           || $candidate->{more_keys} && $command->operation ne 'insert'
           || grep( {
-            my $own = $assignments->{ $_->{target_field} };
-            !defined( $_->{value} )
-              || !_known_assignment($own)
-              || ( _literal_value($own) // '' ) ne "$_->{value}"
+                my $own = $assignments->{ $_->{target_field} };
+                !defined( $_->{value} )
+                  || !_known_assignment($own)
+                  || ( _literal_value($own) // '' ) ne "$_->{value}"
           } @{ $candidate->{more_keys} // [] } )
           || $candidate->{outside}
           || ref($value)
           || !defined($value)
-          || !Selecto::Identifier::same_table( $candidate->{relation}, $references->{table} )
+          || !Selecto::Identifier::same_table(
+            $candidate->{relation},
+            $references->{table}
+          )
           || ( $candidate->{association} // {} )->{conditional}
           || !_known_assignment( $assignments->{$key} );
         my $own = _literal_value( $assignments->{$key} );
@@ -5507,7 +5958,8 @@ sub _foreign_key_guards {
           && defined($paired)
           && $paired ne $candidate->{tenancy}[1];
         return $command->operation eq 'insert'
-          || grep { $_ eq $key } @{ $command->metadata->{conflict_target} // [] };
+          || grep { $_ eq $key }
+          @{ $command->metadata->{conflict_target} // [] };
     };
     my ( %seen, @guards );
     for my $candidate (@candidates) {
@@ -5572,12 +6024,11 @@ sub _foreign_key_guards {
             %details )
           unless $candidate->{more_keys};
         Selecto::Error->throw( 'invalid_write',
-            'a reference must be given as a literal value',
-            \%where, )
+            'a reference must be given as a literal value', \%where, )
           if ref($value);
 
         my @conditions = $held->($candidate);
-        my $tscopes = $candidate->{target_scopes};
+        my $tscopes    = $candidate->{target_scopes};
         if ( ref($tscopes) eq 'HASH' && keys %$tscopes > 1 ) {
             my %have_col = map { $_->[0] => 1 } @conditions;
             for my $sname ( sort keys %$tscopes ) {
@@ -5594,10 +6045,11 @@ sub _foreign_key_guards {
                 }
             }
         }
-        my $itself     = $value_is_own->( $candidate, $value );
-        my $key = join "\0", @{$candidate}{qw(field relation target_field)},
+        my $itself = $value_is_own->( $candidate, $value );
+        my $key    = join "\0", @{$candidate}{qw(field relation target_field)},
           $candidate->{outside} // 0, ( map { $_->[0] } @conditions ),
-          map { @{$_}{qw(field target_field)} } @{ $candidate->{more_keys} // [] };
+          map { @{$_}{qw(field target_field)} }
+          @{ $candidate->{more_keys} // [] };
         next if $seen{$key}++;
         if ( grep { @{ $_->[1] } > 1 } @conditions ) {
             Selecto::Error->throw(
@@ -5607,10 +6059,14 @@ sub _foreign_key_guards {
             ) if $candidate->{more_keys};
             my @of_row = $rows->{guard}->( $candidate, \@conditions, $within );
             next if $itself;
-            $output->check_tree( $_, label => 'foreign-key guards' ) for @of_row;
+            $output->check_tree( $_, label => 'foreign-key guards' )
+              for @of_row;
             push @guards, @of_row;
-            next if @of_row && !$candidate->{outside} && !grep { $_->{conflict} } @of_row;
-            @conditions = grep { !$any || $_->[1] != $any } $rows->{given}->(@conditions);
+            next
+              if @of_row && !$candidate->{outside} && !grep { $_->{conflict} }
+              @of_row;
+            @conditions =
+              grep { !$any || $_->[1] != $any } $rows->{given}->(@conditions);
             next unless @conditions;
         }
         next if $itself;
@@ -5621,12 +6077,20 @@ sub _foreign_key_guards {
             relation     => $candidate->{relation},
             target_field => $candidate->{target_field},
             value        => $value,
-            ( $candidate->{more_keys} ? ( more_keys => $candidate->{more_keys} ) : () ),
-            ( $candidate->{outside} ? ( outside   => 1 ) : () ),
-            ( $candidate->{optional} ? ( optional => 1 ) : () ),
-            ( $generated            ? ( generated => 1 ) : () ),
-            ( $bound                ? ( bound     => 1 ) : () ),
-            ( ref( $candidate->{v3_where} ) eq 'ARRAY' ? ( v3_where => $candidate->{v3_where} ) : () ),
+            (
+                $candidate->{more_keys}
+                ? ( more_keys => $candidate->{more_keys} )
+                : ()
+            ),
+            ( $candidate->{outside}  ? ( outside   => 1 ) : () ),
+            ( $candidate->{optional} ? ( optional  => 1 ) : () ),
+            ( $generated             ? ( generated => 1 ) : () ),
+            ( $bound                 ? ( bound     => 1 ) : () ),
+            (
+                ref( $candidate->{v3_where} ) eq 'ARRAY'
+                ? ( v3_where => $candidate->{v3_where} )
+                : ()
+            ),
             ( $first ? %{ $within->( $candidate, $first ) } : () ),
             (
                 @more
@@ -5641,7 +6105,9 @@ sub _foreign_key_guards {
     for my $guard (
         @{ $references->{parent_choices} }
         ? _parent_choice_guards( $references, $command, $below, $bounded,
-            $held, $within, $tenant_scoped ? { relation => $relation, %details } : undef, $rows )
+            $held, $within,
+            $tenant_scoped ? { relation => $relation, %details } : undef,
+            $rows )
         : (),
         $rows->{below}->()
       )
@@ -5660,10 +6126,15 @@ sub _composite_candidate {
     my ( $references, $command, $spec, $sources, $graph, %details ) = @_;
     my $assignments = $command->assignments;
     my @keys        = @{ $spec->{keys} };
-    my @given = grep { exists( $assignments->{ $_->[0] } ) || $sources->{ $_->[0] } } @keys;
-    return undef
+    my @given =
+      grep { exists( $assignments->{ $_->[0] } ) || $sources->{ $_->[0] } }
+      @keys;
+    return
       if !@given
-      || grep { !$sources->{ $_->[0] } && _null_value( $assignments->{ $_->[0] } ) } @given;
+      || grep {
+        !$sources->{ $_->[0] }
+          && _null_value( $assignments->{ $_->[0] } )
+      } @given;
     my $target = $spec->{references};
     my %where  = (
         relation   => $command->relation,
@@ -5673,48 +6144,59 @@ sub _composite_candidate {
     );
     Selecto::Error->throw(
         'unsupported_feature',
-        'these columns lead to several tables, and nothing says which one is meant',
+'these columns lead to several tables, and nothing says which one is meant',
         \%where
     ) if $spec->{tables} > 1;
     my $operation = $command->operation;
+
     if ( $operation ne 'update' ) {
-        my %updated = map { ( $_ => 1 ) } @{ $command->metadata->{upsert_update_fields} // [] };
+        my %updated = map { ( $_ => 1 ) }
+          @{ $command->metadata->{upsert_update_fields} // [] };
         my $changed = grep { $updated{ $_->[0] } } @keys;
         Selecto::Error->throw(
             'invalid_write',
-            'a reference by several columns is given with all of them, or with an empty one',
+'a reference by several columns is given with all of them, or with an empty one',
             \%where
-        ) if @given < @keys || $operation eq 'upsert' && $changed && $changed < @keys;
+          )
+          if @given < @keys
+          || $operation eq 'upsert' && $changed && $changed < @keys;
     }
     my %given = map { ( $_->[0] => 1 ) } @given;
     my @parts = map {
         my ( $field, $there ) = @$_;
         my $value = $assignments->{$field};
         my $known = $given{$field} && !$sources->{$field};
-        Selecto::Error->throw( 'invalid_write',
-            'a reference must be given as a literal value', { %where, field => $field } )
-          if $known && !_known_assignment($value);
+        Selecto::Error->throw(
+            'invalid_write',
+            'a reference must be given as a literal value',
+            { %where, field => $field }
+        ) if $known && !_known_assignment($value);
         {
             field        => $field,
             target_field => $there,
             (
                   $sources->{$field} ? ( bound => 1 )
-                : $known             ? ( value  => _literal_value($value) )
+                : $known             ? ( value => _literal_value($value) )
                 :                      ( stored => $command->relation )
             )
         }
     } @keys;
 
     # The guard is named by a column that the write gives, a bound one first.
-    my ($first) = ( ( grep { $_->{bound} } @parts ), ( grep { !$_->{stored} } @parts ) );
+    my ($first) =
+      ( ( grep { $_->{bound} } @parts ), ( grep { !$_->{stored} } @parts ) );
     return {
         field        => $first->{field},
         relation     => "$target->{relation}",
         target_field => $first->{target_field},
         declared     => 1,
         tenancy      => _declared_tenancy( $references, $target, $graph ),
-        ( ref( $target->{scopes} ) eq 'HASH' ? ( target_scopes => $target->{scopes} ) : () ),
-        more_keys    => [ grep { $_ != $first } @parts ],
+        (
+            ref( $target->{scopes} ) eq 'HASH'
+            ? ( target_scopes => $target->{scopes} )
+            : ()
+        ),
+        more_keys => [ grep { $_ != $first } @parts ],
     };
 }
 
@@ -5722,7 +6204,7 @@ sub _composite_candidate {
 # with: the one that its declaration pairs, else that of the same name, else the only one.
 sub _own_tenant {
     my ( $references, $column, $paired ) = @_;
-    my @own = @{ $references->{root_tenant_fields} // [] };
+    my @own   = @{ $references->{root_tenant_fields} // [] };
     my ($own) = grep { defined($paired) && $_ eq $paired } @own;
     ($own) = grep { $_ eq $column } @own unless defined $own;
     return $own // ( @own == 1 ? $own[0] : undef );
@@ -5733,10 +6215,11 @@ sub _own_tenant {
 sub _any_tenant {
     my ( $references, $columns, $tenants, $limit, $lineage ) = @_;
     my @own = @{ $references->{root_tenant_fields} // [] };
-    return undef if !@own && !@{ ( $lineage // {} )->{columns} // [] };
-    return undef
+    return if !@own && !@{ ( $lineage // {} )->{columns} // [] };
+    return
       if $tenants
-      || grep { defined $limit->( $columns ? $columns->{$_} : undef, $_ ) } @own;
+      || grep { defined $limit->( $columns ? $columns->{$_} : undef, $_ ) }
+      @own;
     return [ undef, undef ];
 }
 
@@ -5748,17 +6231,18 @@ sub _any_tenant {
 #   below    those that hold a row of a graph to the tenant of the row above it
 #   lineage  the way up to a row with a tenant, for a row without a tenant column
 sub _row_tenants {
-    my ( $references, $command, $columns, $tenants, $limit, $lineage, $details ) = @_;
+    my ( $references, $command, $columns, $tenants, $limit, $lineage, $details )
+      = @_;
     my $assignments = $command->assignments;
     my $operation   = $command->operation;
     my @own         = @{ $references->{root_tenant_fields} // [] };
-    my $edge = $lineage;
+    my $edge        = $lineage;
     $lineage = undef if @own;
     my %updated =
-      map { ( $_ => 1 ) }
-        $operation eq 'update' ? keys %$assignments
-      : $operation eq 'upsert' ? grep { !ref } @{ $command->metadata->{upsert_update_fields} // [] }
-      :                          ();
+      map { ( $_ => 1 ) } $operation eq 'update' ? keys %$assignments
+      : $operation eq 'upsert' ? grep { !ref }
+      @{ $command->metadata->{upsert_update_fields} // [] }
+      : ();
     my %several = map {
         my $set = $limit->( $columns ? $columns->{$_} : $tenants, $_ );
         $set && @$set != 1 ? ( $_ => $set ) : ()
@@ -5767,30 +6251,43 @@ sub _row_tenants {
         my ( $relation, $column ) = @_;
         Selecto::Error->throw(
             'missing_tenant_scope',
-            'the write must name the tenant of this row: what it refers to may be of another one',
-            { %$details, relation => $references->{table}, referenced => $relation, tenant_field => $column }
+'the write must name the tenant of this row: what it refers to may be of another one',
+            {
+                %$details,
+                relation     => $references->{table},
+                referenced   => $relation,
+                tenant_field => $column
+            }
         );
     };
     my $literal = sub {
         my $value = $assignments->{ $_[0] };
         $value = $value->arguments->[0]
-          if blessed($value) && $value->isa('Selecto::Write::Expression') && $value->kind eq 'literal';
+          if blessed($value)
+          && $value->isa('Selecto::Write::Expression')
+          && $value->kind eq 'literal';
         return defined($value) && !ref($value) ? $value : undef;
     };
     my $own = sub {
         my ( $candidate, $condition, @known ) = @_;
         my $column = $condition->[2];
-        undef $column if defined($column) && @known && !grep { $_ && $_->{$column} } @known;
+        undef $column
+          if defined($column) && @known && !grep { $_ && $_->{$column} } @known;
         return $column // $refuse->( $candidate->{relation}, $condition->[0] );
     };
     my $above = sub {
         my ( $candidate, @conditions ) = @_;
         return map {
             my $column = $_->[0];
-            my $of     = _own_tenant( { root_tenant_fields => $lineage->{columns} }, $column )
-              // $refuse->( $candidate->{relation}, $column );
-            { column => $of, target => $column, steps => $lineage->{steps},
-              type => _agreed_type( $references, $candidate->{relation}, $column ) }
+            my $of = _own_tenant( { root_tenant_fields => $lineage->{columns} },
+                $column ) // $refuse->( $candidate->{relation}, $column );
+            {
+                column => $of,
+                target => $column,
+                steps  => $lineage->{steps},
+                type   =>
+                  _agreed_type( $references, $candidate->{relation}, $column )
+            }
         } @conditions;
     };
 
@@ -5798,7 +6295,8 @@ sub _row_tenants {
     my $value = sub {
         my ( $candidate, $condition ) = @_;
         my $column = $own->( $candidate, $condition );
-        return $literal->($column) // $refuse->( $candidate->{relation}, $condition->[0] );
+        return $literal->($column)
+          // $refuse->( $candidate->{relation}, $condition->[0] );
     };
     my %rows = (
         own     => $own,
@@ -5808,7 +6306,8 @@ sub _row_tenants {
     $rows{given} = sub {
         return map {
             @{ $_->[1] } == 1 ? $_
-              : $_->[2] && defined( $literal->( $_->[2] ) ) ? [ $_->[0], [ $literal->( $_->[2] ) ], $_->[2] ]
+              : $_->[2] && defined( $literal->( $_->[2] ) )
+              ? [ $_->[0], [ $literal->( $_->[2] ) ], $_->[2] ]
               : $_
         } @_;
     };
@@ -5827,17 +6326,24 @@ sub _row_tenants {
                     {
                         relation => $candidate->{relation},
                         key      => $candidate->{target_field},
-                        tenants  => [ map { $within->( $candidate, $_ ) } @one ],
+                        tenants => [ map { $within->( $candidate, $_ ) } @one ],
                         ( @above ? ( above => \@above ) : () ),
                         conditions => [
                             $lineage ? () : map {
                                 my $column = $own->( $candidate, $_ );
                                 my $given  = $new || $updated{$column};
                                 $value->( $candidate, $_ ) if $given;
-                                my $type = _agreed_type( $references, $candidate->{relation}, $_->[0] );
+                                my $type =
+                                  _agreed_type( $references,
+                                    $candidate->{relation},
+                                    $_->[0] );
                                 {
-                                    from => $given ? 'given' : 'stored',
-                                    left => $column, right => $_->[0], op => 'eq', open => 0, tenant => 1,
+                                    from   => $given ? 'given' : 'stored',
+                                    left   => $column,
+                                    right  => $_->[0],
+                                    op     => 'eq',
+                                    open   => 0,
+                                    tenant => 1,
                                     ( defined($type) ? ( type => $type ) : () ),
                                 }
                             } @several
@@ -5846,10 +6352,18 @@ sub _row_tenants {
                 ],
             };
         };
-        return $guard->( 0, new_key => 1 ) if $operation eq 'update' && ( $lineage || grep { !$updated{ $own->( $candidate, $_ ) } } @several );
+        return $guard->( 0, new_key => 1 )
+          if $operation eq 'update'
+          && ( $lineage
+            || grep { !$updated{ $own->( $candidate, $_ ) } } @several );
         if ($lineage) {
             return $guard->( 1, new_key => 1 ) if $operation eq 'insert';
-            return ( $guard->( 1, new_key => 1 ), $updated{ $candidate->{field} } ? $guard->( 0, conflict => 1, new_key => 1 ) : () );
+            return (
+                $guard->( 1, new_key => 1 ),
+                $updated{ $candidate->{field} }
+                ? $guard->( 0, conflict => 1, new_key => 1 )
+                : ()
+            );
         }
         $value->( $candidate, $_ ) for @several;
         return () if $operation ne 'upsert' || !$updated{ $candidate->{field} };
@@ -5858,11 +6372,15 @@ sub _row_tenants {
 
     # A row with a tenant column below another one has the tenant of that one.
     $rows{below} = sub {
-        my @held = grep { $several{$_} && ( $operation ne 'update' || $updated{$_} ) } @own;
+        my @held =
+          grep { $several{$_} && ( $operation ne 'update' || $updated{$_} ) }
+          @own;
         return () unless $edge && @held;
 
         # Nothing limits the write, and the row above belongs to no tenant.
-        return () if !@{ $edge->{columns} } && !grep { defined } map { @{ $several{$_} } } @held;
+        return ()
+          if !@{ $edge->{columns} } && !grep { defined }
+          map { @{ $several{$_} } } @held;
         my $step  = $edge->{steps}[0];
         my $guard = sub {
             my ( $given, %flags ) = @_;
@@ -5876,12 +6394,24 @@ sub _row_tenants {
                         tenants    => [],
                         conditions => [
                             map {
-                                my $of = @{ $edge->{steps} } == 1
-                                  ? _own_tenant( { root_tenant_fields => $edge->{columns} }, $_ )
+                                my $of =
+                                  @{ $edge->{steps} } == 1
+                                  ? _own_tenant(
+                                    { root_tenant_fields => $edge->{columns} },
+                                    $_
+                                  )
                                   : undef;
                                 $refuse->( $step->{relation}, $_ )
-                                  if !defined($of) || $given->{$_} && !defined( $literal->($_) );
-                                { from => $given->{$_} ? 'given' : 'stored', left => $_, right => $of, op => 'eq', open => 0, tenant => 1 }
+                                  if !defined($of)
+                                  || $given->{$_} && !defined( $literal->($_) );
+                                {
+                                    from   => $given->{$_} ? 'given' : 'stored',
+                                    left   => $_,
+                                    right  => $of,
+                                    op     => 'eq',
+                                    open   => 0,
+                                    tenant => 1
+                                }
                             } @held
                         ],
                     }
@@ -5889,8 +6419,10 @@ sub _row_tenants {
             };
         };
         return $guard->( \%updated ) if $operation eq 'update';
-        return ( $guard->( { map { ( $_ => 1 ) } @own }, new_key => 1 ),
-            $operation eq 'upsert' ? $guard->( \%updated, conflict => 1 ) : () );
+        return (
+            $guard->( { map { ( $_ => 1 ) } @own }, new_key => 1 ),
+            $operation eq 'upsert' ? $guard->( \%updated, conflict => 1 ) : ()
+        );
     };
     return \%rows;
 }
@@ -5957,21 +6489,23 @@ sub _agreed_type {
 # of the row that an upsert changes. "scoped" has the error details of a write that
 # belongs to a tenant: its parent may be in no table without a declared tenant.
 sub _parent_choice_guards {
-    my ( $references, $command, $below, $bounded, $held, $within, $scoped, $rows ) = @_;
+    my ( $references, $command, $below, $bounded, $held, $within, $scoped,
+        $rows )
+      = @_;
     my $assignments = $command->assignments;
     my $operation   = $command->operation;
     my @own         = @{ $references->{root_tenant_fields} // [] };
-    my %known       = map { ( $_ => 1 ) } grep {
-        _known_assignment( $assignments->{$_} )
-    } keys %$assignments;
+    my %known       = map { ( $_ => 1 ) }
+      grep { _known_assignment( $assignments->{$_} ) } keys %$assignments;
     my @guards;
     for my $choice ( @{ $references->{parent_choices} } ) {
-        my $field  = $choice->{field};
-        my $source = $below->{$field};
+        my $field   = $choice->{field};
+        my $source  = $below->{$field};
         my @parents = grep {
-            !$source
+                !$source
               || $_->{table} eq $source->{relation}
-              && ( $_->{related_key} // $_->{target_primary_key} // 'id' ) eq $source->{key}
+              && ( $_->{related_key} // $_->{target_primary_key} // 'id' ) eq
+              $source->{key}
         } @{ $choice->{parents} };
         my @read =
           map { $_->{left} } map { @{ $_->{conditions} // [] } } @parents;
@@ -5979,15 +6513,19 @@ sub _parent_choice_guards {
             my ( $stored, $given, %flags ) = @_;
             return unless $flags{new_key} || grep { $given->{$_} } @read;
 
-            # A row that an association without conditions finds says nothing of the
-            # others: which table the new values name is not known, as for a new key.
+       # A row that an association without conditions finds says nothing of the
+       # others: which table the new values name is not known, as for a new key.
             my $own_key = $field eq ( $references->{primary_key} // '' );
-            if (   !$source
+            if (
+                   !$source
                 && !$own_key
                 && ( grep { !@{ $_->{conditions} // [] } } @parents )
-                && ( $scoped
+                && (
+                    $scoped
                     || grep { $_->[0] eq 'tenant' && $bounded->( $_->[1] ) }
-                    map { _parent_tenancy( $references, $field, $_ ) } @parents ) )
+                    map { _parent_tenancy( $references, $field, $_ ) } @parents
+                )
+              )
             {
                 _assert_reference_agreement( $references, $field,
                     %{ $scoped // {} } );
@@ -5996,13 +6534,17 @@ sub _parent_choice_guards {
             }
             return unless grep { @{ $_->{conditions} // [] } } @parents;
             my $guard = {
-                field   => $field,
+                field => $field,
                 %flags,
                 parents => [
                     map {
-                        _parent_of_choice( $references, $field, $_, $stored,
-                            $given, $bounded, $held, $within,
-                            $source || $own_key ? undef : $scoped, $rows )
+                        _parent_of_choice(
+                            $references,                           $field,
+                            $_,                                    $stored,
+                            $given,                                $bounded,
+                            $held,                                 $within,
+                            $source || $own_key ? undef : $scoped, $rows
+                        )
                     } @parents
                 ],
                 $own_key && !$source
@@ -6010,8 +6552,8 @@ sub _parent_choice_guards {
                 : (),
             };
 
-            # Without a known value of its conditions an association would take any
-            # row that has the key.
+         # Without a known value of its conditions an association would take any
+         # row that has the key.
             return if $flags{new_key} && grep {
                 my @conditions = @{ $_->{conditions} // [] };
                 @conditions && !grep {
@@ -6022,13 +6564,16 @@ sub _parent_choice_guards {
         };
 
         # A declared foreign key to which the write gives a value of its own.
-        my $new_key = !$source && _given_key( $references, $field, $assignments );
+        my $new_key =
+          !$source && _given_key( $references, $field, $assignments );
         if ( $operation ne 'update' ) {
             my %given = ( %known, map { ( $_ => 1 ) } keys %$below );
             $add->( undef, \%given, $new_key ? ( new_key => 1 ) : () )
               if $source || $new_key;
             next if $operation eq 'insert';
-            my %updated = map { ( $_ => 1 ) } grep { !ref }
+            my %updated =
+              map  { ( $_ => 1 ) }
+              grep { !ref }
               @{ $command->metadata->{upsert_update_fields} // [] };
             $add->(
                 { map { ( $_ => 1 ) } grep { !$updated{$_} } @read, @own },
@@ -6039,8 +6584,11 @@ sub _parent_choice_guards {
         }
         elsif ( $new_key || !exists $assignments->{$field} ) {
             $add->(
-                { map { ( $_ => 1 ) } grep { !exists $assignments->{$_} } @read,
-                    @own },
+                {
+                    map { ( $_ => 1 ) }
+                      grep { !exists $assignments->{$_} } @read,
+                    @own
+                },
                 \%known,
                 $new_key ? ( new_key => 1 ) : ()
             );
@@ -6055,7 +6603,8 @@ sub _choice_fields {
     my ( $references, $choice ) = @_;
     my %seen = map { ( $_ => 1 ) } @{ $references->{root_tenant_fields} // [] };
     return grep { !$seen{$_}++ }
-      map { $_->{left} } map { @{ $_->{conditions} // [] } } @{ $choice->{parents} };
+      map { $_->{left} }
+      map { @{ $_->{conditions} // [] } } @{ $choice->{parents} };
 }
 
 # Whether the conditions choose the row of a key in a write that is held to a tenant.
@@ -6064,12 +6613,14 @@ sub _held_choice {
     my ( $references, $choice, $source, $scoped ) = @_;
     return 0
       unless $scoped
-      || grep { _parent_tenancy( $references, $choice->{field}, $_ )->[0] eq 'tenant' }
-      @{ $choice->{parents} };
+      || grep {
+        _parent_tenancy( $references, $choice->{field}, $_ )->[0] eq 'tenant'
+      } @{ $choice->{parents} };
     return 1 unless $source;
     my @named = grep {
         $_->{table} eq $source->{relation}
-          && ( $_->{related_key} // $_->{target_primary_key} // 'id' ) eq $source->{key}
+          && ( $_->{related_key} // $_->{target_primary_key} // 'id' ) eq
+          $source->{key}
     } @{ $choice->{parents} };
     return @named && !grep { !@{ $_->{conditions} // [] } } @named;
 }
@@ -6102,8 +6653,11 @@ sub _with_default_choices {
         next
           unless _held_choice( $references, $choice, $source,
             $references->{tenant_data} || $above )
-          && ( $source || _given_key( $references, $choice->{field}, $assignments ) );
-        for my $field ( grep { defined $defaults->{$_} } _choice_fields( $references, $choice ) ) {
+          && ( $source
+            || _given_key( $references, $choice->{field}, $assignments ) );
+        for my $field ( grep { defined $defaults->{$_} }
+            _choice_fields( $references, $choice ) )
+        {
             my $value = $assignments->{$field};
             next
               if exists( $assignments->{$field} )
@@ -6114,7 +6668,8 @@ sub _with_default_choices {
         }
     }
     return $command unless %filled;
-    return ( $command->with_assignments( { %$assignments, %filled } ), sort keys %filled );
+    return ( $command->with_assignments( { %$assignments, %filled } ),
+        sort keys %filled );
 }
 
 # Whether a write gives a declared foreign key a value of its own. NULL names no parent.
@@ -6136,17 +6691,26 @@ sub _require_known_choice {
     my ( $references, $choice, $command, $source, %details ) = @_;
     my $field       = $choice->{field};
     my $assignments = $command->assignments;
-    return if !$source && exists( $assignments->{$field} ) && _null_value( $assignments->{$field} );
+    return
+         if !$source
+      && exists( $assignments->{$field} )
+      && _null_value( $assignments->{$field} );
     my $operation = $command->operation;
     my @fields    = _choice_fields( $references, $choice );
-    if ( !$source && $field eq ( $references->{primary_key} // '' ) && $operation ne 'update' ) {
-        my %updated = map { ( $_ => 1 ) } grep { !ref }
-          @{ $command->metadata->{upsert_update_fields} // [] };
+    if (  !$source
+        && $field eq ( $references->{primary_key} // '' )
+        && $operation ne 'update' )
+    {
+        my %updated = map { ( $_ => 1 ) }
+          grep { !ref } @{ $command->metadata->{upsert_update_fields} // [] };
         @fields = grep { $operation eq 'upsert' && $updated{$_} } @fields;
     }
-    my $new_row = $operation ne 'update' && ( $source || exists $assignments->{$field} );
+    my $new_row =
+      $operation ne 'update' && ( $source || exists $assignments->{$field} );
     my ($missing) = grep {
-        exists( $assignments->{$_} ) ? !_known_assignment( $assignments->{$_} ) : $new_row
+        exists( $assignments->{$_} )
+          ? !_known_assignment( $assignments->{$_} )
+          : $new_row
     } @fields;
     Selecto::Error->throw(
         'invalid_domain',
@@ -6170,10 +6734,11 @@ sub _parent_tenancy {
     return $tenancy
       unless $tenancy->[0] eq 'undeclared'
       && $target
-      && Selecto::Identifier::same_table( $association->{table}, $target->{relation} );
+      && Selecto::Identifier::same_table( $association->{table},
+        $target->{relation} );
     my $declared = _declared_tenancy( $references, $target );
-    return
-        $declared->[0] eq 'tenant' ? [ @$declared, _paired_root( $references, $declared->[1] ) ]
+    return $declared->[0] eq 'tenant'
+      ? [ @$declared, _paired_root( $references, $declared->[1] ) ]
       : $declared->[0] eq 'shared' ? $declared
       :                              $tenancy;
 }
@@ -6183,7 +6748,8 @@ sub _foreign_key_target {
     my ( $references, $field ) = @_;
     my $spec   = ( $references->{foreign_keys} // {} )->{$field};
     my $target = ref($spec) eq 'HASH' ? $spec->{references} : undef;
-    return ref($target) eq 'HASH'
+    return
+         ref($target) eq 'HASH'
       && defined( $target->{relation} )
       && !ref( $target->{relation} ) ? $target : undef;
 }
@@ -6195,12 +6761,14 @@ sub _refuse_unconditional_parent {
     my ( $references, $field, $parents, %details ) = @_;
     my $target = _foreign_key_target( $references, $field );
     my %tables = map { ( $_ => 1 ) } $target ? "$target->{relation}" : (),
-      grep { !$target || !Selecto::Identifier::same_table( $_, $target->{relation} ) }
-      map  { $_->{table} } @$parents;
+      grep {
+        !$target || !Selecto::Identifier::same_table( $_, $target->{relation} )
+      }
+      map { $_->{table} } @$parents;
     return if keys(%tables) < 2;
     Selecto::Error->throw(
         'invalid_domain',
-        'a reference with conditions names several relations; declare conditions for each association',
+'a reference with conditions names several relations; declare conditions for each association',
         {
             code       => 'foreign_key_tenant_scope_undeclared',
             field      => $field,
@@ -6216,15 +6784,18 @@ sub _refuse_unconditional_parent {
 # the conditions whose value is known. Without a trusted tenant the row's own tenant
 # holds its parent, as in the join of a read.
 sub _parent_of_choice {
-    my ( $references, $field, $association, $stored, $given, $bounded, $held,
-        $within, $scoped, $rows ) = @_;
+    my (
+        $references, $field, $association, $stored, $given,
+        $bounded,    $held,  $within,      $scoped, $rows
+    ) = @_;
     my $candidate = {
         field       => $field,
         relation    => $association->{table},
         tenancy     => _parent_tenancy( $references, $field, $association ),
         association => $association,
     };
-    $candidate->{tenancy} = _unrecorded_tenancy( $references, $association->{table} )
+    $candidate->{tenancy} =
+      _unrecorded_tenancy( $references, $association->{table} )
       if $candidate->{tenancy}[0] eq 'undeclared';
     my ( $kind, $tenant_field, $root ) = @{ $candidate->{tenancy} };
     _undeclared_reference( $candidate, %$scoped )
@@ -6236,20 +6807,33 @@ sub _parent_of_choice {
             @tenants = $held->($candidate);
             my @several = grep { @{ $_->[1] } > 1 } @tenants;
             @tenants = grep { @{ $_->[1] } == 1 } @tenants;
-            unshift @conditions,
-              map { { left => $rows->{own}->( $candidate, $_, $stored, $given ), op => 'eq', right => $_->[0], tenant => 1 } } @several
+            unshift @conditions, map {
+                {
+                    left   => $rows->{own}->( $candidate, $_, $stored, $given ),
+                    op     => 'eq',
+                    right  => $_->[0],
+                    tenant => 1
+                }
+              } @several
               if @several && !$rows->{lineage};
-            @above = $rows->{above}->( $candidate, @several ) if @several && $rows->{lineage};
+            @above = $rows->{above}->( $candidate, @several )
+              if @several && $rows->{lineage};
         }
         elsif ( defined $root ) {
             unshift @conditions,
-              { left => $root, op => 'eq', right => $tenant_field, tenant => 1 };
+              {
+                left   => $root,
+                op     => 'eq',
+                right  => $tenant_field,
+                tenant => 1
+              };
         }
     }
     return {
         relation => $association->{table},
-        key      => $association->{related_key} // $association->{target_primary_key} // 'id',
-        tenants  => [ map { $within->( $candidate, $_ ) } @tenants ],
+        key      => $association->{related_key}
+          // $association->{target_primary_key} // 'id',
+        tenants => [ map { $within->( $candidate, $_ ) } @tenants ],
         (
             _keyed_per_tenant( $references, $association )
               || ref( $association->{target_primary_key} )
@@ -6264,7 +6848,8 @@ sub _parent_of_choice {
                     $stored && $stored->{$left} ? 'stored'
                   : $given->{$left}             ? 'given'
                   :                               undef;
-                my $type = _agreed_type( $references, $association->{table}, $right );
+                my $type =
+                  _agreed_type( $references, $association->{table}, $right );
                 $from
                   ? {
                     from  => $from,
@@ -6272,8 +6857,8 @@ sub _parent_of_choice {
                     right => $right,
                     op    => $_->{op},
                     open  => $_->{open} ? 1 : 0,
-                    ( $_->{tenant} ? ( tenant => 1 ) : () ),
-                    ( defined($type) ? ( type => $type ) : () ),
+                    ( $_->{tenant}   ? ( tenant => 1 )     : () ),
+                    ( defined($type) ? ( type   => $type ) : () ),
                   }
                   : ()
             } @conditions
@@ -6284,11 +6869,9 @@ sub _parent_of_choice {
 # An adapter of another kind than Selecto::SQL may not know these guards.
 sub _require_parent_choices {
     my ( $self, $guards, %details ) = @_;
-    Selecto::Error->throw(
-        'write_capability_missing',
+    Selecto::Error->throw( 'write_capability_missing',
         'adapter cannot check a parent that a field of the row chooses',
-        \%details
-      )
+        \%details )
       if ( grep { $_->{parents} } @$guards )
       && !$self->{adapter}->can('_parent_choice_sql');
     return;
@@ -6298,7 +6881,7 @@ sub _require_parent_choices {
 # key or an association: the order of writes to such rows matters.
 sub _self_reference_fields {
     my ($references) = @_;
-    my $table        = $references->{table} // '';
+    my $table        = $references->{table}        // '';
     my $foreign_keys = $references->{foreign_keys} // {};
     my %fields;
     for my $field ( keys %$foreign_keys ) {
@@ -6314,10 +6897,11 @@ sub _self_reference_fields {
           if $association->{through}
           || $association->{static}
           || ( $association->{table} // '' ) ne $table;
-        my $field =
-          $association->{ $association->{cardinality} eq 'one'
+        my $field = $association->{
+            $association->{cardinality} eq 'one'
             ? 'owner_key'
-            : 'related_key' };
+            : 'related_key'
+        };
         $fields{$field} = 1 if defined $field;
     }
     return [ sort keys %fields ];
@@ -6382,32 +6966,44 @@ sub _names_same_row {
     return 0
       if !defined($value)
       || ref($value)
-      || lc( ( $references->{types} // {} )->{$key} // '' ) !~ /\A(?:integer|int|bigint|smallint|id|uuid)\z/;
+      || lc( ( $references->{types} // {} )->{$key} // '' ) !~
+      /\A(?:integer|int|bigint|smallint|id|uuid)\z/;
     for my $condition ( _conjuncts( $command->predicate ) ) {
-        next unless $condition->kind =~ /\A(?:eq|in)\z/ && _is_tenant_comparison( $condition, $key );
+        next
+          unless $condition->kind =~ /\A(?:eq|in)\z/
+          && _is_tenant_comparison( $condition, $key );
         my $named = $condition->arguments->[1];
-        my @named = map { blessed($_) ? $_->arguments->[0] : $_ } ref($named) eq 'ARRAY' ? @$named : $named;
-        return 1 if @named == 1 && defined( $named[0] ) && !ref( $named[0] ) && "$named[0]" eq "$value";
+        my @named = map { blessed($_) ? $_->arguments->[0] : $_ }
+          ref($named) eq 'ARRAY' ? @$named : $named;
+        return 1
+          if @named == 1
+          && defined( $named[0] )
+          && !ref( $named[0] )
+          && "$named[0]" eq "$value";
     }
     return 0;
 }
 
 sub _keyed_per_tenant {
     my ( $references, $association ) = @_;
-    return 0 unless $association->{authored_scope}
+    return 0
+      unless $association->{authored_scope}
       && defined( $association->{target_tenant_field} )
       && defined( $association->{target_scope_key} )
       && $association->{target_scope_key} eq $association->{target_tenant_field}
       && grep { $_ eq ( $association->{source_scope_key} // '' ) }
       @{ $references->{root_tenant_fields} // [] };
-    # In Domain v3, source_scope_key/target_scope_key is inferred from rows.tenant
-    # on every tenanted association; only an explicit tenant column in `on` or a
-    # compound primary key declares per-tenant keys.
+
+  # In Domain v3, source_scope_key/target_scope_key is inferred from rows.tenant
+  # on every tenanted association; only an explicit tenant column in `on` or a
+  # compound primary key declares per-tenant keys.
     my $on = $association->{on};
     if ( ref($on) eq 'HASH' ) {
         my $sk = $association->{source_scope_key};
         my $tk = $association->{target_scope_key};
-        return ( defined($sk) && exists( $on->{$sk} ) && ( $on->{$sk} // '' ) eq $tk ) ? 1 : 0;
+        return ( defined($sk)
+              && exists( $on->{$sk} )
+              && ( $on->{$sk} // '' ) eq $tk ) ? 1 : 0;
     }
     return 1;
 }
@@ -6570,9 +7166,9 @@ sub _assert_lookups_public {
           : 0;
     };
 
-    # The relations this contract describes as another domain: this domain
-    # itself, or schemas keyed or backed by that name, whose table may be written
-    # with its database schema.
+   # The relations this contract describes as another domain: this domain
+   # itself, or schemas keyed or backed by that name, whose table may be written
+   # with its database schema.
     my $targets = sub {
         my ($name) = @_;
         return () unless defined($name) && !ref($name);
@@ -6694,8 +7290,11 @@ sub _matches_parent_key {
     return 0 unless defined($key) && !ref($key);
     my @keys = _key_fields($primary);
     @keys = grep { $_ ne $tenant } @keys
-      if @keys > 1 && defined($tenant) && defined($child_tenant) && !ref($child_tenant);
-    return @keys == 1 && defined($keys[0]) && $keys[0] eq $key;
+      if @keys > 1
+      && defined($tenant)
+      && defined($child_tenant)
+      && !ref($child_tenant);
+    return @keys == 1 && defined( $keys[0] ) && $keys[0] eq $key;
 }
 
 # Under a tenant-bounded root, a graph or sync relationship's
@@ -6722,9 +7321,16 @@ sub _assert_unique_parent_keys {
     my $writes = $domain->_writes_view;
     return unless ref($writes) eq 'HASH';
     my $work    = Selecto::OperationBudget->new( code => 'invalid_domain' );
-    my @pending = ( [ $domain->table, $domain->primary_key, $domain->tenant_field, $writes, [] ] );
+    my @pending = (
+        [
+            $domain->table,        $domain->primary_key,
+            $domain->tenant_field, $writes,
+            []
+        ]
+    );
     while ( my $entry = shift @pending ) {
-        my ( $table, $primary_key, $parent_tenant, $parent_writes, $path ) = @$entry;
+        my ( $table, $primary_key, $parent_tenant, $parent_writes, $path ) =
+          @$entry;
         my $relationships =
           ref($parent_writes) eq 'HASH'
           ? $parent_writes->{relationships}
@@ -6757,7 +7363,11 @@ sub _assert_unique_parent_keys {
             my $child_tenant =
               defined( $child_source->{tenant_field} )
               ? $child_source->{tenant_field}
-              : ( ref( $child_source->{rows} ) eq 'HASH' ? $child_source->{rows}{tenant} : undef );
+              : (
+                ref( $child_source->{rows} ) eq 'HASH'
+                ? $child_source->{rows}{tenant}
+                : undef
+              );
             Selecto::Error->throw(
                 'invalid_domain',
 'a relationship\'s parent_key must be its parent\'s primary key or a single-column upsert conflict target',
@@ -6770,7 +7380,8 @@ sub _assert_unique_parent_keys {
               )
               if defined($parent_key)
               && !ref($parent_key)
-              && !_matches_parent_key( $primary_key, $parent_key, $parent_tenant, $child_tenant )
+              && !_matches_parent_key( $primary_key, $parent_key,
+                $parent_tenant, $child_tenant )
               && !$unique{"$parent_key"}
               && !_references_bounded_child($spec);
             next unless ref($child) eq 'HASH';
@@ -6795,11 +7406,14 @@ sub _assert_unique_parent_keys {
 sub _require_own_parent_key {
     my ( $self, $parent, $parent_key, $spec, %where ) = @_;
     return
-      if _matches_parent_key( $parent->{primary_key}, $parent_key,
-        $parent->{domain}->tenant_field, $spec->{domain}{source}{tenant_field} )
-      || _references_bounded_child($spec);
+      if _matches_parent_key(
+        $parent->{primary_key},
+        $parent_key,
+        $parent->{domain}->tenant_field,
+        $spec->{domain}{source}{tenant_field}
+      ) || _references_bounded_child($spec);
     return
-      unless defined( $self->{scope}{tenant} )
+         unless defined( $self->{scope}{tenant} )
       || defined( $self->_graph_required_predicate )
       || grep {
              defined( $_->tenant_field )
@@ -6808,7 +7422,7 @@ sub _require_own_parent_key {
       } grep { defined } $self->{domain}, $parent->{domain};
     Selecto::Error->throw(
         'invalid_domain',
-        'a nested write under a tenant or a required filter needs the primary key'
+'a nested write under a tenant or a required filter needs the primary key'
           . ' of the parent as its parent_key',
         {
             code       => 'foreign_key_tenant_scope_undeclared',
@@ -6972,9 +7586,10 @@ sub _assert_reference_agreement {
 # The tenant column that a tenancy names, also one that the domain contradicts.
 sub _named_tenant {
     my ($tenancy) = @_;
-    return $tenancy->[0] eq 'tenant' ? $tenancy->[1]
-      : $tenancy->[0] eq 'error'     ? $tenancy->[2] // ''
-      :                                '';
+    return
+        $tenancy->[0] eq 'tenant' ? $tenancy->[1]
+      : $tenancy->[0] eq 'error'  ? $tenancy->[2] // ''
+      :                             '';
 }
 
 # references.tenant_field when declared: a field, or false for a relation that all
@@ -6999,7 +7614,8 @@ sub _declared_tenancy {
           @{ $references->{schemas} },
     );
     my %fields = map { ( "$_->{tenant_field}" => 1 ) }
-      grep { defined( $_->{tenant_field} ) && !ref( $_->{tenant_field} ) } @candidates;
+      grep { defined( $_->{tenant_field} ) && !ref( $_->{tenant_field} ) }
+      @candidates;
     if ( defined( my $field = $target->{tenant_field} ) ) {
 
         # Another domain of the graph may say that the table has tenants.
@@ -7028,7 +7644,12 @@ sub _declared_tenancy {
 # reference. A domain in which another one gives that table a tenant does not load.
 sub _unrecorded_tenancy {
     my ( $references, $table ) = @_;
-    return [ ( grep { Selecto::Identifier::same_table( $_, $table ) } @{ $references->{shared_tables} // [] } ) ? 'shared' : 'undeclared' ];
+    return [
+        (
+            grep { Selecto::Identifier::same_table( $_, $table ) }
+              @{ $references->{shared_tables} // [] }
+        ) ? 'shared' : 'undeclared'
+    ];
 }
 
 # The tenant columns that a domain and those of the relationships below it declare,
@@ -7039,11 +7660,13 @@ sub _graph_tenants {
     my @tenants;
     while ( my $contract = shift @contracts ) {
         my $references = _contract_references($contract);
-        push @tenants, map { [ $references->{table}, $_ ] }
+        push @tenants,
+          map { [ $references->{table}, $_ ] }
           @{ $references->{root_tenant_fields} }
           if defined $references->{table};
         push @tenants, map { [ $_->{table}, "$_->{tenant_field}" ] }
-          grep { defined( $_->{tenant_field} ) && !ref( $_->{tenant_field} ) } @{ $references->{schemas} };
+          grep { defined( $_->{tenant_field} ) && !ref( $_->{tenant_field} ) }
+          @{ $references->{schemas} };
         my $relationships = ( $contract->{writes} // {} )->{relationships};
         push @contracts, grep { ref eq 'HASH' }
           map  { $_->{domain} }
@@ -7067,8 +7690,9 @@ sub _association_paths {
         next unless blessed($node) && $node->isa('Selecto::Expression');
         my $kind      = $node->kind;
         my $arguments = $node->arguments;
-        if ($kind eq 'value') {
-            $paths{$_} = 1 for Selecto::Expression->association_references($node);
+        if ( $kind eq 'value' ) {
+            $paths{$_} = 1
+              for Selecto::Expression->association_references($node);
         }
         if ( $kind eq 'exists' ) {
             $paths{ $arguments->[0] } = 1;
@@ -7106,8 +7730,15 @@ sub _has_conjunct {
 # exactly once, so preview shows the statement execute would run.
 
 sub plan_action {
-    return Selecto::DieScope::selecto(\&plan_action, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
+    return Selecto::DieScope::selecto(
+        \&plan_action,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
     my ( $self, $intent ) = @_;
     $self->assert_domain_identity;
     return Selecto::Write::FieldValidators->with_budget(
@@ -7119,7 +7750,10 @@ sub plan_action {
                 context => {
                     %{ $self->{write_context} // {} },
                     %{ $self->{context}       // {} },
-                    ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+                    (
+                        map { $_ => $self->{scope}{$_} }
+                          keys %{ $self->{scope} // {} }
+                    ),
                 },
             );
         },
@@ -7140,8 +7774,15 @@ my %ACTION_COMPARATOR = (
 # already carry the target, transition source state, and declared
 # preconditions; the planned cardinality becomes the expected row count.
 sub action_command {
-    return Selecto::DieScope::selecto(\&action_command, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
+    return Selecto::DieScope::selecto(
+        \&action_command,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
     my ( $self, $plan, %options ) = @_;
     return Selecto::Write::FieldValidators->with_budget(
         sub {
@@ -7228,40 +7869,55 @@ sub _action_command {
         );
     }
     my @filters = map { _action_filter($_) } @{ $plan->filters // [] };
-    if ( $plan->can('v3_if_filters') && ref( $plan->v3_if_filters ) eq 'ARRAY' ) {
-        push @filters, map { Selecto::Expression->from_filter_ast($_) } @{ $plan->v3_if_filters };
+    if ( $plan->can('v3_if_filters') && ref( $plan->v3_if_filters ) eq 'ARRAY' )
+    {
+        push @filters,
+          map { Selecto::Expression->from_filter_ast($_) }
+          @{ $plan->v3_if_filters };
     }
     Selecto::Error->throw( 'invalid_action_plan',
         'action plans must filter their target' )
       unless @filters;
-    my $returning = $options{returning}
-      // ( ref( $plan->v3_action_grant ) eq 'HASH' ? $plan->v3_action_grant->{returning} : undef );
+    my $returning = $options{returning} // (
+        ref( $plan->v3_action_grant ) eq 'HASH'
+        ? $plan->v3_action_grant->{returning}
+        : undef
+    );
     return Selecto::Write::Command->new(
         operation   => $operation,
         relation    => $self->{domain}->table,
-        assignments => $operation eq 'delete' ? {}
+        assignments => $operation eq 'delete'
+        ? {}
         : _action_assignments( $plan, $self->{domain} ),
         predicate => @filters == 1 ? $filters[0]
         : Selecto::Expression->all(@filters),
         expected_count => 0 + $count,
         metadata       => {
             defined($returning)
-              ? ( returning => ref($returning) eq 'ARRAY' ? [ @$returning ] : $returning )
-              : ()
+            ? (
+                returning => ref($returning) eq 'ARRAY'
+                ? [@$returning]
+                : $returning
+              )
+            : ()
         },
     );
 }
 
 sub _merge_v3_action_writes {
     my ( $base_writes, $grant, $domain ) = @_;
-    my %w = %{ Selecto::Domain::V3::Decode->copy( $base_writes // {} ) };
+    my %w  = %{ Selecto::Domain::V3::Decode->copy( $base_writes // {} ) };
     my $op = $grant->{operation};
     $w{operations}{$op} = {
         %{ $w{operations}{$op} // {} },
         enabled              => JSON::PP::true,
         bulk                 => JSON::PP::true,
         expected_cardinality => 'many',
-        ( defined( $grant->{returning} ) ? ( returning => $grant->{returning} ) : () ),
+        (
+            defined( $grant->{returning} )
+            ? ( returning => $grant->{returning} )
+            : ()
+        ),
         (
             ref( $grant->{conflict_target} ) eq 'ARRAY'
             ? ( conflict_targets => [ $grant->{conflict_target} ] )
@@ -7282,45 +7938,61 @@ sub _merge_v3_action_writes {
 
 sub _check_v3_action_input_refs {
     my ( $self, $plan ) = @_;
-    return unless $plan->can('v3_input_refs') && ref( $plan->v3_input_refs ) eq 'ARRAY' && @{ $plan->v3_input_refs };
+    return
+         unless $plan->can('v3_input_refs')
+      && ref( $plan->v3_input_refs ) eq 'ARRAY'
+      && @{ $plan->v3_input_refs };
     my $adapter = $self->{adapter};
     return unless $adapter->can('dbh') && $adapter->dbh;
     my $dbh    = $adapter->dbh;
     my $tables = $self->{domain}{v3_tables} // {};
 
     for my $iref ( @{ $plan->v3_input_refs } ) {
-        my ( $target_id, $limited ) = Selecto::Domain::V3::Check::_referred( $iref->{refers_to} );
-        my $tbl = $tables->{$target_id} or next;
+        my ( $target_id, $limited ) =
+          Selecto::Domain::V3::Check::_referred( $iref->{refers_to} );
+        my $tbl          = $tables->{$target_id} or next;
         my @pk_no_scopes = grep {
             my $c = $_;
             !grep { $_ eq $c } values %{ $tbl->{scopes} // {} }
-        } ( ref( $tbl->{primary_key} ) eq 'ARRAY' ? @{ $tbl->{primary_key} } : ( $tbl->{primary_key} ) );
+        } (
+            ref( $tbl->{primary_key} ) eq 'ARRAY'
+            ? @{ $tbl->{primary_key} }
+            : ( $tbl->{primary_key} )
+        );
         my $pk_col = $pk_no_scopes[0] // next;
 
         my @bind = ( $iref->{value} );
-        my @conds = ( $adapter->_sql_name($pk_col) . ' = ' . $adapter->placeholder(1) );
+        my @conds =
+          ( $adapter->_sql_name($pk_col) . ' = ' . $adapter->placeholder(1) );
         if ( !$self->{domain}->all_tenants ) {
             for my $sc ( sort keys %{ $tbl->{scopes} // {} } ) {
                 my $sval = $self->{scope}{$sc};
                 next unless defined $sval;
                 push @bind, $sval;
-                push @conds, $adapter->_sql_name( $tbl->{scopes}{$sc} ) . ' = ' . $adapter->placeholder( scalar @bind );
+                push @conds,
+                  $adapter->_sql_name( $tbl->{scopes}{$sc} ) . ' = '
+                  . $adapter->placeholder( scalar @bind );
             }
         }
-        if ( $limited && ref( $limited->{where} ) eq 'ARRAY' && @{ $limited->{where} } ) {
-            my ( $w_only, $w_corr ) = $adapter->_compile_v3_assoc_where(
-                $self->{domain}, $limited->{where}, $tbl->{source_table}, undef, \@bind
-            );
+        if (   $limited
+            && ref( $limited->{where} ) eq 'ARRAY'
+            && @{ $limited->{where} } )
+        {
+            my ( $w_only, $w_corr ) =
+              $adapter->_compile_v3_assoc_where( $self->{domain},
+                $limited->{where}, $tbl->{source_table}, undef, \@bind );
             push @conds, @$w_only, @$w_corr;
         }
         my $tbl_sql = $adapter->_relation_sql( undef, $tbl->{source_table} );
         my ($found) = $dbh->selectrow_array(
-            "SELECT 1 FROM $tbl_sql WHERE " . join( ' AND ', @conds ) . ' LIMIT 1',
+            "SELECT 1 FROM $tbl_sql WHERE "
+              . join( ' AND ', @conds )
+              . ' LIMIT 1',
             {}, @bind
         );
         Selecto::Error->throw(
             'foreign_key_violation',
-            "action input $iref->{input} references a missing or disallowed row",
+"action input $iref->{input} references a missing or disallowed row",
             { input => $iref->{input} }
         ) unless $found;
     }
@@ -7339,9 +8011,12 @@ sub _action_upsert_metadata {
     my %key     = map { ( "$_" => 1 ) } @$target;
     my $fields  = ref( $writes->{fields} ) eq 'HASH' ? $writes->{fields} : {};
     my @updates = sort grep {
-        !$key{$_} && ref( $fields->{$_} ) eq 'HASH' && $fields->{$_}{updatable}
-        && !Selecto::Write::Policy->forbidden_for($fields->{$_}, 'update')
-        && !grep { $_ } @{$fields->{$_}}{qw(immutable write_once server_managed)}
+             !$key{$_}
+          && ref( $fields->{$_} ) eq 'HASH'
+          && $fields->{$_}{updatable}
+          && !Selecto::Write::Policy->forbidden_for( $fields->{$_}, 'update' )
+          && !grep { $_ }
+          @{ $fields->{$_} }{qw(immutable write_once server_managed)}
     } keys %{ $plan->changes // {} };
     Selecto::Error->throw(
         'invalid_action_plan',
@@ -7376,33 +8051,41 @@ sub _preview_action_operation {
 sub _with_action_conditions {
     my ( $self, $plan, $execute, $work ) = @_;
     my $action = ( $self->{domain}{v3_actions} // {} )->{ $plan->action } // {};
-    my $conditions = $action->{if} // [];
-    my $complex = 0;
+    my $conditions = $action->{if}                                        // [];
+    my $complex    = 0;
     for my $one (@$conditions) {
         Selecto::Domain::V3::Check::_walk_filter(
-            $one, sub { }, sub { $complex = 1 }, sub { $complex = 1 } );
+            $one, sub { },
+            sub { $complex = 1 },
+            sub { $complex = 1 }
+        );
     }
     return $work->() unless $complex;
 
     my $check = sub {
         my ($engine) = @_;
-        my @target = map { _action_filter($_) } @{ $plan->filters };
+        my @target   = map { _action_filter($_) } @{ $plan->filters };
         my $expected = $plan->expected_cardinality->[1];
-        my $guard = Selecto::Expression->from_filter_ast( [ 'and', $conditions ] );
+        my $guard =
+          Selecto::Expression->from_filter_ast( [ 'and', $conditions ] );
         {
             local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
-            my $query = Selecto::Query->new->select( @{ $engine->domain->primary_keys } )
+            my $query =
+              Selecto::Query->new->select( @{ $engine->domain->primary_keys } )
               ->where( Selecto::Expression->all(@target) );
             if ( $execute && $engine->adapter->name ne 'sqlite' ) {
+
                 # Lock first so that a concurrent write through the owner
                 # cannot change its children between this check and the DML.
                 $engine->all( $query->_copy( row_lock => 'update' ) );
             }
-            my $rows = $engine->all( $query->where($guard) )->{rows};
+            my $rows    = $engine->all( $query->where($guard) )->{rows};
             my %matched = map { $_JSON_CANONICAL->encode($_) => 1 } @$rows;
-            Selecto::Error->throw( 'action_cardinality_mismatch', 'action conditions did not hold for every target' )
+            Selecto::Error->throw( 'action_cardinality_mismatch',
+                'action conditions did not hold for every target' )
               unless keys(%matched) == $expected;
         }
+
         # Only the command built for this checked execution may omit the
         # additional read predicates. Standalone plans retain their guards.
         local $plan->{v3_if_filters} = [];
@@ -7415,12 +8098,16 @@ sub _preview_action {
     my ( $self, $plan, %options ) = @_;
     $self->assert_domain_identity;
     $self->_validate_selected_action($plan) unless exists( $options{grant} );
-    my $review = $self->_confirmation( 'preview', $plan, \%options );
+    my $review   = $self->_confirmation( 'preview', $plan, \%options );
     my $decision = $self->_authorize_action( $plan, 'preview', %options );
     $self->_validate_selected_action($plan) if exists( $options{grant} );
-    return $self->_with_action_conditions( $plan, 0, sub {
-        $self->_preview_checked_action( $plan, $decision, $review, %options );
-    } );
+    return $self->_with_action_conditions(
+        $plan, 0,
+        sub {
+            $self->_preview_checked_action( $plan, $decision, $review,
+                %options );
+        }
+    );
 }
 
 sub _preview_checked_action {
@@ -7439,9 +8126,12 @@ sub _preview_checked_action {
                 };
             }
             local $self->{_v3_action_writes_override} = $plan->v3_action_grant
-              if $plan->can('v3_action_grant') && ref( $plan->v3_action_grant ) eq 'HASH';
-            local $self->{_may_leave} = { map { $_ => 1 } @{ $plan->v3_may_leave } }
-              if $plan->can('v3_may_leave') && ref( $plan->v3_may_leave ) eq 'ARRAY';
+              if $plan->can('v3_action_grant')
+              && ref( $plan->v3_action_grant ) eq 'HASH';
+            local $self->{_may_leave} =
+              { map { $_ => 1 } @{ $plan->v3_may_leave } }
+              if $plan->can('v3_may_leave')
+              && ref( $plan->v3_may_leave ) eq 'ARRAY';
             if ( ref( $plan->collection_patches ) eq 'HASH'
                 && keys %{ $plan->collection_patches } )
             {
@@ -7489,8 +8179,7 @@ sub _confirmation {
     return Selecto::Action::Confirmation->confirmed( $self, $plan,
         $options->{confirmed} )
       if $phase eq 'execute';
-    return
-         ( $options->{review}
+    return ( $options->{review}
           || Selecto::Action::Confirmation->required( $self->{domain}, $plan ) )
       && Selecto::Action::Confirmation->reviewed( $self, $plan );
 }
@@ -7515,11 +8204,15 @@ sub _execute_action {
     $self->assert_domain_identity;
     $self->_validate_selected_action($plan) unless exists( $options{grant} );
     my $confirmed = $self->_confirmation( 'execute', $plan, \%options );
-    my $decision = $self->_authorize_action( $plan, 'execute', %options );
+    my $decision  = $self->_authorize_action( $plan, 'execute', %options );
     $self->_validate_selected_action($plan) if exists( $options{grant} );
-    return $self->_with_action_conditions( $plan, 1, sub {
-        $self->_execute_checked_action( $plan, $decision, $confirmed, %options );
-    } );
+    return $self->_with_action_conditions(
+        $plan, 1,
+        sub {
+            $self->_execute_checked_action( $plan, $decision, $confirmed,
+                %options );
+        }
+    );
 }
 
 sub _execute_checked_action {
@@ -7537,15 +8230,22 @@ sub _execute_checked_action {
                         action => $plan->action,
                         inputs => $plan->inputs,
                         target => $plan->target,
-                        ( $plan->v3_host   ? ( host   => $plan->v3_host )   : () ),
-                        ( $plan->v3_events ? ( events => $plan->v3_events ) : () ),
+                        ( $plan->v3_host ? ( host => $plan->v3_host ) : () ),
+                        (
+                            $plan->v3_events
+                            ? ( events => $plan->v3_events )
+                            : ()
+                        ),
                     },
                 };
             }
             local $self->{_v3_action_writes_override} = $plan->v3_action_grant
-              if $plan->can('v3_action_grant') && ref( $plan->v3_action_grant ) eq 'HASH';
-            local $self->{_may_leave} = { map { $_ => 1 } @{ $plan->v3_may_leave } }
-              if $plan->can('v3_may_leave') && ref( $plan->v3_may_leave ) eq 'ARRAY';
+              if $plan->can('v3_action_grant')
+              && ref( $plan->v3_action_grant ) eq 'HASH';
+            local $self->{_may_leave} =
+              { map { $_ => 1 } @{ $plan->v3_may_leave } }
+              if $plan->can('v3_may_leave')
+              && ref( $plan->v3_may_leave ) eq 'ARRAY';
             if ( ref( $plan->collection_patches ) eq 'HASH'
                 && keys %{ $plan->collection_patches } )
             {
@@ -7644,8 +8344,15 @@ sub _validate_selected_action {
 }
 
 sub grant_action {
-    return Selecto::DieScope::selecto(\&grant_action, [ref($_[0]) && $_[0]{adapter} && exists($_[0]{adapter}{dbh}) ? $_[0]{adapter}{dbh} : ()], @_)
-      if $SIG{__DIE__};
+    return Selecto::DieScope::selecto(
+        \&grant_action,
+        [
+                 ref( $_[0] )
+              && $_[0]{adapter}
+              && exists( $_[0]{adapter}{dbh} ) ? $_[0]{adapter}{dbh} : ()
+        ],
+        @_
+    ) if $SIG{__DIE__};
     my ( $self, $plan, %options ) = @_;
     return Selecto::Write::FieldValidators->with_budget(
         sub {
@@ -7769,9 +8476,7 @@ sub _action_assignments {
                 'structured input requires a JSON field',
                 { field => $field }
             ) unless $type =~ /\A(?:json|jsonb|map)\z/;
-            my $encoded = eval {
-                $_JSON_CANONICAL->encode($value);
-            };
+            my $encoded = eval { $_JSON_CANONICAL->encode($value); };
             Selecto::Error->throw(
                 'invalid_action_changes',
                 'action JSON value is not portable',
@@ -7835,9 +8540,11 @@ sub apply_view {
 
 sub enforce_query {
     my ( $self, $command, $query ) = @_;
-    return $self->enforce_query_evidence( $command,
-        Selecto::QueryEnforcement->capture( $self->domain, $query,
-            $self->adapter ),
+    return $self->enforce_query_evidence(
+        $command,
+        Selecto::QueryEnforcement->capture(
+            $self->domain, $query, $self->adapter
+        ),
     );
 }
 
@@ -7964,18 +8671,23 @@ sub _validate_write_command {
           eq 'HASH';
     }
     my $effective_writes = _checked_writes( $self->{domain}->_writes_view );
-    my $effective_cols   = ( ( $self->{domain}->_contract_view // {} )->{source} // {} )->{columns};
+    my $effective_cols =
+      ( ( $self->{domain}->_contract_view // {} )->{source} // {} )->{columns};
     if ( ref( $self->{_v3_action_writes_override} ) eq 'HASH' ) {
-        $effective_writes = _merge_v3_action_writes( $effective_writes, $self->{_v3_action_writes_override}, $self->{domain} );
-        $effective_cols   = {};    # Action opens its own write for its named stored columns
+        $effective_writes =
+          _merge_v3_action_writes( $effective_writes,
+            $self->{_v3_action_writes_override},
+            $self->{domain} );
+        $effective_cols =
+          {};    # Action opens its own write for its named stored columns
     }
     return $self->_validate_command_against_contract(
         $command,
-        fields              => _field_types( $self->{domain} ),
-        types               => _field_types( $self->{domain} ),
+        fields       => _field_types( $self->{domain} ),
+        types        => _field_types( $self->{domain} ),
         input_fields => _input_fields( $self->{domain}, $command->operation ),
-        columns             => $effective_cols,
-        writes              => $effective_writes,
+        columns      => $effective_cols,
+        writes       => $effective_writes,
         values_foreign_keys => $self->{domain}->_values_foreign_keys_view,
         allowed_ops         => undef,
         reference_only      => $options{reference_only},
@@ -8003,8 +8715,8 @@ sub _check_input_values {
         { map { $_ => $given->{$_} } grep { $only->{$_} } keys %$given },
         {
             types   => _field_types($domain),
-            columns => ( ( $domain->_contract_view // {} )->{source} // {} )
-              ->{columns}
+            columns =>
+              ( ( $domain->_contract_view // {} )->{source} // {} )->{columns}
         }
     );
 }
@@ -8103,15 +8815,16 @@ sub _validate_command_against_contract {
     # especially while checking many required fields, instead of copying the
     # whole command once for every field. No snapshot survives this call.
     my $assignments = $operation eq 'delete' ? {} : $command->assignments;
-    if ( defined($fields_spec) && !$context{reference_only}
+    if (   defined($fields_spec)
+        && !$context{reference_only}
         && ( $operation eq 'insert' || $operation eq 'upsert' ) )
     {
         my @missing = sort grep {
             my $field = $_;
-            my $spec = $fields_spec->{$field};
+            my $spec  = $fields_spec->{$field};
             ref($spec) eq 'HASH'
               && $spec->{required}
-              && !grep({ $_ eq $field } @{ $context{bound_fields} // [] })
+              && !grep( { $_ eq $field } @{ $context{bound_fields} // [] } )
               && _required_write_value_missing( $assignments, $_ )
         } keys %$fields_spec;
         Selecto::Error->throw(
@@ -8125,7 +8838,7 @@ sub _validate_command_against_contract {
         ) if @missing;
     }
     if ( $domain_fields && $operation ne 'delete' ) {
-        for my $field ( sort keys %{ $assignments } ) {
+        for my $field ( sort keys %{$assignments} ) {
             Selecto::Error->throw(
                 'unknown_field',
                 "write field is not declared by $label",
@@ -8152,7 +8865,7 @@ sub _validate_command_against_contract {
               && Selecto::Write::Limits->field_allowed( $writes,
                 $context{columns}, $operation, $field );
         }
-        for my $field ( _mutation_reference_fields( $assignments ) ) {
+        for my $field ( _mutation_reference_fields($assignments) ) {
             Selecto::Error->throw(
                 'unknown_field',
                 "mutation expression field is not a stored field of $label",
@@ -8346,7 +9059,7 @@ sub _validate_graph_node {
         Selecto::Error->throw( 'write_relation_mismatch',
             'independent graph row must use the root domain relation' )
           unless $command->relation eq $self->{domain}->table;
-        $command = $self->_govern_graph_root( $node );
+        $command = $self->_govern_graph_root($node);
         my $writes = _checked_writes( $self->{domain}->_writes_view );
         return (
             {
@@ -8375,6 +9088,7 @@ sub _validate_graph_node {
         Selecto::Error->throw( 'invalid_write_graph',
             "graph binding references unavailable node $binding->{from}" )
           unless $parent;
+
         # A node the core nested write compiled names its relationship, so
         # several declarations of one physical edge stay distinguishable.
         my $named = eval { $command->metadata->{nested_graph}{relationship} };
@@ -8410,11 +9124,16 @@ sub _validate_graph_node {
         'nested writes must declare their relationship domain',
         { relation => $command->relation, graph_node => $node->{id} },
     ) unless $edge->{fields_known};
-    my $node_mode = eval { $command->metadata->{nested_graph}{mutation_mode} } // '';
-    if ( ( $edge->{relationship_policy}{requires_owned_set}
-            || ( $edge->{relationship_policy}{owned_sync} && $node_mode eq 'full_set' ) )
-        && ( $contexts->{ $bindings->[0]{from} }{operation} // '' ) eq
-        'update' )
+    my $node_mode =
+      eval { $command->metadata->{nested_graph}{mutation_mode} } // '';
+    if (
+        (
+            $edge->{relationship_policy}{requires_owned_set}
+            || (   $edge->{relationship_policy}{owned_sync}
+                && $node_mode eq 'full_set' )
+        )
+        && ( $contexts->{ $bindings->[0]{from} }{operation} // '' ) eq 'update'
+      )
     {
         # A full-set omission request has an actual owned-set operation. An
         # informational command mode cannot replace that cleanup structure.
@@ -8449,31 +9168,44 @@ sub _validate_graph_node {
     my $scope         = $edge->{tenant_scope};
     my $nested_domain = _native_relationship_domain( $edge->{contract} );
     my $nested_engine = $self->_graph_engine($nested_domain);
-    my $limits = $self->_node_limits( $node, $contexts->{ $bindings->[0]{from} },
+    my $limits =
+      $self->_node_limits( $node, $contexts->{ $bindings->[0]{from} },
         $edge, $nested_domain, $owned_sets );
     if ( $limits && @{ $limits->{comparisons} } ) {
         my %seen;
         $node->{comparisons} = [
-            grep { !$seen{ join "\0", map { $_ // '' } @{$_}{qw(field op from key open)} }++ }
-              @{ $node->{comparisons} // [] },
-            map { { %$_, from => $bindings->[0]{from} } } @{ $limits->{comparisons} }
+            grep {
+                !$seen{
+                    join "\0",
+                    map { $_ // '' } @{$_}{qw(field op from key open)}
+                }++
+            } @{ $node->{comparisons} // [] },
+            map {
+                { %$_, from => $bindings->[0]{from} }
+            } @{ $limits->{comparisons} }
         ];
     }
     my @tenants = map {
         my $from = $_->{from};
-        map { { %$_, from => $from } }
-          $self->_parent_tenants( $contexts->{$from}{domain}, $nested_domain )
+        map {
+            { %$_, from => $from }
+        } $self->_parent_tenants( $contexts->{$from}{domain}, $nested_domain )
     } @$bindings;
     for my $comparison ( @{ $node->{comparisons} // [] } ) {
-        for ( [ $nested_domain, $comparison->{field} ],
-            [ $contexts->{ $comparison->{from} }{domain}, $comparison->{key} ] )
+        for (
+            [ $nested_domain, $comparison->{field} ],
+            [ $contexts->{ $comparison->{from} }{domain}, $comparison->{key} ]
+          )
         {
             my ( $domain, $field ) = @$_;
-            Selecto::Error->throw( 'unknown_field',
+            Selecto::Error->throw(
+                'unknown_field',
                 "graph comparison requires a stored field: $field",
-                { field => $field, graph_node => $node->{id} } )
+                { field => $field, graph_node => $node->{id} }
+              )
               if !exists $domain->fields->{$field}
-              || ref( $domain->_field_metadata_view($field)->{computed} ) eq 'HASH';
+              || ref( $domain->_field_metadata_view($field)->{computed} ) eq
+              'HASH';
         }
     }
     $nested_engine->_refuse_readonly_source( $command,
@@ -8552,8 +9284,11 @@ sub _validate_graph_node {
         [ map { $contexts->{ $_->{from} } } @$bindings ],
         graph_node => $node->{id}
     );
-    $nested_engine->_require_compiled_tenant( $command,
-        $self->_graph_required_predicate, graph_node => $node->{id} );
+    $nested_engine->_require_compiled_tenant(
+        $command,
+        $self->_graph_required_predicate,
+        graph_node => $node->{id}
+    );
     my %prior = map { ( Scalar::Util::refaddr($_) => 1 ) }
       Selecto::SQL::_top_conjuncts($before_confine);
     $post_image_scope = Selecto::QueryEnforcement::combine( $post_image_scope,
@@ -8566,11 +9301,12 @@ sub _validate_graph_node {
     my %returning_fields =
       map { ( $_ => $nested_domain->_field_metadata_view($_) ) }
       keys %nested_fields;
+
     # A bound field takes its value from a row that this graph wrote, so it is
     # guarded only where it refers to another table too.
     my $references = _contract_references( $edge->{contract}, $edge->{table} );
     $references->{shared_tables} = $self->{domain}->_shared_table_names;
-    my %below      = map {
+    my %below = map {
         (
             $_->{field} => {
                 relation => $contexts->{ $_->{from} }{table},
@@ -8582,9 +9318,13 @@ sub _validate_graph_node {
     ( $command, my @defaults ) =
       _with_default_choices( $references, $command, \%below, $tenanted );
     push @$trusted, @defaults;
-    $command = Selecto::Write::Policy->apply( $command, $edge->{writes},
-        \%returning_fields, trusted_field => $trusted, bound_fields => [map { $_->{field} } @$bindings],
-        capabilities => $self->{capabilities} );
+    $command = Selecto::Write::Policy->apply(
+        $command, $edge->{writes},
+        \%returning_fields,
+        trusted_field => $trusted,
+        bound_fields  => [ map { $_->{field} } @$bindings ],
+        capabilities  => $self->{capabilities}
+    );
     $self->_validate_command_against_contract(
         $command,
         (
@@ -8596,7 +9336,7 @@ sub _validate_graph_node {
         input_fields  => _input_fields( $nested_domain, $command->operation ),
         columns       => ( $edge->{contract}{source} // {} )->{columns},
         writes        => $edge->{writes},
-        bound_fields => [map { $_->{field} } @$bindings],
+        bound_fields  => [ map { $_->{field} } @$bindings ],
         allowed_ops   => $edge->{allowed_ops},
         label         => $command->relation,
         trusted_field => $trusted,
@@ -8605,10 +9345,18 @@ sub _validate_graph_node {
     # The way from this row up to one that has a tenant column.
     my $parent  = $contexts->{ $bindings->[0]{from} };
     my $lineage = {
-        columns => $parent->{lineage} ? $parent->{lineage}{columns}
-        : _root_tenant_fields( $parent->{domain}->tenant_field, $parent->{domain}->_write_limit_scope ),
+        columns => $parent->{lineage}
+        ? $parent->{lineage}{columns}
+        : _root_tenant_fields(
+            $parent->{domain}->tenant_field,
+            $parent->{domain}->_write_limit_scope
+        ),
         steps => [
-            { relation => $parent->{table}, key => $bindings->[0]{key}, child_key => $bindings->[0]{field} },
+            {
+                relation  => $parent->{table},
+                key       => $bindings->[0]{key},
+                child_key => $bindings->[0]{field}
+            },
             @{ ( $parent->{lineage} // {} )->{steps} // [] }
         ],
     };
@@ -8628,9 +9376,9 @@ sub _validate_graph_node {
             ),
             $self->{domain}
         ),
-        graph_node => $node->{id},
-        graph      => $self->{domain},
-        tenanted   => $tenanted,
+        graph_node    => $node->{id},
+        graph         => $self->{domain},
+        tenanted      => $tenanted,
         below         => \%below,
         lineage       => $lineage,
         engine_scopes => $self->{scope},
@@ -8657,8 +9405,8 @@ sub _validate_graph_node {
                 ? ( __selecto_post_image_scope => $post_image_scope )
                 : ()
             ),
-            ( $limits ? ( __selecto_association_limits => $limits ) : () ),
-            ( @tenants ? ( __selecto_parent_tenants => \@tenants ) : () ),
+            ( $limits  ? ( __selecto_association_limits => $limits )   : () ),
+            ( @tenants ? ( __selecto_parent_tenants     => \@tenants ) : () ),
             $nested_engine->_tenant_fields_metadata(
                 grep { exists $edge->{fields}{$_} } @{
                     _root_tenant_fields(
@@ -8668,9 +9416,9 @@ sub _validate_graph_node {
                 }
             ),
             __selecto_self_references => _self_reference_fields($references),
-            __selecto_insert_types => $edge->{field_types},
-            __selecto_limits       => $self->{limits},
-            __selecto_write_limit  => $self->{limits}->get('max_action_targets')
+            __selecto_insert_types    => $edge->{field_types},
+            __selecto_limits          => $self->{limits},
+            __selecto_write_limit => $self->{limits}->get('max_action_targets')
         }
     );
     return (
@@ -8689,7 +9437,7 @@ sub _validate_graph_node {
             lineage       => @{ $references->{root_tenant_fields} }
             ? { columns => $references->{root_tenant_fields}, steps => [] }
             : $lineage,
-            through       => $edge->{names},
+            through => $edge->{names},
         },
         $command
     );
@@ -8721,7 +9469,7 @@ sub _match_relationship {
         $named )
       = @_;
     my $relationships = $parent_context->{relationships};
-    return undef unless ref($relationships) eq 'HASH';
+    return undef   unless ref($relationships) eq 'HASH';
     $named = undef unless defined($named) && exists $relationships->{$named};
     my ( $chosen, @names );
     for my $name ( sort keys %$relationships ) {
@@ -8796,29 +9544,38 @@ sub _match_relationship {
 # its where and its conditions, as {predicate, read, comparisons, fields}; undef
 # where it asks nothing. The association has the name of the relationship and
 # leads by the same key to the same table.
-my %FROM_CHILD =
-  ( eq => 'eq', ne => 'ne', lt => 'gt', lte => 'gte', gt => 'lt', gte => 'lte' );
+my %FROM_CHILD = (
+    eq  => 'eq',
+    ne  => 'ne',
+    lt  => 'gt',
+    lte => 'gte',
+    gt  => 'lt',
+    gte => 'lte'
+);
 
 sub _association_limits {
     my ( $self, $owner, $name, $child, $parent_key, $child_key, %details ) = @_;
-    my $association = $owner->{associations}{$name} // return undef;
-    return undef
-      if defined( $association->through )
+    my $association = $owner->{associations}{$name} // return;
+    return
+         if defined( $association->through )
       || $association->table ne $child->table
-      || !grep { !ref && defined && $_ eq $parent_key } _key_fields( $association->owner_key );
-    return undef
-      unless grep { !ref && defined && $_ eq $child_key } _key_fields( $association->related_key );
+      || !grep { !ref && defined && $_ eq $parent_key }
+      _key_fields( $association->owner_key );
+    return
+      unless grep { !ref && defined && $_ eq $child_key }
+      _key_fields( $association->related_key );
     my $where      = $association->where;
     my $v3_where   = $association->v3_where;
     my $conditions = $association->conditions // [];
     my @v3_child;
+
     if ( ref($v3_where) eq 'ARRAY' && @$v3_where ) {
         for my $raw (@$v3_where) {
             next if Selecto::Domain::V3::Compile::_ast_uses_this($raw);
             push @v3_child, $raw;
         }
     }
-    return undef unless keys(%$where) || @v3_child || @$conditions;
+    return unless keys(%$where) || @v3_child || @$conditions;
     my ( %fields, @met, $unstated );
     for my $field ( sort keys %$where ) {
         my $value = $where->{$field};
@@ -8826,7 +9583,9 @@ sub _association_limits {
         $fields{$_} = 1 for $field, $other // ();
         $unstated //= $field if defined $other;
         push @met,
-            defined($other) ? Selecto::Expression->ne( $field, Selecto::Expression->field($other) )
+          defined($other)
+          ? Selecto::Expression->ne( $field,
+            Selecto::Expression->field($other) )
           : defined($value) ? Selecto::Expression->eq( $field, $value )
           :                   Selecto::Expression->is_null($field);
     }
@@ -8848,12 +9607,17 @@ sub _association_limits {
     }
     my @comparisons = map {
         $fields{ $_->{right} } = 1;
-        { field => $_->{right}, op => $FROM_CHILD{ $_->{op} }, key => $_->{left}, ( $_->{open} ? ( open => 1 ) : () ) }
+        {
+            field => $_->{right},
+            op    => $FROM_CHILD{ $_->{op} },
+            key   => $_->{left},
+            ( $_->{open} ? ( open => 1 ) : () )
+        }
     } @$conditions;
     for my $field ( sort keys %fields ) {
         Selecto::Error->throw(
             'query_rule_not_evaluable',
-            "the association $name compares $field, which the domain of its children does not store",
+"the association $name compares $field, which the domain of its children does not store",
             { relationship => $name, field => $field, %details }
           )
           if !exists $child->fields->{$field}
@@ -8861,10 +9625,13 @@ sub _association_limits {
     }
     my $read = Selecto::QueryEnforcement::combine(@met);
     return {
-        name        => $name,
-        read        => $read,
-        predicate   => defined($unstated) ? undef
-          : Selecto::QueryEnforcement::filter_as_read( $child, $self->{adapter}, $read ),
+        name      => $name,
+        read      => $read,
+        predicate => defined($unstated)
+        ? undef
+        : Selecto::QueryEnforcement::filter_as_read(
+            $child, $self->{adapter}, $read
+        ),
         unstated    => $unstated,
         comparisons => \@comparisons,
         fields      => \%fields,
@@ -8877,9 +9644,12 @@ sub _association_limits {
 sub _parent_tenants {
     my ( $self, $parent, $child ) = @_;
     my $tenant = defined( $self->{scope}{tenant} );
-    my @pairs  = Selecto::Write::ParentTenant->pairs( $self->{domain}, $parent, $child,
+    my @pairs =
+      Selecto::Write::ParentTenant->pairs( $self->{domain}, $parent, $child,
         $tenant && !grep { !defined $_->tenant_field } $parent, $child );
-    return if $tenant && @pairs == 1
+    return
+         if $tenant
+      && @pairs == 1
       && @{ Selecto::Write::ParentTenant::_columns($parent) } == 1
       && @{ Selecto::Write::ParentTenant::_columns($child) } == 1;
     return @pairs;
@@ -8891,9 +9661,13 @@ sub _stored_limits {
     my ( $limits, %details ) = @_;
     Selecto::Error->throw(
         'query_rule_not_evaluable',
-        "the association $limits->{name} compares $limits->{unstated} with another field of the same row,"
+"the association $limits->{name} compares $limits->{unstated} with another field of the same row,"
           . ' so its stored rows cannot be written through their parent',
-        { relationship => $limits->{name}, field => $limits->{unstated}, %details }
+        {
+            relationship => $limits->{name},
+            field        => $limits->{unstated},
+            %details
+        }
     ) if defined $limits->{unstated};
     return $limits->{predicate};
 }
@@ -8909,21 +9683,27 @@ sub _node_limits {
     if ( @names > 1 ) {
         my ($set) = grep {
             my $set = $_;
-            $set->{parent} eq $binding->{from} && grep { $_ eq $node->{id} } @{ $set->{nodes} }
+            $set->{parent} eq $binding->{from} && grep { $_ eq $node->{id} }
+              @{ $set->{nodes} }
         } @{ $owned_sets // [] };
         @names = ( $set->{relationship} ) if $set;
     }
     my @limits;
     for my $name (@names) {
-        my $limits = $self->_association_limits( $parent->{domain}, $name, $child,
+        my $limits =
+          $self->_association_limits( $parent->{domain}, $name, $child,
             $binding->{key}, $binding->{field}, graph_node => $node->{id} );
-        return undef unless $limits;
+        return unless $limits;
         push @limits, $limits;
     }
     Selecto::Error->throw(
         'write_relation_mismatch',
-        'graph node must name its relationship: several lead to its table with different conditions',
-        { relation => $node->{command}->relation, graph_node => $node->{id}, relationships => \@names }
+'graph node must name its relationship: several lead to its table with different conditions',
+        {
+            relation      => $node->{command}->relation,
+            graph_node    => $node->{id},
+            relationships => \@names
+        }
     ) if @limits > 1;
     return $limits[0];
 }
@@ -9061,7 +9841,9 @@ sub _relationship_policy {
           unless $ownership =~ /\A(?:|composition|join_association)\z/;
         return {
             modern   => 0,
-            writable => Selecto::Write::Limits->writes_rows( $spec, \&_relationship_flag ),
+            writable => Selecto::Write::Limits->writes_rows(
+                $spec, \&_relationship_flag
+            ),
             allowed_ops => [ sort keys %legacy ],
             owned_sync  => (
                      $ownership eq 'composition'
@@ -9090,7 +9872,8 @@ sub _relationship_policy {
       unless $ownership =~
       /\A(?:composition|shared_association|join_association)\z/
       && ( $spec->{cardinality} // '' ) =~ /\A(?:one|many)\z/;
-    my $granted = Selecto::Write::Limits->row_operations( $spec, \&_relationship_flag );
+    my $granted =
+      Selecto::Write::Limits->row_operations( $spec, \&_relationship_flag );
     my %semantic = map { $_ => $granted->{$_} // 0 }
       qw(create update delete reorder link unlink);
     my $shared = $ownership ne 'composition';
@@ -9134,7 +9917,9 @@ sub _relationship_policy {
     my $owned_sync = !$shared && $full && $delete_missing && $semantic{delete};
     return {
         modern   => 1,
-        writable => Selecto::Write::Limits->writes_rows( $spec, \&_relationship_flag, $modes ),
+        writable => Selecto::Write::Limits->writes_rows(
+            $spec, \&_relationship_flag, $modes
+        ),
         allowed_ops        => [ sort keys %physical ],
         semantic           => \%semantic,
         ownership          => $ownership,

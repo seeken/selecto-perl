@@ -305,7 +305,7 @@ sub apply_segments {
       _normalize_parameters( $resolved->{parameters}, $params, $limits );
     my @predicates;
     for my $raw ( @{ $resolved->{filters} } ) {
-        my $expr = _filter_expression( $raw, $values, $limits );
+        my $expr    = _filter_expression( $raw, $values, $limits );
         my @pfields = _parameterized_filter_fields($raw);
         $expr->{_domain_authored} = 1 unless @pfields;
         push @predicates, $expr;
@@ -354,7 +354,8 @@ sub parameterized_fields {
 # The filters of a segment and of those that it takes in, before parameters.
 sub segment_filters {
     my ( $class, $domain, $id ) = @_;
-    return _resolve_segment( $class->library($domain), $id, [], _resolution() )->{filters};
+    return _resolve_segment( $class->library($domain), $id, [], _resolution() )
+      ->{filters};
 }
 
 sub _parameterized_filter_fields {
@@ -429,6 +430,7 @@ sub apply_projection {
 sub apply_ordering {
     my ( $class, $domain, $query, $ordering_id ) = @_;
     _query($query);
+
     # QueryPolicy installs required orders first at compilation, including
     # their group and retarget rules. Keep earlier optional expressions intact.
     my %seen = map { $_->[0]->arguments->[0] => 1 }
@@ -1000,8 +1002,8 @@ sub _order {
     my ( $field, $direction ) = @$order;
     $direction = lc("$direction");
     Selecto::Error->throw( 'invalid_query_library',
-        'ordering direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last' )
-      unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
+'ordering direction must be asc, desc, asc_nulls_first, asc_nulls_last, desc_nulls_first, or desc_nulls_last'
+    ) unless $direction =~ /\A(?:asc|desc)(?:_nulls_(?:first|last))?\z/;
     return [ "$field", $direction ];
 }
 

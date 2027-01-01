@@ -351,24 +351,33 @@ sub project {
             name           => $contract->{name},
             source         => $contract->{source},
         };
-        _take( $result, $contract, qw(label description domain_version tenants schemas extensions annotations) );
+        _take( $result, $contract,
+            qw(label description domain_version tenants schemas extensions annotations)
+        );
         if ( $projection eq 'query' ) {
             _take( $result, $contract,
-                qw(required_filters path_aliases functions query_library ratio_measures retarget published_views co_domains) );
+                qw(required_filters path_aliases functions query_library ratio_measures retarget published_views co_domains)
+            );
         }
         elsif ( $projection eq 'write' ) {
-            _take( $result, $contract, qw(required_filters writes rules actions capabilities co_domains) );
-            $result->{rules} //= ( ref( $contract->{source} ) eq 'HASH' && ref( $contract->{source}{rules} ) eq 'HASH' )
+            _take( $result, $contract,
+                qw(required_filters writes rules actions capabilities co_domains)
+            );
+            $result->{rules} //=
+              (      ref( $contract->{source} ) eq 'HASH'
+                  && ref( $contract->{source}{rules} ) eq 'HASH' )
               ? $contract->{source}{rules}
               : {};
         }
         elsif ( $projection eq 'ui' ) {
             _take( $result, $contract,
-                qw(required_filters hidden_paths path_aliases query_library ratio_measures retarget published_views writes rules actions co_domains) );
+                qw(required_filters hidden_paths path_aliases query_library ratio_measures retarget published_views writes rules actions co_domains)
+            );
         }
         else {
             _take( $result, $contract,
-                qw(required_filters hidden_paths path_aliases functions query_library ratio_measures retarget published_views writes rules actions co_domains) );
+                qw(required_filters hidden_paths path_aliases functions query_library ratio_measures retarget published_views writes rules actions co_domains)
+            );
         }
         return Selecto::Domain::QueryContract->copy_declaration($result);
     }

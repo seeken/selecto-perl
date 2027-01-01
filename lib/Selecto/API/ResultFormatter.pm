@@ -250,15 +250,13 @@ sub specification ( $class, $format ) {
 }
 
 sub encode_result ( $class, $format, $result, %options ) {
-    my $limits = $options{limits} // Selecto::Limits->new;
+    my $limits     = $options{limits} // Selecto::Limits->new;
     my $normalized = $class->normalize($format);
-    if (
-        defined($normalized)
+    if (   defined($normalized)
         && ( $normalized eq 'csv' || $normalized eq 'tsv' )
         && Selecto::XS->available
         && blessed($limits)
-        && $limits->isa('Selecto::Limits')
-      )
+        && $limits->isa('Selecto::Limits') )
     {
         my $fast = Selecto::XS::encode_delimited_fast(
             $result,
@@ -387,14 +385,14 @@ sub _json_node_csv ($val) {
     }
     if ( blessed($val) ) {
         return $val ? 'true' : 'false' if JSON::PP::is_bool($val);
-        return undef;
+        return;
     }
     if ( $r eq 'ARRAY' ) {
         return '[]' unless @$val;
         my @parts;
         for my $el (@$val) {
             my $p = _json_node_csv($el);
-            return undef unless defined $p;
+            return unless defined $p;
             push @parts, $p;
         }
         return '[' . join( ',', @parts ) . ']';
@@ -405,12 +403,12 @@ sub _json_node_csv ($val) {
         my @parts;
         for my $k (@keys) {
             my $p = _json_node_csv( $val->{$k} );
-            return undef unless defined $p;
+            return unless defined $p;
             push @parts, _json_str_csv($k) . ':' . $p;
         }
         return '{' . join( ',', @parts ) . '}';
     }
-    return undef;
+    return;
 }
 
 # The per-cell hot path: plain scalars skip _flat_value. Every '"' quotes its
@@ -524,7 +522,7 @@ sub delimited_writer ( $class, $format, $columns, %options ) {
 # an array reference of rows per call (or undef / empty array at EOF). The
 # bytes are encode_result's bytes for the same result.
 sub stream_delimited ( $class, $format, $result, %options ) {
-    my $sink = _sink( delete $options{sink} );
+    my $sink        = _sink( delete $options{sink} );
     my $chunk_bytes = delete( $options{chunk_bytes} ) // 65_536;
     Selecto::Error->throw( 'invalid_stream',
         'chunk_bytes must be a positive integer' )
@@ -547,8 +545,8 @@ sub stream_delimited ( $class, $format, $result, %options ) {
     my $rows   = $result->{rows};
     my $target = 0 + $chunk_bytes;
     if ( ref($rows) eq 'CODE' ) {
-        my $first   = $writer->header;
-        my $written = 0;
+        my $first      = $writer->header;
+        my $written    = 0;
         my $sent_first = 0;
         while (1) {
             my $batch = $rows->();
@@ -566,7 +564,8 @@ sub stream_delimited ( $class, $format, $result, %options ) {
                 $sent_first = 1;
             }
             while ( $next < @$batch ) {
-                ( my $bytes, $next ) = $writer->_chunk( $batch, $next, $target );
+                ( my $bytes, $next ) =
+                  $writer->_chunk( $batch, $next, $target );
                 $sink->($bytes);
                 $written += length $bytes;
             }
@@ -770,13 +769,16 @@ use Selecto::XS              ();
 sub new ( $class, %args ) {
     my $format = $args{format};
     $format = Selecto::API::ResultFormatter->normalize($format)
-      unless defined($format) && !ref($format) && ( $format eq 'csv' || $format eq 'tsv' );
+      unless defined($format)
+      && !ref($format)
+      && ( $format eq 'csv' || $format eq 'tsv' );
     Selecto::Error->throw( 'invalid_response_format',
         'delimited writers encode csv or tsv' )
       unless defined($format) && ( $format eq 'csv' || $format eq 'tsv' );
-    my $limits  = $args{limits} // Selecto::Limits->new;
-    my $columns = Selecto::API::ResultFormatter::_column_names( $args{columns} );
-    my $budget  = Selecto::OperationBudget->new(
+    my $limits = $args{limits} // Selecto::Limits->new;
+    my $columns =
+      Selecto::API::ResultFormatter::_column_names( $args{columns} );
+    my $budget = Selecto::OperationBudget->new(
         limits => $limits,
         code   => 'api_result_limit_exceeded'
     );
@@ -812,7 +814,8 @@ sub header ($self) {
 
     # The columns were admitted with the envelope; the XS kernel only encodes
     # the header line here (it charges nothing), with encode_result's bytes.
-    my $line = $self->{xs}
+    my $line =
+      $self->{xs}
       ? Selecto::XS::encode_delimited_fast(
         { columns => $self->{columns}, rows => [] },
         $self->{separator}, ~0, ~0, ~0 )
@@ -862,11 +865,11 @@ sub _chunk ( $self, $rows, $start, $target ) {
         my $out = $limits->get('max_response_bytes') - $self->{bytes};
         if ( $nodes >= 0 && $tree_bytes >= 0 && $out >= 0 ) {
             my $res = Selecto::XS::encode_delimited_rows(
-                $rows, $start,
-                scalar @{ $self->{columns} },
-                $self->{separator}, $target, $nodes,
-                $limits->get('max_response_depth'),
-                $tree_bytes, $out,
+                $rows,                              $start,
+                scalar @{ $self->{columns} },       $self->{separator},
+                $target,                            $nodes,
+                $limits->get('max_response_depth'), $tree_bytes,
+                $out,
             );
             if ($res) {
                 $budget->charge_tree(
@@ -914,15 +917,17 @@ sub _chunk ( $self, $rows, $start, $target ) {
     if ( $limits->get('max_response_depth') >= 2 ) {
         my $output = '';
         my $r      = $start;
-        FAST_ROW: while ( $r < $end ) {
+      FAST_ROW: while ( $r < $end ) {
             my $row = $rows->[$r];
             my $cells;
             if ( ref($row) eq 'ARRAY' ) {
                 last FAST_ROW unless @$row == $ncols;
                 $cells = $row;
-            } elsif ( ref($row) eq 'HASH' ) {
+            }
+            elsif ( ref($row) eq 'HASH' ) {
                 $cells = [ @{$row}{@$columns} ];
-            } else {
+            }
+            else {
                 last FAST_ROW;
             }
 
@@ -930,7 +935,7 @@ sub _chunk ( $self, $rows, $start, $target ) {
             last FAST_ROW if $pend_nodes > $max_nodes;
 
             my $pend_tbytes = $cur_tbytes;
-            my $line = '';
+            my $line        = '';
             for my $ci ( 0 .. $#$cells ) {
                 $line .= $separator if $ci > 0;
                 my $v = $cells->[$ci];
@@ -986,12 +991,9 @@ sub _chunk ( $self, $rows, $start, $target ) {
         my $line = Selecto::API::ResultFormatter::_delimited_line(
             Selecto::API::ResultFormatter::_row_values( $row, $columns ),
             $separator, $quote );
-        $limits->check_count(
-            'max_response_bytes',
+        $limits->check_count( 'max_response_bytes',
             $self->{bytes} + length($output) + length($line),
-            'api_result_limit_exceeded',
-            'encoded response bytes'
-        );
+            'api_result_limit_exceeded', 'encoded response bytes' );
         $output .= $line;
     }
     $self->{bytes} += length $output;
