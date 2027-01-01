@@ -40,13 +40,20 @@ sub code_of {
 
 sub relation {
     my ($table, %columns) = @_;
+    my %writes;
+    if (exists $columns{customer_id}) {
+        @writes{qw(id code customer_id)} = (['insert'], ['insert'], ['insert']);
+        $writes{total} = [qw(insert update)] if exists $columns{total};
+    }
+    $writes{qty} = ['update'] if exists $columns{qty};
+    $writes{name} = ['update'] if $table eq 'selecto_tc_host';
     return {
         source_table => $table,
         rows => 'shared',
         primary_key => 'id',
         field_order => [sort keys %columns],
         columns => {
-            map { ($_ => {type => $columns{$_}}) } keys %columns,
+            map { ($_ => {type => $columns{$_}, ($writes{$_} ? (write => $writes{$_}) : ())}) } keys %columns,
         },
     };
 }
@@ -54,9 +61,9 @@ sub relation {
 sub contract {
     my (%t) = @_;
     my $line = {%{relation($t{lines}, id => 'integer', order_id => 'integer', tenant_id => 'string', qty => 'integer')},
-        tenant_field => 'tenant_id'};
+        rows => {tenant => 'tenant_id'}};
     my $customer = {%{relation($t{customers}, id => 'integer', tenant_id => 'string', name => 'string')},
-        tenant_field => 'tenant_id'};
+        rows => {tenant => 'tenant_id'}};
     return {
         schema_version => 3,
         name => 'Orders',
@@ -85,12 +92,14 @@ sub contract {
             customer => $customer,
         },
         writes => {
-            insert => {},
+            insert => {returning => [qw(id tenant_id)]},
             update => {
+                returning => [qw(id total)],
                 bulk => JSON::PP::true,
                 expected_cardinality => 'many',
             },
             delete => {
+                returning => ['id'],
                 bulk => JSON::PP::true,
                 expected_cardinality => 'many',
             },
@@ -180,10 +189,19 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
                 is_deeply($result && $result->values, {id => 6, tenant_id => 't1'}, 'its re-read returns the stored row');
 
                 $reset->();
-                my $guarded = Selecto::Engine->new(domain => $domain->with_required_predicate($x->eq('tenant_id', 't1')),
-                    adapter => $adapter);
+                my $pinned = Selecto::Engine->new(domain => $domain->with_required_predicate($x->eq('tenant_id', 't1')),
+                    adapter => $adapter, scope => {tenant => 'T1'});
                 my $foreign = Selecto::Write::Command->new(operation => 'insert', relation => $t{orders},
                     assignments => {id => 7, tenant_id => 'T1', code => 'x', total => 7});
+                is(code_of(sub { $engine->execute_write($foreign) }), 'tenant_mismatch',
+                    'the engine refuses an explicit value outside its own tenant');
+                is(code_of(sub { $pinned->execute_write($foreign) }), 'tenant_mismatch',
+                    'a direct required tenant pin conflicts with the engine scope before DML');
+                # NOT(<>) expresses the same equality without a direct pin. This
+                # also exercises the row admission check under the server collation.
+                my $guarded = Selecto::Engine->new(
+                    domain => $domain->with_required_predicate($x->not($x->ne('tenant_id', 't1'))),
+                    adapter => $adapter, scope => {tenant => 'T1'});
                 is(code_of(sub { $guarded->execute_write($foreign) }), 'query_rule_violation',
                     'a guarded insert of another tenant\'s value is refused');
                 is_deeply($rows->('orders'), $original_orders, 'nothing was inserted');

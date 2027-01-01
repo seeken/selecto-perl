@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -76,10 +77,9 @@ for my $backend (@backends) {
             associations => {
                 accs => {
                     to => 'acc',
-                    on => { id => 'id' },
                     join => 'left',
                     cardinality => 'many',
-                    through => {table => 'sse_link', owner_key => 'item_id', related_key => 'acc_id'},
+                    through => {schema => 'link', from => {id => 'item_id'}, to => {acc_id => 'id'}},
                 },
             },
         },
@@ -128,7 +128,7 @@ for my $backend (@backends) {
     $dbh->do(q{INSERT INTO sse_rows VALUES (1, 't1', '2024-06-01 00:00:00', 'n'), (2, 'T1', '2024-06-02 00:00:00', 'n'),
         (3, 't1 ', '2024-06-03 00:00:00', 'n'), (4, 'tı', '2024-06-04 00:00:00', 'n')});
     my $domain = sub {
-        my ($required, @write) = @_;
+        my ($required, $write) = @_;
         my $d = Selecto::Domain->parse({
             schema_version => 3,
             name => 'Rows',
@@ -149,10 +149,11 @@ for my $backend (@backends) {
                     },
                     note => {
                         type => 'string',
+                        ($write ? (write => ['update']) : ()),
                     },
                 },
             },
-            @write,
+            ($write ? (writes => {update => {bulk => JSON::PP::true, expected_cardinality => 'many'}}) : ()),
         });
         return defined($required) ? $d->with_required_predicate($required) : $d;
     };
@@ -222,8 +223,7 @@ for my $backend (@backends) {
     }
 
     # caller write predicates keep native semantics.
-    my $writer = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain->(undef,
-        writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}}, fields => {note => {updatable => 1}}}));
+    my $writer = Selecto::Engine->new(adapter => Selecto->adapter($name => (dbh => $dbh)), domain => $domain->(undef, 1));
     my $update = sub { my ($predicate) = @_; outcome(sub { $writer->execute_write(Selecto::Write::Command->new(operation => 'update',
         relation => 'sse_rows', assignments => {note => 'u'}, predicate => $predicate))->affected_rows }) };
     is($update->($x->lt('ts', '2024-6-2')), 'ok 1', "$name: a caller write predicate takes the server's literal forms");

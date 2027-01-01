@@ -318,7 +318,7 @@ for my $backend (grep { $_->[0] ne 'postgresql' } @backends) {
         @outcome = $insert->('a INT NOT NULL, b INT NULL, org_key VARCHAR(16), UNIQUE KEY (a, b)', ['a', 'b'], [],
             {a => 1, b => 2, org_key => 't1'}, $x->eq('org_key', 't1'));
         is_deeply(\@outcome, ['query_rule_not_evaluable', []], 'a unique key with a nullable column does not count');
-        @outcome = $insert->('a INT NOT NULL, b INT NOT NULL, org_key VARCHAR(16), PRIMARY KEY (a, b)', ['a'], [],
+        @outcome = $insert->('a INT NOT NULL, b INT NOT NULL, org_key VARCHAR(16), PRIMARY KEY (a, b)', 'a', [],
             {a => 1, b => 2, org_key => 't1'}, $x->eq('org_key', 't1'));
         is_deeply(\@outcome, ['query_rule_not_evaluable', []], 'a declared key narrower than the enforced one does not count');
         @outcome = $insert->('code VARCHAR(16) NOT NULL, org_key VARCHAR(16), UNIQUE KEY (code(3))', 'code', [],

@@ -3,10 +3,13 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
 use Selecto::Domain;
+use Selecto::Domain::Publication ();
+use Selecto::Query ();
 use Selecto::Expression;
 use Selecto::QueryEnforcement ();
 use Selecto::Write ();
@@ -75,31 +78,54 @@ for my $backend (@backends) {
     );
     for my $label (sort keys %filters) {
         my ($filter, $want) = @{$filters{$label}};
-        my $domain = Selecto::Domain->parse({
-            schema_version => 3,
+        my $root = relation('ssp_root', id => 'integer', k => 'string');
+        my $mem = relation('ssp_mem', id => 'integer', root_id => 'integer', org_key => 'string', ts => 'utc_datetime', amount => 'integer');
+
+        # In v3 host scope belongs on the member domain, never in a caller WHERE.
+        my $domain = Selecto::Domain->parse({schema_version => 3, name => 'Root', source => $root});
+        my $child = Selecto::Domain->parse({schema_version => 3, name => 'Member', source => $mem})
+            ->with_required_predicate($x->from_filter_ast($filter));
+        my $engine = Selecto::Engine->new(adapter => $adapter->(), domain => $domain);
+        my $total = $x->sum('amount')->as('total');
+        for my $member ('tot', $name eq 'mysql' ? ('lat') : ()) {
+            is(outcome(sub {
+                my $query = $member eq 'tot'
+                    ? $engine->query->with_cte('tot', $child, Selecto::Query->new->select('root_id', $total)->group_by('root_id'),
+                        columns => ['root_id', 'total'], join => {owner_key => 'id', related_key => 'root_id', type => 'left'})
+                    : $engine->query->lateral_join('lat', $child, Selecto::Query->new->select($total),
+                        columns => ['total'], correlations => {root_id => 'id'}, type => 'left');
+                [map { $_->[1] } @{$engine->all($query->select('id', "$member.total"))->{rows}}]
+            }), $want, "$name v3 member $member $label filter is host scope");
+        }
+
+        # Keep the original declarative query_members contract under its own grammar.
+        delete $_->{rows} for ($root, $mem);
+        my $published = Selecto::Domain::Publication->parse({
+            schema_version => 2,
             name => 'Members',
-            source => relation('ssp_root', id => 'integer', k => 'string'),
-            schemas => {
-                mem => relation('ssp_mem', id => 'integer', root_id => 'integer', org_key => 'string', ts => 'utc_datetime', amount => 'integer'),
-            },
+            source => $root,
+            schemas => {mem => $mem},
+            joins => {},
             query_members => {
                 ctes => {tot => {source => 'mem', query => {select => ['root_id', {as => 'total', aggregate => 'sum', field => 'amount'}],
                     filter => $filter, group_by => ['root_id']}, join => {owner_key => 'id', related_key => 'root_id', type => 'left'}}},
                 laterals => {lat => {source => 'mem', query => {select => [{as => 'total', aggregate => 'sum', field => 'amount'}], filter => $filter},
                     correlations => {root_id => 'id'}, join_type => 'left'}}},
-        });
-        my $engine = Selecto::Engine->new(adapter => $adapter->(), domain => $domain);
+        }, strict => 1);
+        my $archived = Selecto::Engine->new(adapter => $adapter->(), domain => $published);
         for my $member ('tot', $name eq 'mysql' ? ('lat') : ()) {
-            is(outcome(sub { [map { $_->[1] } @{$engine->all($engine->query->with_member($member)->select('id', "$member.total"))->{rows}}] }),
+            is(outcome(sub { [map { $_->[1] } @{$archived->all($archived->query->with_member($member)->select('id', "$member.total"))->{rows}}] }),
                 $want, "$name member $member $label filter is host scope");
         }
     }
 
     #
+    my $writable = relation('ssp_w', id => 'integer', k => 'string', note => 'string');
+    $writable->{columns}{note}{write} = ['update'];
     my $writes = Selecto::Domain->parse({
         schema_version => 3,
         name => 'Writes',
-        source => relation('ssp_w', id => 'integer', k => 'string', note => 'string'),
+        source => $writable,
         writes => {
             update => {
                 bulk => JSON::PP::true,

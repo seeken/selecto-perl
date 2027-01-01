@@ -58,7 +58,7 @@ my $domain = Selecto::Domain->parse({
         },
     },
     writes => {
-        insert => {},
+        insert => {returning => [qw(id org_key note title)]},
     },
 });
 my @returning = qw(id org_key note title);

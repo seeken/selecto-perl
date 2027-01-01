@@ -131,7 +131,7 @@ for my $backend (@backends) {
             },
         },
         writes => {
-            insert => {},
+            insert => {returning => [qw(id)]},
             upsert => {
                 conflict_targets => [['id']],
             },

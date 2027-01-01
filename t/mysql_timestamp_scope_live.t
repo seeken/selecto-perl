@@ -3,6 +3,7 @@ use strict;
 use warnings;
 use Test::More;
 use DBI ();
+use JSON::PP ();
 use Scalar::Util qw(blessed);
 use Selecto;
 use Selecto::Engine;
@@ -51,12 +52,12 @@ sub domain {
                 },
                 note => {
                     type => 'string',
+                    ($write ? (write => ['update']) : ()),
                 },
                 map { ($_ => {type => 'integer'}) } @extra,
             },
         },
-        ($write ? (writes => {operations => {update => {enabled => 1, bulk => 1, expected_cardinality => 'many'}},
-            fields => {note => {updatable => 1}}}) : ()),
+        ($write ? (writes => {update => {bulk => JSON::PP::true, expected_cardinality => 'many'}}) : ()),
     });
 }
 sub outcome {

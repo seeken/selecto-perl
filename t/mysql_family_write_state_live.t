@@ -39,7 +39,7 @@ sub code_of {
 
 sub domain {
     return TestSelecto::writable_domain(name => 'Rows', table => 'selecto_ws_rows',
-        fields => {id => 'integer', code => 'string', hits => 'integer'}, conflict_targets => [['code']]);
+        fields => {id => 'integer', code => 'string', hits => 'integer'}, conflict_targets => [['code']], returning => [qw(id hits)]);
 }
 
 for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SELECTO_PERL_TEST_MARIADB_URL']) {

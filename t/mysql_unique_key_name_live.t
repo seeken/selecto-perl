@@ -38,6 +38,7 @@ my $domain = Selecto::Domain->parse({
         rows => 'shared',
         primary_key => 'id',
         field_order => [qw(id name kind batch serial tag)],
+        unique_keys => {loaf_identity => [qw(kind batch)]},
         columns => {
             id => {
                 type => 'integer',
@@ -47,7 +48,7 @@ my $domain = Selecto::Domain->parse({
                 type => 'integer',
                 write => ['insert'],
             },
-            map { ($_ => {type => 'string'}) } qw(name kind batch tag),
+            map { ($_ => {type => 'string', write => ['insert']}) } qw(name kind batch tag),
         },
     },
     writes => {
