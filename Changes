@@ -7,6 +7,14 @@ Unreleased
       collections and exists did already.
     - Fixed: a Domain v3 derived table with per failed in the database if per or
       order_by named a column that select does not. The domain check accepted it.
+    - Fixed: a Domain v3 derived table that named a computed column of the table
+      in from failed in the database. Every clause may name one now: select,
+      where, group_by, per, order_by, an aggregate, repeat and entries. A
+      column that needs an association is refused with unsupported_feature.
+    - Fixed: a derived table without per could not sort by an aggregate or a
+      value that it selects, so "the ten largest sums" failed.
+    - Fixed: a computed column of the kind predicate could not stand in the
+      where of an association.
     - docs/query-features.md shows how an association leads to one row at most
       when several match: a derived table with per, order_by and limit 1.
       unique_by checks writes only.

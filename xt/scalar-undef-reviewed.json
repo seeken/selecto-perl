@@ -441,7 +441,7 @@
   },
   "lib/Selecto/SQL.pm": {
     "reason": "_compile_instant_bound takes _truncated_instant before the value and parameters. A missing truncation must not shift either argument. _lateral_instants pairs the child and parent _field_form results, and _choice_form maps field alternatives. Each unresolved field needs its own position. _choice_form maps _value_form across coalesce and case branches. Dropping an unresolved branch would misrepresent the temporal alternatives. Member ordering, values casts, CTE column types, rollup positions, write identity bounds and post-image predicates each supply an optional scalar. The canonical kind, native budget, read refusal and server state hooks have no default specialization. Numeric type inference has no result for untyped text or references. SQL stores _root_tenant_owner after the root alias in the tenant-owner hash. An unscoped root must still supply its value or Perl reports an odd element count.",
-    "sha256": "22d26d817f04e3e545bb680431e019012423eb62b3caccc0365de1b8a455c524",
+    "sha256": "cdac9ce640c6eb8c3d1598793a277d2e7defb1432ebfd9f6b9f4d9d33f4fd003",
     "sites": [
       "2099:5",
       "2189:5",

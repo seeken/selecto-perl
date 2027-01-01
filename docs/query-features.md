@@ -379,6 +379,9 @@ setting => { to => 'current_settings', cardinality => 'one', join => 'left',
 Each quote appears once, with the first setting in that order or with none. End
 `order_by` with a unique column such as the primary key; without it, the database
 chooses among equal rows. A column of `per` or `order_by` need not be selected.
+A derived table may name a computed column of the table in `from` wherever it may
+name a stored one. A computed column that needs an association, such as an
+`association_aggregate`, is refused there with `unsupported_feature`.
 Name every column that `where` or `on` compares in `per`, otherwise a row of
 another group may be the one that is kept. The checker answers
 `derived_key_not_unique` if two rows may have the declared key.

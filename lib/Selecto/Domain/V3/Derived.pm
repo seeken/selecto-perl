@@ -94,6 +94,156 @@ sub _from_sql {
     return $sql_compiler->_physical_source_sql( $from_tbl->{source_table} );
 }
 
+# What stands behind FROM for the table in from. No database stores its computed
+# columns, so those that the query reads are worked out in a query below it, and
+# every clause names them like stored ones. Without any the table stands alone.
+# The caller compiles this between its select list and its conditions, because
+# some adapters bind parameters by their place in the text.
+sub _rows_sql {
+    my ( $sql_compiler, $domain, $from_tbl, $alias, $params, $read ) = @_;
+    my $columns = $from_tbl->{columns} // {};
+    my $from    = _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS ';
+    my @computed =
+      grep {
+             ref( $columns->{$_} ) eq 'HASH'
+          && ref( $columns->{$_}{computed} ) eq 'HASH'
+      } sort keys %$read;
+    return $from . $sql_compiler->_sql_name($alias) unless @computed;
+
+    _assert_own_row( $from_tbl, $_, {} ) for @computed;
+    my %named = %$read;
+    _strings( $from_tbl->{$_}, \%named )
+      for qw(scopes primary_key associations);
+    my $row = '__drv_row';
+    my @list =
+      map {
+            $sql_compiler->_qualified( $row, $_ ) . ' AS '
+          . $sql_compiler->_sql_name($_)
+      }
+      grep { ref( $columns->{$_} ) eq 'HASH' && !$columns->{$_}{computed} }
+      sort keys %named;
+    local $sql_compiler->{_v3_local_alias}         = $row;
+    local $sql_compiler->{_v3_local_columns}       = $columns;
+    local $sql_compiler->{_v3_local_computed_seen} = {};
+    push @list, map {
+            $sql_compiler->_field_sql( $domain, $_, $params ) . ' AS '
+          . $sql_compiler->_sql_name($_)
+    } @computed;
+    return
+        '(SELECT '
+      . join( ', ', @list )
+      . " FROM $from"
+      . $sql_compiler->_sql_name($row) . ') AS '
+      . $sql_compiler->_sql_name($alias);
+}
+
+# Inside a derived table a computed column is worked out from its own row. One
+# that needs an association is refused: nothing joins it there with its limits.
+sub _assert_own_row {
+    my ( $tbl, $name, $seen ) = @_;
+    my $column = $tbl->{columns}{$name};
+    return
+         if ref($column) ne 'HASH'
+      || ref( $column->{computed} ) ne 'HASH'
+      || $seen->{$name}++;
+    my $computed = $column->{computed};
+    my $kind     = $computed->{kind} // '';
+    my ( %read, $beyond );
+    if ( $kind eq 'expression' ) {
+        _value_fields( $computed->{expression}, \%read, \$beyond );
+    }
+    elsif ( $kind eq 'predicate' ) {
+        _filter_fields( $computed->{expression}, \%read, \$beyond );
+    }
+    elsif ( $kind eq 'bucket' ) {
+        $read{ $computed->{field} } = 1;
+    }
+    elsif ( $kind eq 'temporal_delta' ) {
+        $read{$_} = 1
+          for grep { defined && $_ ne 'now' } @$computed{qw(from to)};
+    }
+    else {
+        $beyond = 1;
+    }
+    Selecto::Error->throw(
+        'unsupported_feature',
+"a derived table cannot use the computed column $name, which needs more than its own row",
+        { field => $name }
+    ) if $beyond || grep { /[.]/ } keys %read;
+    _assert_own_row( $tbl, $_, $seen ) for sort keys %read;
+    return;
+}
+
+sub _value_fields {
+    my ( $value, $read, $beyond ) = @_;
+    require Selecto::Domain::V3::Check;
+    Selecto::Domain::V3::Check::_walk_value(
+        $value,
+        sub { $read->{ $_[0] } = 1 },
+        sub { $$beyond = 1 if $beyond }
+    );
+    return;
+}
+
+sub _filter_fields {
+    my ( $filter, $read, $beyond ) = @_;
+    require Selecto::Domain::V3::Check;
+    my $found = sub { $read->{ $_[0] } = 1 };
+    Selecto::Domain::V3::Check::_walk_filter(
+        $filter, $found,
+        sub { $found->( $_[1] ) if $_[0] eq 'field' },
+        sub { $$beyond = 1 if $beyond }
+    );
+    return;
+}
+
+# The columns of from that a query names, in every clause.
+sub _columns_read {
+    my ( $domain, $query, $from_tbl ) = @_;
+    my $repeat = ref( $query->{repeat} ) eq 'HASH' ? $query->{repeat} : {};
+    my ( %read, %selected );
+    for my $item ( @{ $query->{select} // [] }, @{ $repeat->{select} // [] } ) {
+        if ( !ref($item) ) {
+            $read{$item} = 1;
+            next;
+        }
+        $selected{ $item->{as} } = 1;
+        $read{ $item->{field} }  = 1 if defined $item->{field};
+        _value_fields( $item->{value}, \%read );
+    }
+    _filter_fields( $_, \%read )
+      for @{ $query->{where} // [] }, @{ $repeat->{where} // [] };
+    my @keys = (
+        @{ $query->{group_by}   // [] },
+        @{ $query->{per}        // [] },
+        values %{ $repeat->{on} // {} },
+        grep { !$selected{$_} } map { $_->[0] } @{ $query->{order_by} // [] },
+    );
+    @read{@keys} = (1) x @keys;
+    return _required_fields( $domain, $from_tbl, \%read );
+}
+
+sub _required_fields {
+    my ( $domain, $from_tbl, $read ) = @_;
+    my $required =
+        $from_tbl->{schema_name} eq 'source'
+      ? $domain->required_predicate
+      : undef;
+    if ( defined $required ) {
+        $read->{$_} = 1
+          for Selecto::Domain::_field_refs_outside_exists($required);
+    }
+    return $read;
+}
+
+sub _strings {
+    my ( $node, $found ) = @_;
+    if    ( ref($node) eq 'HASH' )  { _strings( $_, $found ) for %$node }
+    elsif ( ref($node) eq 'ARRAY' ) { _strings( $_, $found ) for @$node }
+    elsif ( defined($node) && !ref($node) ) { $found->{$node} = 1 }
+    return;
+}
+
 # Build scope & root required_filters WHERE terms for the `from` table inside a derived table.
 sub _base_where_terms {
     my ( $sql_compiler, $domain, $from_tbl, $alias, $params ) = @_;
@@ -333,11 +483,14 @@ sub _compile_value_node {
 }
 
 sub _compile_order_list {
-    my ( $sql_compiler, $orders, $alias ) = @_;
+    my ( $sql_compiler, $orders, $alias, $made ) = @_;
     my @parts;
     for my $o (@$orders) {
         my ( $col, $dir ) = @$o;
-        my $col_sql = $sql_compiler->_qualified( $alias, $col );
+        my $col_sql =
+            $made && $made->{$col}
+          ? $sql_compiler->_sql_name($col)
+          : $sql_compiler->_qualified( $alias, $col );
         my $dir_sql =
             $dir eq 'asc'              ? 'ASC'
           : $dir eq 'desc'             ? 'DESC'
@@ -368,6 +521,11 @@ sub _compile_query_derived {
         push @select_sql,  $csql;
     }
 
+    my $read = _columns_read( $domain, $q, $from_tbl );
+    my $rows_sql =
+      _rows_sql( $sql_compiler, $domain, $from_tbl, $base_alias, $params,
+        $read );
+
     my @where =
       _base_where_terms( $sql_compiler, $domain, $from_tbl, $base_alias,
         $params );
@@ -396,9 +554,7 @@ sub _compile_query_derived {
         my $seed_sql =
             'SELECT '
           . join( ', ', @select_sql, "1 AS $depth_col" )
-          . ' FROM '
-          . _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS '
-          . $sql_compiler->_sql_name($base_alias);
+          . " FROM $rows_sql";
         $seed_sql .= ' WHERE ' . join( ' AND ', @where ) if @where;
 
         my @step_sel_sql;
@@ -412,6 +568,9 @@ sub _compile_query_derived {
             '('
           . $sql_compiler->_qualified( $prev_alias, $depth_col )
           . " + 1) AS $depth_col";
+        my $step_rows_sql =
+          _rows_sql( $sql_compiler, $domain, $from_tbl, $step_alias, $params,
+            $read );
 
         my @on_terms;
         for my $pcol ( sort keys %{ $rep->{on} // {} } ) {
@@ -451,9 +610,7 @@ sub _compile_query_derived {
           . ' FROM '
           . $sql_compiler->_sql_name($sname) . ' AS '
           . $sql_compiler->_sql_name($prev_alias)
-          . ' INNER JOIN '
-          . _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS '
-          . $sql_compiler->_sql_name($step_alias) . ' ON '
+          . " INNER JOIN $step_rows_sql ON "
           . join( ' AND ', @on_terms );
         $rec_sql .= ' WHERE ' . join( ' AND ', @step_where ) if @step_where;
 
@@ -482,12 +639,7 @@ sub _compile_query_derived {
         }
     }
 
-    my $core_sql =
-        'SELECT '
-      . join( ', ', @select_sql )
-      . ' FROM '
-      . _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS '
-      . $sql_compiler->_sql_name($base_alias);
+    my $core_sql = 'SELECT ' . join( ', ', @select_sql ) . " FROM $rows_sql";
     $core_sql .= ' WHERE ' . join( ' AND ', @where ) if @where;
 
     if ( ref( $q->{group_by} ) eq 'ARRAY' && @{ $q->{group_by} } ) {
@@ -528,10 +680,13 @@ sub _compile_query_derived {
     }
     else {
         if ( ref( $q->{order_by} ) eq 'ARRAY' && @{ $q->{order_by} } ) {
-            $core_sql .=
-              ' ORDER BY '
+
+            # An aggregate or a value has its name from this query, not from
+            # the table below.
+            my %made = map { $_->{as} => 1 } grep { ref } @{ $q->{select} };
+            $core_sql .= ' ORDER BY '
               . _compile_order_list( $sql_compiler, $q->{order_by},
-                $base_alias );
+                $base_alias, \%made );
         }
         if ( defined $q->{limit} ) {
             $core_sql .= ' LIMIT ' . ( 0 + $q->{limit} );
@@ -557,11 +712,19 @@ sub _compile_entries_derived {
     my @carry_cols = grep { $_ ne $val_col && $_ ne $pos_col }
       sort keys %{ $tbl->{columns} // {} };
 
+    my $from_sql = _rows_sql(
+        $sql_compiler,
+        $domain,
+        $from_tbl,
+        $base_alias,
+        $params,
+        _required_fields(
+            $domain, $from_tbl, { map { $_ => 1 } $arr_col, @carry_cols }
+        )
+    );
     my @where =
       _base_where_terms( $sql_compiler, $domain, $from_tbl, $base_alias,
         $params );
-    my $from_sql = _from_sql( $sql_compiler, $domain, $from_tbl ) . ' AS '
-      . $sql_compiler->_sql_name($base_alias);
     my $arr_sql = $sql_compiler->_qualified( $base_alias, $arr_col );
 
     my ( $join_sql, $val_expr, $pos_expr );

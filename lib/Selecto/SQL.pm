@@ -7714,20 +7714,20 @@ sub _field_sql {
                     $expr = Selecto::ValueExpression->parse($expr);
                 }
             }
+            if ( $kind eq 'predicate' && defined($expr) ) {
+                my $pred =
+                  blessed($expr)
+                  ? $expr
+                  : Selecto::Expression->from_filter_ast($expr);
+                return
+                  '('
+                  . $self->_compile_expression( $domain, $pred, $params ) . ')';
+            }
             return
                 '('
               . $self->_compile_value_expression( $domain, $expr, $params )
               . ')'
               if defined($expr);
-            if ( $kind eq 'predicate' && defined( $comp->{expression} ) ) {
-                my $pred =
-                  blessed( $comp->{expression} )
-                  ? $comp->{expression}
-                  : Selecto::Expression->from_filter_ast( $comp->{expression} );
-                return
-                  '('
-                  . $self->_compile_expression( $domain, $pred, $params ) . ')';
-            }
         }
         return $self->_qualified( $self->{_v3_local_alias}, $segments[0] );
     }

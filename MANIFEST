@@ -223,6 +223,7 @@ t/canned_page_case_insensitive.t
 t/canned_page_redaction.t
 t/computed_coalesce.t
 t/computed_through_where.t
+t/derived_computed_columns.t
 t/one_row_per_owner.t
 t/data_rules.t
 t/portable_rules.t
