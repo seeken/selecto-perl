@@ -272,6 +272,9 @@ sub undeclared {
 }
 
 my @NATIVE = qw(all all all public public stream bounded twice export);
+my %roster = ( 0 => [ \@TwoWorlds::ROUTES ], 1 => [ [ (@NATIVE) x 2 ], \@TwoWorlds::ROUTES ] );
+my %size;
+$size{ $_->{native} // 1 }++ for @SCENARIOS;
 for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresql duckdb mysql mariadb' ) {
     my $one = $kind =~ /\A(?:mysql|mariadb)\z/;    # its tables are not temporary
     # Two draws repeat the same unsupported bounded and remote routes for
@@ -279,8 +282,15 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
     $cases  = $ENV{SELECTO_TWO_WORLDS_CASES} // ( $kind eq 'sqlite' || $kind eq 'duckdb' ? 7 : 2 );
     my @dbh = $one ? InstantOracle::connect_to($kind) // () : map { InstantOracle::connect_to($kind) // () } 1 .. 3;
     next unless @dbh;
+    # MySQL and MariaDB also repeat the same unsupported routes. Keep the
+    # two original draws and their worlds, then cover the complete weighted
+    # route list once per reference side in each group of eligible scenarios.
+    my $census = $one && !defined $ENV{SELECTO_TWO_WORLDS_CASES};
+    my ( %next, %covered );
     my ( $answered, $all, $part ) = ( 0, 0, 0 );
     for my $listed (@SCENARIOS) {
+        my $native = $listed->{native} // 1;
+        my $slot   = $next{$native}++;    # stable even with a scenario filter
         next if defined $only && $listed->{name} !~ /$only/;
         TwoWorlds::seed($seed);
         my $scenario = { %others, %$listed };
@@ -291,24 +301,53 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
         $scenario->{domain} = Selecto::Domain->parse( TwoWorlds::contract( $scenario->{root}, %o ) );
         $scenario->{domain} = $scenario->{domain_of}->( $scenario->{domain} ) if $scenario->{domain_of};
         $scenario->{children} = { map { ( $_ => Selecto::Domain->parse( TwoWorlds::contract( $_, %o, required_filters => undef, two => 0, search => undef ) ) ) } qw(orders products brands deals) };
-        my @ways  = ( ( $scenario->{native} // 1 ) ? (@NATIVE) x 2 : (), @TwoWorlds::ROUTES );
-        my @given = map {
-            my $way = TwoWorlds::pick(@ways);
+        my @ways = map { @$_ } @{ $roster{$native} };
+        my $draw = sub {
+            my ($way) = @_;
             my $new = grep( { $_ eq $way } @TwoWorlds::ROUTES ) ? \&TwoWorlds::routed_request : \&TwoWorlds::native_request;
             my $q   = $new->( $words, $way );
             $q = $new->( $words, $way ) while TwoWorlds::width( $words, $q ) > 3 || ( $o{withheld} // '' ) eq 'closed' && measured($q);
             TwoWorlds::mark( $words, $q );
-        } 1 .. $cases;
+        };
+        my @given = map { $draw->( TwoWorlds::pick(@ways) ) } 1 .. $cases;
 
         # A world as a real database has it, with references inside a tenant, and one
         # with wrong references as well: each has half of the requests.
         my @worlds = map { world( $scenario, $_ ) } 0 .. 2;
+        my $slots = 0;
+        my %extra;
+        if ($census) {
+            my $original = TwoWorlds::text_of( [ \@given, \@worlds ] );
+            # Deal each list in its declared order. In particular nested
+            # lands on a root with a collection, so it stays a nested draw.
+            for my $routes ( @{ $roster{$native} } ) {
+                for ( my $i = $slot; $i < @$routes; $i += $size{$native} ) {
+                    my $way = $routes->[$i];
+                    $slots++;
+                    for my $side (qw(right wrong)) {
+                        my $q = $draw->($way);
+                        # Duplicate group fields turn a pivot into a grouped
+                        # query. Keep it too, and still exercise the pivot.
+                        while ( $way eq 'pivot' && $q->{way} eq 'grouped' ) {
+                            die "could not generate a pivot for $scenario->{name}" if @{ $extra{$side} // [] } >= 32;
+                            push @{ $extra{$side} }, $q;
+                            $q = $draw->($way);
+                        }
+                        push @given, $q;
+                    }
+                }
+            }
+            is TwoWorlds::text_of( [ [ @given[ 0, 1 ] ], \@worlds ] ), $original,
+              "$kind, $scenario->{name}: keeps both original requests and all three worlds";
+        }
         my $start  = time;
         for my $references (qw(right wrong)) {
             my @rows = $references eq 'right' ? map { TwoWorlds::with_right_references($_) } @worlds : @worlds;
             my %fill = ( text => $o{text}, search => ( grep { $_ eq $scenario->{root} } qw(products brands buyers) ) ? $scenario->{root} : undef );
             my @adapters = map { Selecto->adapter( $kind => ( dbh => $_, temporary_relations => $one || $kind eq 'sqlite' ? 0 : 1 ) ) } @dbh;
             my @requests = grep { defined } map { $given[ 2 * $_ + ( $references eq 'right' ? 0 : 1 ) ] } 0 .. $#given / 2;
+            my @extra = @{ $extra{$references} // [] };
+            push @requests, @extra;
             my $answers;
             if ($one) {
 
@@ -348,12 +387,27 @@ for my $kind ( split ' ', $ENV{SELECTO_TWO_WORLDS_BACKENDS} // 'sqlite postgresq
             my @unfounded = without_reason( $scenario, $run );
             ok !@unfounded, "$name: no request is refused for want of a tenant that is given" or diag join "\n", map { "$_   " . TwoWorlds::text_of( $run->{why}{$_}[1] ) } @unfounded;
             my ( $yes, $no ) = map { $_ // 0 } @{$run}{qw(answered refused)};
+            if ($census) {
+                my $first = $references eq 'right' ? 0 : 1;
+                ok $requests[0] == $given[$first] && $yes + $no == 1 + $slots + @extra,
+                  "$name: counts the original request and every additional draw";
+                push @{ $covered{$native}{$references} }, map { $_->{way} } @requests[ 1 .. $slots ];
+            }
             $answered += $yes;
             $all      += $yes + $no;
             cmp_ok $yes, '>=', $no, "$name: most requests are answered" if $yes + $no >= 60;
             next unless $told;
             diag sprintf '%s: %d of %d answered, %d s', $name, $yes, $yes + $no, time - $start;
             diag sprintf( '  %5d %s   %s', $run->{why}{$_}[0], $_, substr TwoWorlds::text_of( $run->{why}{$_}[1] ), 0, 240 ) for sort { $run->{why}{$b}[0] <=> $run->{why}{$a}[0] } keys %{ $run->{why} };
+        }
+    }
+    if ( $census && !defined $only ) {
+        for my $native ( 0, 1 ) {
+            my $group = $native ? 'native and routed' : 'routed only';
+            for my $side (qw(right wrong)) {
+                is_deeply [ sort @{ $covered{$native}{$side} } ], [ sort map { @$_ } @{ $roster{$native} } ],
+                  "$kind, $group, $side references: every weighted route slot exactly once";
+            }
         }
     }
     each_tenant( $kind, \@dbh ) if !$one && ( !defined $only || 'a report over all tenants' =~ /$only/ );
