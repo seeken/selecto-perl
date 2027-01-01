@@ -182,6 +182,24 @@ for my $b(TestSavedViews->backends) {
   is scalar($db->selectrow_array('SELECT reference FROM parity_orders')),'initial','DRW005 preview preserved storage';
   my $missing=Selecto::Write::Graph->new(nodes=>[@{$g->nodes},{id=>'missing',command=>Selecto::Write::Command->new(operation=>'update',relation=>'parity_items',predicate=>Selecto::Expression->eq('id',999),assignments=>{quantity=>2}),bindings=>[{from=>'root',key=>'id',field=>'order_id'}]}]);
   is attempt(sub{$e->execute_graph($missing)}),'ambiguous_candidate_identity','DRW002 missing child identity is a structured candidate refusal';
+  if ($kind eq 'mysql' || $kind eq 'mariadb') {
+    $db->do('INSERT INTO parity_orders VALUES(43, \'other\')');
+    $db->do('INSERT INTO parity_items VALUES(12, 43, 3)');
+    my $update_child = sub {
+      my ($id) = @_;
+      return Selecto::Write::Graph->new(nodes => [@{$g->nodes}, {
+      id => 'existing', bindings => [{from => 'root', key => 'id', field => 'order_id'}],
+      command => Selecto::Write::Command->new(operation => 'update', relation => 'parity_items',
+        predicate => Selecto::Expression->eq('id',$id), assignments => {quantity => 2}),
+      }]);
+    };
+    is attempt(sub { $e->execute_graph($update_child->(12)) }), 'ambiguous_candidate_identity',
+      'a child of another parent cannot resolve here';
+    is attempt(sub { $e->execute_graph($update_child->(11)) }), 'required_data_rule_pending',
+      'a matching child cannot establish complete collection membership';
+    is_deeply $db->selectcol_arrayref('SELECT reference FROM parity_orders ORDER BY id'), ['initial', 'other'], 'all refusals preserve both parents';
+    is_deeply $db->selectcol_arrayref('SELECT quantity FROM parity_items ORDER BY id'), [1, 3], 'all refusals preserve both children';
+  }
   $db->do('DROP TABLE parity_items');$db->do('DROP TABLE parity_orders');
   my $generated=$f->{DW041};
   $raw = {

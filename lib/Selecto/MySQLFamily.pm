@@ -3533,6 +3533,11 @@ sub _value_type_sql {
 # collection-governed path before hydration or DML until a protected provider
 # owns transaction admission on this backend (MariaDB is a separate adapter).
 sub _protect_collection_candidates {
+    my ( $self, $engine, $graph, $contexts ) = @_;
+    # A missing child can be refused on identity alone. Even a matching
+    # child gives no assurance about complete collection membership.
+    Selecto::WriteRules->_reject_missing_child( $engine, $graph, $contexts )
+      if $engine && $graph && $contexts && !$self->dbh->{AutoCommit};
     Selecto::Error->throw( 'required_data_rule_pending',
         'adapter cannot protect complete collection candidates' );
 }

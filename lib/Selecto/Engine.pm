@@ -2699,7 +2699,7 @@ sub _execute_graph {
             $has_v3_rf
           ? $self->_enforce_v3_required_filters_pre( $root->{command} )
           : undef;
-        $self->adapter->_protect_collection_candidates
+        $self->adapter->_protect_collection_candidates( $self, $prepared, $contexts )
           if $prepared->{_requires_collection_flags}
           && $self->adapter->can('_protect_collection_candidates');
         $prepared =

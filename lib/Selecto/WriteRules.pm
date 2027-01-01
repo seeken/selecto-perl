@@ -1315,6 +1315,55 @@ sub _met_key {
       : undef;
 }
 
+# Only a direct, single-key update with one owned child is decidable here.
+# Check the two scoped identities under the same row locks as candidate().
+# Never hydrate a collection or treat a matching pair as admission.
+sub _reject_missing_child {
+    my ( $class, $root, $graph, $contexts ) = @_;
+    my @nodes = @{ $graph->nodes };
+    return unless @nodes == 2 && !@{ $graph->owned_sets };
+    my ( $parent, $child ) = @nodes;
+    return unless @{ $child->{bindings} } == 1;
+    my $link = $child->{bindings}[0];
+    return unless $link->{from} eq $parent->{id};
+    my @engines;
+    for my $n (@nodes) {
+        my $command = $n->{command};
+        return if $n->{reference_only} || $command->operation ne 'update';
+        return unless ( $command->expected_count // 0 ) == 1;
+        my $domain = $contexts->{ $n->{id} }{domain} or return;
+        my $key = $domain->primary_key;
+        return if !defined $key || ref($key);
+        my $term = $command->predicate or return;
+        return unless $term->kind eq 'eq';
+        my ( $field, $value ) = @{ $term->arguments };
+        return unless $field->kind eq 'field' && $field->arguments->[0] eq $key
+          && $value->kind eq 'literal' && defined $value->arguments->[0];
+        push @engines, $root->_graph_engine($domain);
+    }
+    my $key = $engines[0]->domain->primary_key;
+    return unless $link->{key} eq $key;
+    my $command = $parent->{command};
+    my $rows = $class->rows(
+        $engines[0], _predicate($command), 1,
+        raw => 1, trusted => [ Selecto::SQL::_host_scope($command) ]
+    );
+    return unless @$rows == 1 && defined $rows->[0]{$key};
+    my $owner = $rows->[0];
+    $command = $child->{command};
+    my $scope = Selecto::QueryEnforcement::combine(
+        $command->scope_predicate,
+        Selecto::SQL::_key_comparison( $link->{field}, $owner->{$key} ),
+        Selecto::SQL::_fixed_limits($child),
+        Selecto::Write::ParentTenant->scope(
+            [ Selecto::Write::ParentTenant->of($command) ], $owner
+        ),
+        map { Selecto::SQL::_graph_comparison( $_, $owner->{ $_->{key} } ) }
+          @{ $child->{comparisons} // [] }
+    );
+    $class->candidate( $engines[1], $command->with_scope_predicate($scope), 1 );
+}
+
 sub admit_graph {
     my ( $class, @args ) = @_;
     return $class->_with_stored_failure_deferral(
