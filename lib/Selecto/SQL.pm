@@ -1344,6 +1344,7 @@ sub _compile_single {
                 my $raw_dir   = lc( $_->[1] );
                 my $direction = _sql_order_direction($raw_dir);
                 my $base_dir  = $raw_dir =~ /\Adesc/ ? 'DESC' : 'ASC';
+                my $order_start = scalar @params;
                 my $expression_sql =
                      @$groups
                   && !$self->_instant_operand( $domain, $_->[0] )
@@ -1354,9 +1355,13 @@ sub _compile_single {
                   : $self->_compile_order_expression( $domain, $_->[0],
                     \@params, $base_dir );
 
-               # Anonymous parameters bind by occurrence: the NULL-placement key
-               # compiles the expression again rather than repeating its SQL.
-                $self->_null_ordered_terms
+                # The NULL-placement key repeats the expression's SQL. Bind
+                # its anonymous parameters again, in the same order, before
+                # compiling the next key.
+                my $null_key = $self->_null_ordered_terms;
+                push @params, @params[ $order_start .. $#params ]
+                  if $null_key && !$self->_reuses_parameter_identity;
+                $null_key
                   ? $self->_null_ordered_term( $expression_sql, $raw_dir )
                   : "$expression_sql $direction";
             } @$orders

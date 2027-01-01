@@ -51,6 +51,17 @@ for my $case (['mysql', '8.4.11'], ['mariadb', '11.4.13-MariaDB-ubu2404']) {
     my $plain = compile_for($name, $version, sub { $_[0]->select('id')->order_by('state', 'desc') });
     like($plain->sql, qr/ORDER BY \(`s0`\.`state` IS NULL\) DESC, `s0`\.`state` DESC\z/, "$name orders NULLs first descending");
 
+    my $bound = compile_for($name, $version, sub {
+        $_[0]->select('id')->where($x->eq('state', 'open'))
+            ->order_by($x->value(['case', [['gt', 'id', 4], ['field', 'score']],
+                ['else', ['literal', 9, 'integer']]]), 'desc_nulls_last')
+            ->order_by($x->value(['coalesce', ['field', 'state'], ['literal', 'none', 'string']]), 'asc')
+    });
+    is_deeply($bound->params, ['open', 4, 9, 4, 9, 'none', 'none'],
+        "$name binds each ORDER BY expression for both its NULL key and its value");
+    is(scalar(() = $bound->sql =~ /[?]/g), scalar @{$bound->params},
+        "$name has a bind for every anonymous placeholder");
+
     my $set = compile_for($name, $version, sub {
         my $base = $_[0]->select('id');
         $base->where($x->lte('id', 2))->union($base->where($x->eq('id', 3)))->order_by('id');
