@@ -219,7 +219,8 @@ sub compile {
     my $value = uc( $spec->{function} ) . '('
       . $sql->_qualified( $alias, $spec->{field} ) . ')';
     $value = 'CASE WHEN COUNT(*) = 0 THEN NULL ELSE ' . $value . ' END'
-      if $spec->{function} eq 'count' && exists $spec->{default};
+      if $spec->{function} eq 'count'
+      && ( exists $spec->{default} || $domain->isa('Selecto::Domain::Publication') );
     my $result =
         '(SELECT '
       . $value

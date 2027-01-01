@@ -10,11 +10,14 @@ use File::Temp   qw(tempdir);
 use FindBin      qw($Bin);
 use lib "$Bin/../lib";
 use Selecto::Domain;
+use Selecto::Domain::Publication;
 my $request;
 GetOptions( 'request=s' => \$request ) or die 'invalid arguments';
 open my $fh, '<:raw', $request or die 'request unavailable';
 my $input = JSON::PP->new->utf8->decode( do { local $/; <$fh> } );
 close $fh;
+my $archived = ( $input->{certification_spec} // '' ) eq '4.8.0';
+my $reader = $archived ? 'Selecto::Domain::Publication' : 'Selecto::Domain';
 my @observations;
 
 sub baseline {
@@ -63,6 +66,7 @@ sub recipe_input {
 for my $case ( @{ $input->{cases} } ) {
     my $fixture = $case->{fixture};
     my $value;
+    my %legacy_fingerprints;
     if ( $case->{id} eq 'DCK001' ) {
         $value = [
             map {
@@ -72,13 +76,20 @@ for my $case ( @{ $input->{cases} } ) {
                   exists $probe->{adapter_config}
                   ? ( adapter_config => $probe->{adapter_config} )
                   : ();
-                my $result = Selecto::Domain->check( $doc, %options );
-                my $again  = Selecto::Domain->check( $doc, %options );
+                my $result = $reader->check( $doc, %options );
+                my $again  = $reader->check( $doc, %options );
                 my ( $accepted, $fingerprint );
                 {
-                    my $loaded = eval { Selecto::Domain->parse($doc) };
+                    my $loaded = eval { $reader->parse($doc) };
                     $accepted    = $loaded ? JSON::PP::true : JSON::PP::false;
                     $fingerprint = $loaded->fingerprint if $loaded;
+                    # The shared schema-1 check has no canonical fingerprint.
+                    # Preserve native loader identities in diagnostic evidence.
+                    if ( $archived && $loaded && $loaded->schema_version == 1 && defined $fingerprint ) {
+                        die 'malformed publication identity' unless $fingerprint =~ /\Asha256:[0-9a-f]{64}\z/;
+                        $legacy_fingerprints{ $probe->{id} } = $fingerprint;
+                        undef $fingerprint;
+                    }
                 }
                 {
                     id     => $probe->{id},
@@ -95,14 +106,17 @@ for my $case ( @{ $input->{cases} } ) {
     elsif ( $case->{id} eq 'DCK002' ) {
         my $dir = tempdir( CLEANUP => 1 );
         my @values;
+        my $index = -1;
         for my $probe ( @{ $fixture->{cases} } ) {
-            my @files;
+            ++$index;
+            my (@files, %seen);
             my $number = 0;
             for my $entry ( @{ $probe->{files} // [$probe] } ) {
-                my $name = $entry->{filename}
-                  // "$probe->{id}-" . $number++ . '.json';
+                my $name = $entry->{filename} // "probe-$index-$number.json";
+                ++$number;
+                die 'invalid fixture filename' if $name =~ m{\A(?:-|\.{1,2}\z|\z)|[/\\\\]} || $seen{$name}++;
                 my $file = "$dir/" . encode_utf8($name);
-                push @files, $file;
+                push @files, encode_utf8($name);
                 unless ( $entry->{unreadable} ) {
                     open my $out, '>:raw', $file or die 'fixture unavailable';
                     my $doc = recipe_input($entry);
@@ -130,8 +144,9 @@ for my $case ( @{ $input->{cases} } ) {
             if ( !$pid ) {
                 open STDOUT, '>', "$dir/output" or die;
                 open STDERR, '>', "$dir/error"  or die;
+                chdir $dir or die 'fixture directory unavailable';
                 exec $^X, '-I', "$Bin/../lib", "$Bin/../bin/selecto-domain",
-                  'check', '--format', 'json',
+                  'check', ( $archived ? '--archived-publication' : () ), '--format', 'json',
                   ( $probe->{strict} ? '--strict' : () ), @adapter,
                   @{ $probe->{arguments} // [] }, @files;
                 die 'exec failed';
@@ -162,7 +177,8 @@ for my $case ( @{ $input->{cases} } ) {
         duration_ms => 0,
         value       => $value,
         evidence    => {
-            api => 'Selecto::Domain->check and parse; selecto-domain check',
+            api => $reader . '->check and parse; selecto-domain check',
+            ( %legacy_fingerprints ? ( native_v1_fingerprints => \%legacy_fingerprints ) : () ),
             database_used => JSON::PP::false
         }
       };

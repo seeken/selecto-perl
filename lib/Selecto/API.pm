@@ -597,6 +597,37 @@ sub canonical_json ($value) {
     # (_canonical_values_ok) is not walked twice.
     _validate_canonical_value( $value, '$' )
       unless Selecto::API::ResponsePolicy::_canonical_values_ok($value);
+    my $bytes = Selecto::CanonicalJSON->encode_utf8($value);
+    # Canonical JSON v1 orders object keys by Unicode scalar value. The XS
+    # encoder compares surrogate pairs before high BMP keys. Preserve the
+    # reference ordering only for a supplementary character in a key.
+    # Scalar encoding, including every value, stays with the same codec.
+    return $bytes unless $bytes =~ /[\xf0-\xf4]/ && _supplementary_key($value);
+    return _scalar_key_order($value);
+}
+
+sub _supplementary_key ($value) {
+    if ( ref($value) eq 'HASH' ) {
+        for my $key ( keys %$value ) {
+            return 1 if $key =~ /[^\x{0}-\x{ffff}]/ || _supplementary_key( $value->{$key} );
+        }
+    }
+    elsif ( ref($value) eq 'ARRAY' ) {
+        for my $item (@$value) {
+            return 1 if _supplementary_key($item);
+        }
+    }
+    return 0;
+}
+
+sub _scalar_key_order ($value) {
+    if ( ref($value) eq 'HASH' ) {
+        return '{' . join( ',', map {
+            Selecto::CanonicalJSON->encode_utf8("$_") . ':' . _scalar_key_order( $value->{$_} )
+        } sort keys %$value ) . '}';
+    }
+    return '[' . join( ',', map { _scalar_key_order($_) } @$value ) . ']'
+      if ref($value) eq 'ARRAY';
     return Selecto::CanonicalJSON->encode_utf8($value);
 }
 

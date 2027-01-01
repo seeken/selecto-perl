@@ -540,7 +540,12 @@ sub _compile_query {
         $query,
         label           => 'query',
         allowed_classes => [
-            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association)
+            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association),
+            (
+                $domain->isa('Selecto::Domain::Publication')
+                ? qw(Selecto::Domain::Publication Selecto::Domain::Publication::Association)
+                : ()
+            )
         ],
         allowed_base_classes => ['Selecto::Query']
       );
@@ -3675,7 +3680,12 @@ sub _expand_query {
         $expanded,
         label           => 'expanded source query',
         allowed_classes => [
-            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association)
+            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association),
+            (
+                $domain->isa('Selecto::Domain::Publication')
+                ? qw(Selecto::Domain::Publication Selecto::Domain::Publication::Association)
+                : ()
+            )
         ],
         allowed_base_classes => ['Selecto::Query']
     );

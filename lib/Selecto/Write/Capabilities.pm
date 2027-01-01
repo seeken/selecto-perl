@@ -20,6 +20,7 @@ my %RECORD = map { $_ => 1 }
   qw(Selecto::Write::Command Selecto::Write::Batch Selecto::Write::Graph
   Selecto::Expression Selecto::Write::Expression Selecto::QueryEnforcement Selecto::Limits
   Selecto::Domain Selecto::Domain::Association Selecto::DataRules Selecto::Pattern
+  Selecto::Domain::Publication Selecto::Domain::Publication::Association
   Math::BigRat Math::BigInt Math::BigInt::Calc);
 
 sub protocol_version { 1 }

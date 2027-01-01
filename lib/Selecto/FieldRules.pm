@@ -313,7 +313,10 @@ sub _aliases {
 sub lower {
     my ( $class, $given, %options ) = @_;
     require Selecto::Domain;
-    my $raw = Selecto::Domain::_clone_with_rules( $given, %options );
+    my $publication = delete $options{publication};
+    my $raw = $publication
+      ? Selecto::Domain::Publication::_clone_with_rules( $given, %options )
+      : Selecto::Domain::_clone_with_rules( $given, %options );
     _object( $raw, 'domain' );
     my $writes = $raw->{writes} // {};
     _object( $writes, 'writes' );
@@ -730,8 +733,12 @@ sub lower {
         $raw->{rules} = $parsed->{raw} if $parsed;
     }
 
-    # Lower owned child domains recursively as well.
-    if ( ref( $writes->{relationships} ) eq 'HASH' ) {
+    # Publication children have already been checked at their own authored
+    # paths by load_nested_domains. Lower them when their own engine loads
+    # them. Recursing here would lower twice and attribute errors to the root.
+    # A v3 document instead contains compiled child records.
+
+    if ( !$publication && ref( $writes->{relationships} ) eq 'HASH' ) {
         for my $rel ( sort keys %{ $writes->{relationships} } ) {
             my $rspec = $writes->{relationships}{$rel};
             next

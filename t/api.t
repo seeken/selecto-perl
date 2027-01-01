@@ -177,4 +177,17 @@ my $missing = $api->request({
 is($missing->{status}, 404, 'unknown method and route fail closed');
 like($missing->{body}, qr/"code":"route_not_found"/, 'route error uses the canonical envelope');
 
+is(Selecto::API::canonical_json({"\x{1f600}" => 2, "\x{ff61}" => 1}),
+    "{\"\xef\xbd\xa1\":1,\"\xf0\x9f\x98\x80\":2}",
+    'canonical API bytes sort supplementary keys after high BMP keys');
+
+my $mixed = [JSON::PP::true, JSON::PP::false, undef, "12.30", "\x7f", "\x{1f600}"];
+is(Selecto::API::canonical_json($mixed), Selecto::CanonicalJSON->encode_utf8($mixed),
+    'supplementary values preserve scalar encoding');
+is(Selecto::API::canonical_json([{"\x{1f600}" => $mixed, "\x{ff61}" => 1}]),
+    "[{\"\xef\xbd\xa1\":1,\"\xf0\x9f\x98\x80\":" . Selecto::CanonicalJSON->encode_utf8($mixed) . '}]',
+    'nested supplementary keys preserve booleans, numeric strings, DEL and Unicode values');
+ok(!eval {Selecto::API::canonical_json({"\x{1f600}" => 1.25}); 1},
+    'non-integer numbers remain outside canonical JSON even with a supplementary key');
+
 done_testing;

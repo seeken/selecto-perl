@@ -12,18 +12,20 @@ binmode STDOUT, ':encoding(UTF-8)';
 binmode STDERR, ':encoding(UTF-8)';
 my @args    = @ARGV;
 my $command = shift @args // '';
+my $archived;
 my ( $format, $strict, $explorer, $adapter_file ) = ( 'text', 0, 0 );
 Getopt::Long::Configure(qw(no_auto_abbrev no_ignore_case permute));
 
 sub usage {
     print STDERR
-"Usage: selecto-domain check [--format text|json] [--strict] [--explorer] [--adapter-config file] file...\n";
+"Usage: selecto-domain check [--archived-publication] [--format text|json] [--strict] [--explorer] [--adapter-config file] file...\n";
     exit 2;
 }
 usage()
   unless $command eq 'check'
   && GetOptionsFromArray(
     \@args,
+    'archived-publication' => \$archived,
     'format=s'         => \$format,
     'strict'           => \$strict,
     'explorer'         => \$explorer,
@@ -31,6 +33,15 @@ usage()
   )
   && $format =~ /\A(?:text|json)\z/
   && @args;
+
+my $domain = 'Selecto::Domain';
+my $checker = 'Selecto::Domain::Check';
+if ($archived) {
+    require Selecto::Domain::Publication;
+    require Selecto::Domain::Publication::Check;
+    $domain = 'Selecto::Domain::Publication';
+    $checker = 'Selecto::Domain::Publication::Check';
+}
 
 sub display_path {
     my ($path) = @_;
@@ -67,18 +78,18 @@ if ( defined $adapter_file ) {
           printable( display_path($adapter_file) ), ".\n";
         exit 2;
     }
-    my $findings = Selecto::Domain::Check->adapter_findings($text);
+    my $findings = $checker->adapter_findings($text);
     if (@$findings) {
         for my $finding (@$findings) {
             my $diagnostic =
-              Selecto::Domain::Check->diagnostic( $finding, 'error' );
+              $checker->diagnostic( $finding, 'error' );
             print STDERR 'Adapter configuration ',
               printable( display_path($adapter_file) ),
               " [$diagnostic->{code}] $diagnostic->{message}\n";
         }
         exit 2;
     }
-    my $config = Selecto::Domain::Check->input($text);
+    my $config = $checker->input($text);
     $options{adapter_config} = $config;
 }
 
@@ -93,7 +104,7 @@ for my $path (@args) {
         $status = 2;
         next;
     }
-    my $result = Selecto::Domain->check( $text, %options );
+    my $result = $domain->check( $text, %options );
     push @results, $result;
     $status = 1
       if $status < 2

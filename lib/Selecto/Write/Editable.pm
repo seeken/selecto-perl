@@ -197,7 +197,7 @@ sub bound_command {
       && defined($child_key);
     _fail('related assignments cannot override the parent binding')
       if exists( $values->{$child_key} );
-    my $child = Selecto::Engine::_native_relationship_domain( $edge->{domain} );
+    my $child = Selecto::Engine::_native_relationship_domain( $edge->{domain}, $engine->domain );
     my $anchor = Selecto::Write::Command->new(
         operation      => 'update',
         relation       => $engine->domain->table,

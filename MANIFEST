@@ -28,6 +28,7 @@ lib/Selecto/CannedPage.pm
 lib/Selecto/CollectionValues.pm
 t/assigned_values.t
 t/collection_values.t
+lib/Selecto/CoDomain.pm
 lib/Selecto/ConfiguredDomain.pm
 lib/Selecto/DataRules.pm
 lib/Selecto/RuleTest.pm
@@ -39,6 +40,14 @@ lib/Selecto/Document/Missing.pm
 lib/Selecto/Document/Plan.pm
 lib/Selecto/Document/ShapeRelease.pm
 lib/Selecto/Domain.pm
+lib/Selecto/Domain/Publication.pm
+lib/Selecto/Domain/Publication/Overlay.pm
+lib/Selecto/Domain/Publication/Check.pm
+lib/Selecto/Domain/Publication/Check/Paths.pm
+lib/Selecto/Domain/Publication/ChoiceSources.pm
+lib/Selecto/Domain/Publication/Schema.pm
+lib/Selecto/Domain/Publication/SchemaV2.pm
+lib/Selecto/Domain/Publication/SourceRelationships.pm
 lib/Selecto/Domain/Projection.pm
 t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
@@ -697,6 +706,8 @@ t/read_clock_round2.t
 lib/Selecto/Domain/Check.pm
 lib/Selecto/Validation/Collector.pm
 t/domain_check.t
+t/publication_scope.t
+t/publication.t
 bin/selecto-domain
 docs/domain-check.md
 docs/check-your-domains.md

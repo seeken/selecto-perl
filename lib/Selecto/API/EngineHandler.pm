@@ -1244,6 +1244,10 @@ sub _query ( $self, $engine, $body, %options ) {
     );
 
     my $has_select     = exists $body->{select};
+    Selecto::Error->throw('invalid_api_query',
+        'Use either ordering or order_by in this query')
+      if $engine->domain->isa('Selecto::Domain::Publication')
+      && exists($body->{ordering}) && exists($body->{order_by});
     my $has_projection = exists $body->{projection};
     my $has_view       = exists $body->{view};
     my $is_v3_domain   = $engine->domain->can('as_document')

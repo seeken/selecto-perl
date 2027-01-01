@@ -2153,9 +2153,11 @@ sub _compile_bucket {
     my @source_params;
     my $source =
       $self->_compile_expression( $domain, $operand, \@source_params );
-    $source = $self->_time_argument($source)
-      if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/;
+    # Keep the projected instant intact. Older SQLite date functions can
+    # round a fractional second into tomorrow, so guard their argument.
     my $value = '__selecto_bucket.value';
+    $value = $self->_time_argument($value)
+      if $kind =~ /\A(?:year_|month_|elapsed_days_|date_relative_)/;
     my $clock = $self->_has_read_date ? '__selecto_bucket.clock' : "'now'";
     my $result;
 

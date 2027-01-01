@@ -322,6 +322,13 @@ for my $backend (@backends) {
             }
         }
 
+        $sth->execute( 8, undef, '2026-03-31T23:59:59.999999Z', '2026-03-31', 80, 'fractional_edge' );
+        my $edge = $engine->query->as_of($as_of)
+          ->select( $x->bucket( 'shipped_at', $formats[0][1] )->as('band') )
+          ->where( $x->eq( 'id', 8 ) );
+        is_deeply( $engine->all($edge)->{rows}, [['1-3']],
+            "$name last fractional second stays in the previous month" );
+
         $cleanup->();
     };
 }

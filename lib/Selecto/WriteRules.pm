@@ -738,13 +738,13 @@ sub _known_path {
     my $edges = $domain ? $domain->writes->{relationships} // {}   : {};
     my $edge  = ref( $edges->{$head} ) eq 'HASH' ? $edges->{$head} : {};
     my $child = $edge->{domain};
-    $domain = ref($child) eq 'HASH' ? _relationship_domain($child) : undef;
+    $domain = ref($child) eq 'HASH' ? _relationship_domain($child, $domain) : undef;
     return _known_path( $domain, $value->{$head}, \@tail );
 }
 
 sub _relationship_domain {
     require Selecto::Engine;
-    return Selecto::Engine::_native_relationship_domain( $_[0] );
+    return Selecto::Engine::_native_relationship_domain( @_ );
 }
 
 sub _complete_rows {
@@ -766,7 +766,7 @@ sub _complete_rows {
             return 0
               unless exists( $row->{$name} )
               && ref( $edge->{domain} ) eq 'HASH'
-              && _complete_rows( _relationship_domain( $edge->{domain} ),
+              && _complete_rows( _relationship_domain( $edge->{domain}, $domain ),
                 $row->{$name} );
         }
     }
@@ -929,6 +929,9 @@ sub _stored_values {
     my $written;
     if (   $command->operation eq 'update'
         && !$options{reference_only}
+        # Archived candidate rules apply to the whole stored candidate,
+        # including untouched owned collections. Only v3 has a write mask.
+        && !$engine->domain->isa('Selecto::Domain::Publication')
         && $engine->domain->can('as_document')
         && ref( $engine->domain->as_document ) eq 'HASH' )
     {
@@ -1522,7 +1525,7 @@ sub _admit_graph {
             ) if _is_host_persisted($edge);
             _pending('collection rules require an authored child domain')
               unless ref( $edge->{domain} ) eq 'HASH';
-            my $domain = _relationship_domain( $edge->{domain} );
+            my $domain = _relationship_domain( $edge->{domain}, $engine->domain );
 
             # The stored children count as a write of this graph would reach
             # them: under every limit that the host has put on their parents.
@@ -1811,7 +1814,7 @@ sub recheck_delta_root {
           unless Selecto::Write::Policy->has_collection_flags(
             { $name => $edge } );
         local $root->{_graph_limit} = $context->{limit};
-        my $domain = _relationship_domain( $edge->{domain} );
+        my $domain = _relationship_domain( $edge->{domain}, $root->domain );
         Selecto::Write::Policy->collection(
             $edge,
             $class->_stored_collection(

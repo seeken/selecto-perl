@@ -60,7 +60,9 @@ sub build {
           )
           if defined( $edge->{strategy} )
           && $edge->{strategy} !~ /\A(?:ordered|delta|patch|sync)\z/;
-        my $child    = Selecto::Domain->_parse_part( $edge->{domain} );
+        my $child = $engine->domain->isa('Selecto::Domain::Publication')
+          ? Selecto::Engine::_native_relationship_domain( $edge->{domain}, $engine->domain )
+          : Selecto::Domain->_parse_part( $edge->{domain} );
         my $identity = $edge->{identity_fields} // [ $child->primary_key ];
         my $primary  = $patch->{identity} || $child->primary_key;
         Selecto::Error->throw( 'invalid_action_collection_patch',

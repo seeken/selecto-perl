@@ -624,8 +624,12 @@ sub _ensure_read_scope {
         $report->{error}
     ) unless $report->{valid};
 
-    # A tenant is always needed, for host code too.
+    # A v3 row declaration always requires a tenant, including trusted
+    # host reads. In an explicit format 1 publication required tenant scope
+    # is checked by validate_tenant_scope above. Public requests must also
+    # pass assert_tenant_boundary regardless of the publication format.
     my $domain = $self->{domain};
+    return if $self->_optional_publication_scope;
     my $field  = $domain->tenant_field;
     _refuse_missing_tenant($field)
       if defined($field)
@@ -859,7 +863,12 @@ sub _validate_query_unobserved {
         $query,
         label           => 'query',
         allowed_classes => [
-            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association)
+            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association),
+            (
+                $self->{domain}->isa('Selecto::Domain::Publication')
+                ? qw(Selecto::Domain::Publication Selecto::Domain::Publication::Association)
+                : ()
+            )
         ],
         allowed_base_classes => ['Selecto::Query']
     );
@@ -994,7 +1003,12 @@ sub _compile_operation {
         $query,
         label           => 'query',
         allowed_classes => [
-            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association)
+            qw(Selecto::Query Selecto::Expression Selecto::Domain Selecto::Domain::Association),
+            (
+                $self->{domain}->isa('Selecto::Domain::Publication')
+                ? qw(Selecto::Domain::Publication Selecto::Domain::Publication::Association)
+                : ()
+            )
         ],
         allowed_base_classes => ['Selecto::Query']
     );
@@ -1383,6 +1397,18 @@ sub _for_public_caller {
         flat_input => 1 );
 }
 
+sub _optional_publication_scope {
+    my ( $self, $domain ) = @_;
+    $domain //= $self->{domain};
+    return $domain->isa('Selecto::Domain::Publication')
+      && $domain->schema_version == 1
+      && defined($domain->tenant_field)
+      && !$domain->tenant_required
+      && !$domain->required_predicate
+      && !$self->{_public_reads}
+      && !$self->{_public_caller};
+}
+
 # Whether a table with a tenant that this engine's reads reach may be anybody's. Only a
 # domain that says itself that it is a report over all tenants may show them: this one, or
 # the one of the nested query that is asked about. A host that named the tenants of the
@@ -1391,6 +1417,11 @@ sub _unbounded_read {
     my ( $self, $domain ) = @_;
     return 0 if defined $self->{scope}{tenant};
     return 1 if $self->{_public_reads};
+    # Both the host and the domain being read must allow this. A nested
+    # query cannot inherit optional tenant scope from a v1 root.
+    return 0
+      if $self->_optional_publication_scope
+      && $self->_optional_publication_scope($domain);
     return 0 if ( $domain // $self->{domain} )->all_tenants;
     my $field = $self->{domain}->tenant_field;
     return
@@ -2850,7 +2881,7 @@ sub _prepare_graph {
         my $edge =
           $contexts{ $set->{parent} }{relationships}{ $set->{relationship} };
         $prepared->{_requires_rules} ||= Selecto::WriteRules->has_stored_rules(
-            _native_relationship_domain( $edge->{domain} ), 'delete' );
+            _native_relationship_domain( $edge->{domain}, $contexts{ $set->{parent} }{domain} ), 'delete' );
     }
     return ( $prepared, \%contexts );
 }
@@ -2981,7 +3012,7 @@ sub _govern_owned_sets {
           unless $policy->{owned_sync}
           || ( $set->{reject_missing}
             && ( $edge->{omission} // '' ) eq 'reject_missing' );
-        my $child      = _native_relationship_domain( $edge->{domain} );
+        my $child      = _native_relationship_domain( $edge->{domain}, $parent->{domain} );
         my $parent_key = $edge->{parent_key} // $parent->{primary_key};
         my $child_key  = $edge->{child_key}  // $edge->{foreign_key};
         my $identity   = $edge->{identity_fields};
@@ -3591,6 +3622,19 @@ sub _governed_write {
                 "write cannot read field $field without capability $cap",
                 { field => $field, capability => $cap }
             ) if defined $cap;
+        }
+    }
+    # Format 1 validates identifiers before applying a returning policy.
+    my $returning = $command->metadata->{returning};
+    if ( $self->{domain}->isa('Selecto::Domain::Publication')
+        && $self->{domain}->schema_version == 1
+        && ref($returning) eq 'ARRAY' )
+    {
+        my $declared = _field_types( $self->{domain} );
+        for my $field (@$returning) {
+            next if !defined($field) || ref($field) || exists $declared->{$field};
+            Selecto::Error->throw( 'unknown_field',
+                'returning field is not declared', { field => $field } );
         }
     }
     $command = Selecto::Write::Policy->_apply(
@@ -4468,6 +4512,10 @@ sub _graph_engine {
         map { ( $_ => $self->{$_} ) }
           qw(adapter write_context write_policy limits capabilities context)
     );
+    # A shared public root does not grant an optional-tenant child the
+    # privileges of trusted host code.
+    $engine->{_public_reads}  = 1 if $self->{_public_reads};
+    $engine->{_public_caller} = 1 if $self->{_public_caller};
     $engine->{_graph_root} = $self->{_graph_root} // do {
         my $rules    = $self->_write_tenant_rules;
         my $required = $self->_graph_required_predicate;
@@ -9196,7 +9244,7 @@ sub _validate_graph_node {
         ) unless $matched;
     }
     my $scope         = $edge->{tenant_scope};
-    my $nested_domain = _native_relationship_domain( $edge->{contract} );
+    my $nested_domain = _native_relationship_domain( $edge->{contract}, $contexts->{ $bindings->[0]{from} }{domain} );
     my $nested_engine = $self->_graph_engine($nested_domain);
     my $limits =
       $self->_node_limits( $node, $contexts->{ $bindings->[0]{from} },
@@ -9477,8 +9525,16 @@ sub _validate_graph_node {
 # parser's name is descriptive only; take it from the actual declared source
 # without modifying the authored domain or inventing a relation/grant.
 sub _native_relationship_domain {
-    my ($raw) = @_;
-    return Selecto::Domain->_parse_part($raw)
+    my ($raw, $parent) = @_;
+    # Child documents are governed by the already admitted parent grammar.
+    # A v3 graph never accepts a legacy child on the strength of its header.
+    my $publication = blessed($parent) && $parent->isa('Selecto::Domain::Publication');
+    my $parse = sub {
+        return $publication
+          ? Selecto::Domain::Publication->parse($_[0], strict => 1)
+          : Selecto::Domain->_parse_part($_[0]);
+    };
+    return $parse->($raw)
       if ref($raw) eq 'HASH' && exists( $raw->{name} );
     my $copy =
       Selecto::Domain::QueryContract->copy_declaration( { domain => $raw } )
@@ -9491,7 +9547,7 @@ sub _native_relationship_domain {
       && !ref( $copy->{source}{source_table} );
     $copy->{name} =
       Selecto::Identifier::checked( $copy->{source}{source_table} );
-    return Selecto::Domain->_parse_part($copy);
+    return $parse->($copy);
 }
 
 sub _match_relationship {
@@ -9973,6 +10029,14 @@ require Selecto::Domain::CapabilityPolicy;
 require Selecto::Domain::Check;
 require Selecto::Domain::Identity;
 require Selecto::Domain::Projection;
+require Selecto::Domain::Publication;
+require Selecto::Domain::Publication::Check;
+require Selecto::Domain::Publication::Check::Paths;
+require Selecto::Domain::Publication::ChoiceSources;
+require Selecto::Domain::Publication::Overlay;
+require Selecto::Domain::Publication::Schema;
+require Selecto::Domain::Publication::SchemaV2;
+require Selecto::Domain::Publication::SourceRelationships;
 require Selecto::Domain::QueryMembers;
 require Selecto::Domain::Schema;
 require Selecto::Domain::Synthetic;

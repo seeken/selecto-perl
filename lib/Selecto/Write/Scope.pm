@@ -45,6 +45,18 @@ my %SOURCES         = map { $_ => 1 } qw(trusted_context prefix filter payload);
 my @DEFAULT_SOURCES = qw(trusted_context prefix);
 my $IDENTIFIER      = qr/\A[A-Za-z_][A-Za-z0-9_]*\z/;
 
+sub validate_publication_keys {
+    my ( $class, $writes ) = @_;
+    return unless ref($writes) eq 'HASH' && ref($writes->{scope}) eq 'HASH';
+    my $scope = $writes->{scope};
+    my @unknown = sort grep { !$SCOPE_KEYS{$_} } keys %$scope;
+    _invalid( 'writes.scope contains unsupported keys', { keys => \@unknown } ) if @unknown;
+    my $tenant = $scope->{tenant};
+    return unless ref($tenant) eq 'HASH';
+    @unknown = sort grep { !$TENANT_KEYS{$_} } keys %$tenant;
+    _invalid( 'writes.scope.tenant contains unsupported keys', { keys => \@unknown } ) if @unknown;
+}
+
 sub _unknown {
     my ( $at, @keys ) = @_;
 

@@ -231,7 +231,7 @@ sub normalize_parameters_for_selection {
 
 sub projection_fields {
     my ( $class, $domain, $projection_ids, $limits, %options ) = @_;
-    my $context = _resolution($limits);
+    my $context = _resolution($limits, $domain);
     _names( $context, $projection_ids, 'projection selection' )
       if ref($projection_ids) eq 'ARRAY';
     my @ids =
@@ -392,7 +392,7 @@ sub _takes_parameter {
 sub apply_projection {
     my ( $class, $domain, $query, $projection_ids, $limits ) = @_;
     _query($query);
-    my $context = _resolution($limits);
+    my $context = _resolution($limits, $domain);
     _names( $context, $projection_ids, 'projection selection' )
       if ref($projection_ids) eq 'ARRAY';
     my @ids =
@@ -584,17 +584,22 @@ sub _resolve_projection {
     my $spec = _definition( $library->{projections}, 'projections', $key );
     my ( %seen, %root_seen, @fields, @root_fields, @associations, @ids );
 
-    _work( $context, 2 * scalar( @{ $spec->{fields} // [] } ) );
-    push @fields, grep { !$seen{$_}++ } map { "$_" } @{ $spec->{fields} // [] };
-    push @root_fields,
-      grep { !$root_seen{$_}++ } map { "$_" } @{ $spec->{fields} // [] };
-    for my $association ( @{ $spec->{associations} // [] } ) {
-        my $part = _association_fields( $association, undef, $context, 0 );
-        _work( $context, scalar(@$part) );
-        push @fields, grep { !$seen{$_}++ } @$part;
-    }
-    _merge_associations( \@associations, $spec->{associations} // [],
-        $context );
+    # The original publication grammar composes included projections first.
+    # Resolve each reference through the usual budget, cycle and identity checks.
+    my $append_local = sub {
+        _work( $context, 2 * scalar( @{ $spec->{fields} // [] } ) );
+        push @fields, grep { !$seen{$_}++ } map { "$_" } @{ $spec->{fields} // [] };
+        push @root_fields,
+          grep { !$root_seen{$_}++ } map { "$_" } @{ $spec->{fields} // [] };
+        for my $association ( @{ $spec->{associations} // [] } ) {
+            my $part = _association_fields( $association, undef, $context, 0 );
+            _work( $context, scalar(@$part) );
+            push @fields, grep { !$seen{$_}++ } @$part;
+        }
+        _merge_associations( \@associations, $spec->{associations} // [],
+            $context );
+    };
+    $append_local->() unless $context->{includes_first};
     for my $child ( @{ $spec->{projections} // [] } ) {
         my $part =
           _resolve_projection( $library, $child, [ @$stack, $key ], $context );
@@ -606,6 +611,7 @@ sub _resolve_projection {
         _merge_associations( \@associations, $part->{associations}, $context );
         _append_unique( \@ids, $_, $context ) for @{ $part->{ids} };
     }
+    $append_local->() if $context->{includes_first};
     _append_unique( \@ids, $key, $context );
     return $context->{projections}{$key} = {
         fields       => \@fields,
@@ -1035,12 +1041,14 @@ sub _append_unique {
 }
 
 sub _resolution {
-    my ($limits) = @_;
+    my ($limits, $domain) = @_;
     $limits //= Selecto::Limits->new;
     Selecto::Error->throw( 'invalid_limits',
         'query-library resolution requires trusted limits' )
       unless blessed($limits) && $limits->isa('Selecto::Limits');
     return {
+        includes_first => ref($domain) eq 'Selecto::Domain::Publication'
+          && $domain->schema_version == 1,
         limits      => $limits,
         segments    => {},
         projections => {},

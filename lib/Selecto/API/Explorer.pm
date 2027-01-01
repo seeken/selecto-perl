@@ -752,7 +752,8 @@ sub features ( $self, $engine ) {
     };
     $document->{retargets} =
       $supports->{retarget} ? $self->_retargets( $domain, $supports ) : [];
-    if ( $domain->can('as_document') && ref( $domain->as_document ) eq 'HASH' )
+    if ( !$domain->isa('Selecto::Domain::Publication')
+        && $domain->can('as_document') && ref( $domain->as_document ) eq 'HASH' )
     {
         my $v3_doc = $domain->as_document;
         require Selecto::Domain::V3::Check;

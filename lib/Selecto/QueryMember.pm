@@ -421,7 +421,9 @@ sub _source_domain {
         { source => "$source" } )
       unless ref($relation) eq 'HASH';
     require Selecto::Domain;
-    my $member = Selecto::Domain->parse(
+    my $reader = $domain->isa('Selecto::Domain::Publication')
+        ? 'Selecto::Domain::Publication' : 'Selecto::Domain';
+    my $member = $reader->parse(
         {
             schema_version => 1,
             name           => "$source",
