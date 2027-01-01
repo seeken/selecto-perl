@@ -588,17 +588,23 @@ subtest
         [], 'blocked target cannot satisfy inner filter' );
     my $all_doc = dclone($doc);
     $all_doc->{tenants} = 'all';
-    my $root = engine($all_doc);
-    is_deeply(
-        $root->all(
+    my $report = engine($all_doc);
+    my $direct = sub {
+        my ($root) = @_;
+        return $root->all(
             $root->query->select( 'id', 'tenant_id' )
               ->where( $E->exists('direct') )
               ->order_by('tenant_id')
               ->order_by('id')
-        )->{rows},
-        [ [ 1, 1 ], [ 2, 1 ], [ 1, 2 ] ],
-'correlation preserves duplicate configured root keys and each tenant pair'
-    );
+        )->{rows};
+    };
+    is code_of( sub { $direct->($report) } ), 'missing_tenant_scope',
+      'an all-tenants report still needs a site for the correlated query';
+    is_deeply $direct->( $report->with_scope( site => 10 ) ),
+      [ [ 1, 1 ], [ 1, 2 ] ],
+      'correlation preserves duplicate root keys and both tenants at site 10';
+    is_deeply $direct->( $report->with_scope( site => 20 ) ),
+      [ [ 2, 1 ] ], 'the other site has only its own matching row';
   };
 
 subtest 'hop reachability and separate subquery bindings' => sub {

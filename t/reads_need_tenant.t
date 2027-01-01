@@ -117,6 +117,8 @@ my @CASES = (
     [ 'the host names the site',       document($SITE), [ scope => { tenant => 10 }, with_where( $E->eq( 'site_id', 2 ) ) ], '101' ],
     [ 'the site is "not empty"',       document($SITE), [ scope => { tenant => 10 }, with_where( $E->not_null('site_id') ) ], $NONE ],
     [ 'the document names the site',   document( $SITE, required_filters => [ [ 'eq', 'site_id', 1 ] ] ), [ scope => { tenant => 10 } ], $NONE ],
+    [ 'all tenants still need a site', document($SITE, tenants => 'all'), [], $NONE ],
+    [ 'all tenants at one site',       document($SITE, tenants => 'all'), [ scope => { site => 1 } ], '100,200' ],
     [ 'a report over all tenants',     document($TENANT, tenants => 'all'), [], '100,101,200' ],
 );
 

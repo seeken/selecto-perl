@@ -260,13 +260,13 @@
   },
   "lib/Selecto/Engine.pm": {
     "reason": "Missing accepted-command receipts, absent required host predicate/tenant bounds, and absent relationship metadata yield optional scalar results. Existing refusal checks remain distinct from absence.",
-    "sha256": "7afe5a3050722f08d8bf73f727dd4dd4b299af5f0caecbfad19aac24aa85788c",
+    "sha256": "aa2442c57884b1a4413a49e3e3f1e97bd6c7466f63e97598d4b39efa59377b77",
     "sites": [
       "179:5",
       "182:5",
       "3707:5",
-      "4732:5",
-      "9472:5"
+      "4762:5",
+      "9502:5"
     ]
   },
   "lib/Selecto/InsertAdmission.pm": {

@@ -1223,8 +1223,8 @@ sub read_domain {
             );
         }
 
-        # Bind any additional Domain v3 row scopes (e.g. site => site_id)
-        if ( !$domain->all_tenants ) {
+        # A report over all tenants still needs each non-tenant scope.
+        {
             my $dscopes = $domain->scopes;
             for my $sname ( sort keys %$dscopes ) {
                 next if $sname eq 'tenant';
@@ -3767,6 +3767,12 @@ sub _host_required_predicate {
       Selecto::QueryEnforcement::combine( $required, $self->{_host_limit} )
       if $self->{_host_limit};
 
+    return $self->_with_write_context_filters($required);
+}
+
+sub _with_write_context_filters {
+    my ( $self, $required ) = @_;
+
     # resolve() omits required_filters when none were supplied. The domain
     # and context are already admitted; no filter means nothing to lower.
     return $required unless exists $self->{write_context}{required_filters};
@@ -3999,7 +4005,31 @@ sub _apply_write_tenant {
             my $scol = $dscopes->{$sname};
             my $sval =
               ref( $self->{scope} ) eq 'HASH' ? $self->{scope}{$sname} : undef;
-            next unless defined $sval;
+            if ( !defined $sval ) {
+
+                # Only a host limit on this column can supply a missing
+                # scope. Neither a document filter nor a caller filter can.
+                my @host = (
+                    _predicates_of_host( $self->{domain} ),
+                    $self->_with_write_context_filters( $self->{_host_limit} ),
+                    _command_limit($command)
+                );
+                Selecto::Error->throw(
+                    'missing_tenant_scope',
+                    "required scope $sname is missing",
+                    {
+                        relation => $command->relation,
+                        field    => $scol,
+                        scope    => $sname,
+                        %details
+                    }
+                ) unless grep { _pin_set( $_, $scol ) } @host;
+                my $set;
+                ( $command, $set ) =
+                  $self->_pin_write_tenant( $command, $scol, %details );
+                push @trusted, $scol if $set;
+                next;
+            }
             my %swhere =
               ( relation => $command->relation, field => "$scol", %details );
             for my $expression (
@@ -10163,7 +10193,8 @@ C<scope>, with C<with_tenant> or C<require_tenant_filter>, or with a condition
 C<eq> or C<in> on that column in C<with_required_predicate>. The same holds for
 each further scope in the C<rows> of the domain. The C<required_filters> of the
 document do not count: its author knows no caller. A domain with
-C<< "tenants": "all" >> needs none. Public surfaces also call
+C<< "tenants": "all" >> omits only the tenant. The host must still supply
+each further scope, such as C<site>. Public surfaces also call
 L</assert_tenant_boundary>.
 
 =head2 with_tenant, write, action
@@ -10666,6 +10697,11 @@ DML; one that admits it (C<IN (7, 8)>) is intersected with it. A graph child
 binds the engine tenant only onto a column that pairs by name with the
 root's. Every update of a root tenant column must keep a value the required
 and host conjuncts on it admit.
+
+For a version 3 domain with C<< rows => { tenant => 'org_id', site => 'site_no' } >>,
+give the engine C<< scope => { tenant => 7, site => 10 } >>. Every write needs
+both limits, including an update or delete by primary key. A caller filter
+or a filter in the document cannot supply a missing limit.
 
 On a two-column domain (C<source.tenant_field> C<tenant_id>,
 C<writes.scope.tenant> C<site_id>) the engine tenant means C<tenant_id> on

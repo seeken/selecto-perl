@@ -5,7 +5,7 @@ unset SELECTO_PERL_TEST_POSTGRES_URL
 script/with-local-deps "$perl_bin" -MDBD::SQLite -e 1
 script/with-local-deps "$perl_bin" "$(dirname "$perl_bin")/prove" --exec "$perl_bin" -j2 -l \
   t/domain.t t/domain_v3_runtime.t t/domain_v3_query.t \
-  t/domain_v3_writes_actions.t t/query.t t/query_library.t \
+  t/domain_v3_writes_actions.t t/v3_tenant_isolation.t t/query.t t/query_library.t \
   t/adapter.t t/api.t t/action.t \
   t/compile_cache.t t/api_missing_tenant_scope.t t/guarding_query_tenants.t \
   t/graph_child_tenant_confinement.t t/write_rules_phases.t t/write_rules_projection_guards.t \
