@@ -483,10 +483,23 @@ subtest 'every dialect uses the shared correlation' => sub {
         );
         is_deeply(
             $statement->params,
-            $dialect eq 'sqlite' ? [ 'open', 'open', 50 ] : [ 'open', 50 ],
+            $dialect =~ /\A(?:sqlite|mysql|mariadb)\z/
+              ? [ 'open', 'open', 50 ]
+              : [ 'open', 50 ],
             "$dialect policy precedes inner bind"
         );
         if ( $dialect =~ /mysql|mariadb/ ) {
+            # Both policy binds must guard the same association field.
+            like(
+                $statement->sql,
+                qr{
+                    (` \w+ `) \.`state` \s* = \s* \? \s+ AND \s+
+                    CAST\(CONVERT\(\1\.`state` \s+ USING \s+ utf8mb4\) \s+ AS \s+ BINARY\)
+                    \s* = \s* CAST\(\? \s+ AS \s+ BINARY\) \) \s+
+                    WHERE \s+ \1\.`total` \s* > \s* \?
+                }x,
+                "$dialect checks the policy byte for byte before filtering totals"
+            );
             my $required = $eng->domain->with_required_predicate(
                 $E->exists( 'orders', $E->eq( 'state', 'open' ) ) );
             my $guarded =
