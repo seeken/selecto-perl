@@ -44,8 +44,8 @@ my $domain = Selecto::Domain->parse(
         name => 'Orders',
         source => relation(
             $orders, { id => 'integer', tenant_id => 'integer', product_id => 'integer', size => 'integer', shop => 'string' },
-            tenant_field => 'tenant_id',
-            associations => { product => { queryable => 'products', owner_key => 'product_id', related_key => 'id', cardinality => 'one' } },
+            rows => { tenant => 'tenant_id' },
+            associations => { product => { to => 'products', on => { product_id => 'id' }, join => 'left', cardinality => 'one' } },
         ),
         schemas => {
             products => relation( $products, { id => 'integer', name => 'string' } ),
