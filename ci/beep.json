@@ -58,6 +58,11 @@
       "timeout_seconds": 600,
       "require_no_skips": true
     },
+    "spa-rollup": {
+      "minimum_tests": 11,
+      "timeout_seconds": 180,
+      "require_no_skips": true
+    },
     "unit": {
       "timeout_seconds": 7200,
       "minimum_tests": 3702,

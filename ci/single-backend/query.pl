@@ -11,7 +11,7 @@ my %dsns = (postgresql=>"dbi:Pg:dbname=single_backend;host=$host;port=$port",mys
 my $c=DBI->connect($dsns{$backend},$backend eq 'postgresql'?'postgres':'root','',{RaiseError=>1,AutoCommit=>1});
 $c->do('CREATE TABLE smoke_items(id integer PRIMARY KEY,name varchar(40))');
 $c->do("INSERT INTO smoke_items VALUES(1,'selected')");
-my $d=Selecto::Domain->new(name=>'Smoke',table=>'smoke_items',fields=>{id=>'integer',name=>'string'});
+my $d=Selecto::Domain->new(name=>'Smoke',table=>'smoke_items',rows=>'shared',fields=>{id=>'integer',name=>'string'});
 my $e=Selecto::Engine->new(domain=>$d,adapter=>$class->new(dbh=>$c));
 my $r=$e->all($e->query->select('id','name'));
 die 'wrong rows' unless @{$r->{rows}}==1 && $r->{rows}[0][0]==1 && $r->{rows}[0][1] eq 'selected';
