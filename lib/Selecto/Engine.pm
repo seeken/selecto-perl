@@ -2547,7 +2547,7 @@ sub _execute_batch {
         Selecto::WriteRules->has_stored_rules( $engines->[$_]->domain,
             $commands[$_]->operation )
     } 0 .. $#commands;
-    return $self->_execute_governed( execute_batch => $prepared )
+    return $self->_dispatch_batch( $prepared, $engines )
       unless $has_stored || @owned_deletes;
     if ( !$has_stored && @owned_deletes ) {
         return $self->_rules_transaction(
@@ -2557,7 +2557,7 @@ sub _execute_batch {
                     $engines->[$i]
                       ->_enforce_v3_owned_delete_guards( $commands[$i], $g );
                 }
-                return $self->_execute_governed( execute_batch => $prepared );
+                return $self->_dispatch_batch( $prepared, $engines );
             }
         );
     }
@@ -2603,9 +2603,26 @@ sub _execute_batch {
                     return Selecto::Write::Batch->new(@admitted);
                 }
             );
-            return $self->_execute_governed( execute_batch => $admitted );
+            return $self->_dispatch_batch( $admitted, $engines );
         }
     );
+}
+
+# SQL executes the whole batch in one transaction. Carry the configured
+# engines only for this exact batch, so each update uses its own domain
+# and a nested batch cannot inherit another command's checks.
+sub _dispatch_batch {
+    my ( $self, $batch, $engines ) = @_;
+    my $commands = $batch->commands;
+    my @checks = map {
+             $commands->[$_]->operation eq 'update'
+          && $engines->[$_]->_has_v3_required_filters
+          ? $engines->[$_]
+          : undef
+    } 0 .. $#$commands;
+    local $self->{adapter}{_selecto_batch_checks} =
+      { refaddr($batch) => \@checks };
+    return $self->_execute_governed( execute_batch => $batch );
 }
 
 sub preview_graph {

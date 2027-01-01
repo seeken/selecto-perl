@@ -16,8 +16,9 @@ use Selecto::Write ();
 # domain's declared tenant field (source.tenant_field or
 # writes.scope.tenant.field) is checked after every update on every database:
 # a BEFORE UPDATE trigger that moves the row to another tenant is refused and
-# rolled back. One on another field is, too, where RETURNING can check the
-# stored row; elsewhere only an update that assigns the field is checked. A
+# rolled back. Domain v3 required_filters also check the stored row for a
+# non-tenant column. Host-only filters need a native RETURNING check to see
+# a trigger change to a column the command did not assign. A
 # field in writes.scope.may_leave may be left: open -> closed applies.
 my $x = 'Selecto::Expression';
 my @backends = (['sqlite', sub {
@@ -149,17 +150,35 @@ for my $backend (@backends) {
                 is($run->($pins{$source}->(tenant_field => 1), $path, {title => 'evil'}, %options), 'query_rule_violation',
                     "$label: a trigger moving the row off the tenant pin is refused");
                 is($state->(), '1:t1:open:a 2:t2:open:a', "$label: and nothing changed");
-                # Without a declared tenant field the pin is a plain required
-                # filter: without RETURNING, a trigger's change is not seen.
-                is($run->($pins{$source}->(), $path, {title => 'evil'}, %options), $pg ? 'query_rule_violation' : 'applied',
-                    "$label: without a declared tenant field the trigger is " . ($pg ? 'refused too' : 'not seen'));
-                is($state->(), $pg ? '1:t1:open:a 2:t2:open:a' : '1:t2:open:evil 2:t2:open:a', "$label: as the answer says");
+                my $contract = $source eq 'contract required_filters';
+                my $expected = $pg ? 'query_rule_violation' : $contract ? 'write_scope_violation' : 'applied';
+                is($run->($pins{$source}->(), $path, {title => 'evil'}, %options), $expected,
+                    "$label: trigger outcome without a declared tenant field");
+                is($state->(), $pg || $contract ? '1:t1:open:a 2:t2:open:a' : '1:t2:open:evil 2:t2:open:a',
+                    "$label: as the answer says");
+                $reset->(1);
+                is($run->($pins{$source}->(), $path, {title => 'ok'}, %options), 'applied',
+                    "$label: a permitted update on the same trigger table applies");
+                is($state->(), '1:t1:open:ok 2:t2:open:a', "$label: only the admitted row changed");
             }
             $reset->(0);
             is($run->($pins{$source}->(tenant_field => 1), $path, {title => 'ok'}, %options), 'applied',
                 "$label: an ordinary update under the tenant pin applies");
             is($state->(), '1:t1:open:ok 2:t2:open:a', "$label: to the pinned row only");
         }
+    }
+
+    unless ($lite) {
+        $reset->(1);
+        my $engine = $pins{'contract required_filters'}->();
+        my $batch = Selecto::Write::Batch->new(map {
+            Selecto::Write::Command->new(operation => 'update', relation => 'selecto_pin_rows',
+                assignments => {title => $_}, predicate => $x->eq('id', 1))
+        } qw(ok evil));
+        my $error = eval { $engine->execute_batch($batch); 1 } ? undef : $@;
+        is(blessed($error) && $error->code, $pg ? 'query_rule_violation' : 'write_scope_violation',
+            "$name: a later batch update cannot leave a required domain filter");
+        is($state->(), '1:t1:open:a 2:t2:open:a', "$name: the earlier update rolls back too");
     }
 
     # Detection fails closed: every spelling of a required conjunct that

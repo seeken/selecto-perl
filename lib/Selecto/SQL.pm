@@ -5178,10 +5178,21 @@ sub execute_batch_unsafe {
     return $self->_transaction(
         sub {
             $self->_admit_plan_storage( \@commands );
-            my @results = map {
-                $self->_execute_compiled_write_in_transaction( $commands[$_],
-                    $compiled[$_] )
-            } 0 .. $#commands;
+            my $checks =
+              ( $self->{_selecto_batch_checks} // {} )->{ refaddr($batch) };
+            my @results;
+            for my $i ( 0 .. $#commands ) {
+                my $engine = $checks && $checks->[$i];
+                my $command = $commands[$i];
+                my $before =
+                  $engine && $engine->_enforce_v3_required_filters_pre($command);
+                my $result = $self->_execute_compiled_write_in_transaction(
+                    $command, $compiled[$i] );
+                $engine->_enforce_v3_required_filters_post(
+                    $command, $result, $before )
+                  if $engine;
+                push @results, $result;
+            }
             return \@results;
         }
     );
