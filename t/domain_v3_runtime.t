@@ -235,4 +235,38 @@ is( $e3->arguments->[1]->kind, 'context', 'from_filter_ast parses context ref' )
 my $e4 = Selecto::Expression->from_filter_ast( [ 'gte', 'valid_from', [ 'this', 'ordered_on' ] ] );
 is( $e4->arguments->[1]->kind, 'this', 'from_filter_ast parses this ref' );
 
+subtest 'column descriptions and action eligibility' => sub {
+    my $doc = {
+        schema_version => 3,
+        name => 'jobs',
+        source => {
+            source_table => 'jobs', primary_key => 'id', rows => 'shared',
+            columns => {
+                id => { type => 'integer' },
+                eligible => { type => 'boolean' },
+                name => { type => 'string', description => "Job\nname" },
+            },
+        },
+        actions => {
+            dispatch => {
+                form => { offer_if => 'eligible' },
+                targets => { min => 1, max => 1 },
+                update => { name => 'dispatched' },
+            },
+        },
+    };
+    ok( Selecto::Domain->parse($doc), 'boolean condition and multiline description load' );
+    for my $description ( " \n\x{2003}", "a\tb", "a\rb", "\x7f" ) {
+        local $doc->{source}{columns}{name}{description} = $description;
+        my $result = Selecto::Domain->check($doc);
+        is $result->{errors}[0]{code}, 'invalid_domain', 'refuse blank text or disallowed controls';
+        is $result->{errors}[0]{pointer}, '/source/columns/name/description', 'point to the description';
+        ok !eval { Selecto::Domain->parse($doc); 1 }, 'loader refuses the same description';
+    }
+    $doc->{actions}{dispatch}{form}{offer_if} = 'name';
+    my $result = Selecto::Domain->check($doc);
+    is $result->{errors}[0]{pointer}, '/actions/dispatch/form/offer_if', 'identify the non-boolean condition';
+    ok !eval { Selecto::Domain->parse($doc); 1 }, 'text cannot determine action eligibility';
+};
+
 done_testing;

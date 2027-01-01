@@ -1096,6 +1096,13 @@ sub _columns {
 
     for my $name ( sort keys %$cols ) {
         my $col = _obj( $cols->{$name} ) or next;
+        if ( exists $col->{description} ) {
+            my $text = _text( $col->{description} );
+            if ( $text !~ /\S/u || $text =~ /[\x00-\x09\x0b-\x1f\x7f]/ ) {
+                $self->_add( 'invalid_domain', "$at$name/description",
+                    'A column description needs visible text without control characters except line feeds.' );
+            }
+        }
         $self->_suited( $col->{comparators},
             Selecto::Domain::V3::Values::kind_of($col),
             $name, "$at$name/comparators" );
@@ -3292,7 +3299,7 @@ sub _offers {
     my ( $self, $form, $at ) = @_;
     return unless ref($form) eq 'HASH';
     my $ask = sub {
-        my ( $field, $fat ) = @_;
+        my ( $field, $fat, $condition ) = @_;
         my $name = _text($field);
         return if $name eq '';
         my $col = $self->_resolve( 'source', $name );
@@ -3300,8 +3307,11 @@ sub _offers {
             $self->_add( 'hidden_field_used', $fat,
                 "$name is only written, so no page shows it" );
         }
+        elsif ( $condition && $col && Selecto::Domain::V3::Values::kind_of($col) ne 'boolean' ) {
+            $self->_add( 'invalid_domain', $fat, 'offer_if must name a boolean field' );
+        }
     };
-    $ask->( $form->{offer_if},     "$at/offer_if" );
+    $ask->( $form->{offer_if}, "$at/offer_if", 1 );
     $ask->( $form->{target_field}, "$at/target_field" );
     my $details = _arr( $form->{row_details} ) // [];
     for my $i ( 0 .. $#$details ) {
