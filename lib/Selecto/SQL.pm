@@ -3181,6 +3181,18 @@ sub _association_source_sql {
       : $self->_physical_source_sql( $association->table );
 }
 
+# The declared columns of a table of a v3 domain. _compile_v3_assoc_where needs
+# them to write the expression of a computed column, which no table stores.
+sub _v3_table_columns {
+    my ( $self, $domain, $schema ) = @_;
+    my $tables = $domain->{v3_tables};
+    my $known =
+         ref($tables) eq 'HASH'
+      && defined($schema)
+      && ref( $tables->{$schema} ) eq 'HASH';
+    return $known ? $tables->{$schema}{columns} : undef;
+}
+
 sub _compile_v3_assoc_where {
     my ( $self, $domain, $where_list, $target_alias, $owner_alias, $params,
         $target_columns )

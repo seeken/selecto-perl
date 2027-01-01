@@ -278,13 +278,13 @@
   },
   "lib/Selecto/Lookup.pm": {
     "reason": "Lookup::describe specifies one absent descriptor for denied or unavailable lookups. t/lookup_filter_column.t compares that result with undef as a positional argument. Lookup places _entry after the input key in the target metadata hash. An unresolved nested input must not consume the next key.",
-    "sha256": "2cbc9c6a83c5df0f2edc009f3692b13b10ad6c0dcbab33edaf852acf748ac774",
+    "sha256": "33d937ad7dc826cd8dea0f8039c4f618b814be0c2ac84667819a732129ae89af",
     "sites": [
-      "547:5",
-      "587:5",
-      "594:5",
-      "738:5",
-      "1085:9"
+      "574:5",
+      "617:5",
+      "624:5",
+      "773:5",
+      "1138:9"
     ]
   },
   "lib/Selecto/MySQLFamily.pm": {
@@ -441,7 +441,7 @@
   },
   "lib/Selecto/SQL.pm": {
     "reason": "_compile_instant_bound takes _truncated_instant before the value and parameters. A missing truncation must not shift either argument. _lateral_instants pairs the child and parent _field_form results, and _choice_form maps field alternatives. Each unresolved field needs its own position. _choice_form maps _value_form across coalesce and case branches. Dropping an unresolved branch would misrepresent the temporal alternatives. Member ordering, values casts, CTE column types, rollup positions, write identity bounds and post-image predicates each supply an optional scalar. The canonical kind, native budget, read refusal and server state hooks have no default specialization. Numeric type inference has no result for untyped text or references. SQL stores _root_tenant_owner after the root alias in the tenant-owner hash. An unscoped root must still supply its value or Perl reports an odd element count.",
-    "sha256": "e84f076c96c50c6eae0cfdca20e7ec515e4589c2bfad0e5654d50e5239b86d2b",
+    "sha256": "22d26d817f04e3e545bb680431e019012423eb62b3caccc0365de1b8a455c524",
     "sites": [
       "2099:5",
       "2189:5",
@@ -451,26 +451,26 @@
       "2275:5",
       "2922:5",
       "2964:24",
-      "3528:5",
-      "3530:5",
-      "3587:37",
-      "4190:5",
-      "4757:5",
-      "4764:5",
+      "3540:5",
+      "3542:5",
+      "3599:37",
+      "4202:5",
       "4769:5",
-      "4778:5",
-      "4854:27",
-      "5986:5",
-      "5988:5",
-      "5990:5",
-      "5993:5",
-      "8760:34",
-      "11349:5",
-      "11350:5",
-      "11405:5",
-      "11735:5",
-      "11763:5",
-      "12103:32"
+      "4776:5",
+      "4781:5",
+      "4790:5",
+      "4866:27",
+      "5998:5",
+      "6000:5",
+      "6002:5",
+      "6005:5",
+      "8772:34",
+      "11361:5",
+      "11362:5",
+      "11417:5",
+      "11747:5",
+      "11775:5",
+      "12115:32"
     ]
   },
   "lib/Selecto/SQL/RollupEmulation.pm": {

@@ -54,7 +54,8 @@ sub compile {
         if ( ref( $edge->v3_where ) eq 'ARRAY' && @{ $edge->v3_where } ) {
             my ( $w_only, $w_corr ) =
               $sql->_compile_v3_assoc_where( $domain, $edge->v3_where, $alias,
-                $outer, $params );
+                $outer, $params,
+                $sql->_v3_table_columns( $domain, $edge->queryable ) );
             push @on, @$w_only, @$w_corr;
         }
         push @on, $sql->_tenant_bound_sql( $edge, $alias, $params );
@@ -66,7 +67,8 @@ sub compile {
         {
             my ( $b_only, $b_corr ) =
               $sql->_compile_v3_assoc_where( $domain, $bridge->{v3_where}, $ba,
-                $outer, $params );
+                $outer, $params,
+                $sql->_v3_table_columns( $domain, $bridge->{schema} ) );
             push @on, @$b_only, @$b_corr;
         }
         $from =
@@ -144,7 +146,8 @@ sub compile {
         if ( ref( $nested->v3_where ) eq 'ARRAY' && @{ $nested->v3_where } ) {
             my ( $nw_only, $nw_corr ) =
               $sql->_compile_v3_assoc_where( $domain, $nested->v3_where, $na,
-                $pa, $params );
+                $pa, $params,
+                $sql->_v3_table_columns( $domain, $nested->queryable ) );
             push @on, @$nw_only, @$nw_corr;
         }
         push @on,
@@ -199,7 +202,8 @@ sub compile {
         if ( ref( $edge->v3_where ) eq 'ARRAY' && @{ $edge->v3_where } ) {
             my ( $w_only, $w_corr ) =
               $sql->_compile_v3_assoc_where( $domain, $edge->v3_where, $alias,
-                $outer, $params );
+                $outer, $params,
+                $sql->_v3_table_columns( $domain, $edge->queryable ) );
             push @where, @$w_only, @$w_corr;
         }
         push @where, $sql->_tenant_bound_sql( $edge, $alias, $params );

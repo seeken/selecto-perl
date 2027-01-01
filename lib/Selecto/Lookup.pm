@@ -5,7 +5,7 @@ use strict;
 use warnings;
 use File::Basename                  qw(dirname);
 use JSON::PP                        ();
-use Scalar::Util                    qw(blessed);
+use Scalar::Util                    qw(blessed refaddr);
 use Selecto::Domain::V3::Check      ();
 use Selecto::Domain::V3::Decode     ();
 use Selecto::Domain::V3::JSONSchema ();
@@ -526,6 +526,20 @@ sub execute {
 #   { lookup => { search => bool, [needs => \@], [domain => $name] } }
 sub describe {
     my ( $class, $domain_or_engine, $for, %caller_opts ) = @_;
+    return $class->describer($domain_or_engine)->describe( $for, %caller_opts );
+}
+
+# Describes many columns of one domain or engine:
+#
+#   my $describer = Selecto::Lookup->describer($domain);
+#   my %found     = map { $_ => $describer->describe( { column => $_ }, %caller_opts ) } @columns;
+#
+# It copies the domain document once and builds one checker state, when the
+# first column needs it. Other domains given in `domains` and `others` are read
+# once too, as long as the same references are given. Keep it for one pass over
+# one domain: it knows nothing of a domain derived from that one.
+sub describer {
+    my ( $class, $domain_or_engine ) = @_;
     my ( $domain, $eng_scope );
     if ( blessed($domain_or_engine)
         && $domain_or_engine->isa('Selecto::Engine') )
@@ -544,10 +558,26 @@ sub describe {
             'Lookup->describe requires a Selecto::Engine or Selecto::Domain' );
     }
 
+    return bless {
+        domain    => $domain,
+        eng_scope => $eng_scope,
+        document  => $domain->as_document,
+      },
+      'Selecto::Lookup::Describer';
+}
+
+# The describer's own copy of the document, to read and not to change.
+sub Selecto::Lookup::Describer::document { return $_[0]{document} }
+
+sub Selecto::Lookup::Describer::describe {
+    my ( $self, $for, %caller_opts ) = @_;
     return undef unless ref($for) eq 'HASH';
-    my $v3 = $domain->as_document;
-    my $d  = Selecto::Domain::V3::Check->_new_state($v3);
-    $d->_read();
+    my ( $domain, $eng_scope, $v3 ) = @{$self}{qw(domain eng_scope document)};
+    my $d = $self->{state} //= do {
+        my $state = Selecto::Domain::V3::Check->_new_state($v3);
+        $state->_read();
+        $state;
+    };
 
     my $caller = {
         tenant => exists( $caller_opts{tenant} ) ? $caller_opts{tenant}
@@ -668,10 +698,15 @@ sub describe {
         };
 
         if ( my $other_name = _str( $lookup->{domain} ) ) {
-            my ($known) =
-              _index_other_domains( $d, $domain, $caller_opts{domains},
-                $caller->{others} );
-            my $other = $d->_searched_by( $target_id, $known );
+            my $known =
+              $self->_other_domains( $caller_opts{domains}, $caller->{others} );
+
+            # _searched_by refuses a domain by the findings that it adds, and a
+            # state adds no finding twice. Each question starts without any.
+            my $other = do {
+                local @{$d}{qw(findings seen_f)} = ( [], {} );
+                $d->_searched_by( $target_id, $known );
+            };
             my $raw_other_caller =
               ref( $caller->{others} ) eq 'HASH'
               ? $caller->{others}{$other_name}
@@ -745,6 +780,24 @@ sub describe {
         ( $desc{domain} ) = keys %other_domains;
     }
     return { lookup => \%desc };
+}
+
+# The checker states of the other domains, kept while the caller gives the same
+# references. They are held here, so that their addresses are not used again.
+sub Selecto::Lookup::Describer::_other_domains {
+    my ( $self, $domains, $others ) = @_;
+    my $kept = $self->{others};
+    if (   !$kept
+        || ( refaddr( $kept->{domains} ) // 0 ) != ( refaddr($domains) // 0 )
+        || ( refaddr( $kept->{others} )  // 0 ) != ( refaddr($others)  // 0 ) )
+    {
+        my ($known) =
+          _index_other_domains( $self->{state}, $self->{domain}, $domains,
+            $others );
+        $kept = $self->{others} =
+          { domains => $domains, others => $others, known => $known };
+    }
+    return $kept->{known};
 }
 
 sub _index_other_domains {

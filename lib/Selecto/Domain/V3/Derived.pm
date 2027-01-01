@@ -466,6 +466,22 @@ sub _compile_query_derived {
         );
     }
 
+   # The window below stands around this query and sees its output only. A key
+   # of per or order_by that is not selected goes along under a name of its own.
+    my $windowed = ref( $q->{per} ) eq 'ARRAY' && @{ $q->{per} };
+    my %inner    = map { $_ => $_ } @select_cols;
+    if ($windowed) {
+        for
+          my $key ( @{ $q->{per} }, map { $_->[0] } @{ $q->{order_by} // [] } )
+        {
+            next if exists $inner{$key};
+            $inner{$key} = '__drv_k' . ( keys(%inner) - @select_cols );
+            push @select_sql,
+              $sql_compiler->_qualified( $base_alias, $key ) . ' AS '
+              . $sql_compiler->_sql_name( $inner{$key} );
+        }
+    }
+
     my $core_sql =
         'SELECT '
       . join( ', ', @select_sql )
@@ -483,14 +499,20 @@ sub _compile_query_derived {
     }
 
     # Windowed top-N per partition (`per` + `limit` + `order_by`)
-    if ( ref( $q->{per} ) eq 'ARRAY' && @{ $q->{per} } ) {
+    if ($windowed) {
         Selecto::Error->throw( 'unsupported_feature',
             'adapter does not support window functions for derived per/limit' )
           unless $sql_compiler->supports('window_functions');
         my $part_sql = join( ', ',
-            map { $sql_compiler->_qualified( '__drv_w', $_ ) } @{ $q->{per} } );
-        my $ord_sql =
-          _compile_order_list( $sql_compiler, $q->{order_by} // [], '__drv_w' );
+            map { $sql_compiler->_qualified( '__drv_w', $inner{$_} ) }
+              @{ $q->{per} } );
+        my $ord_sql = _compile_order_list(
+            $sql_compiler,
+            [
+                map { [ $inner{ $_->[0] }, $_->[1] ] } @{ $q->{order_by} // [] }
+            ],
+            '__drv_w'
+        );
         my $rn_expr = "ROW_NUMBER() OVER (PARTITION BY $part_sql"
           . ( length($ord_sql) ? " ORDER BY $ord_sql" : '' ) . ')';
         my $cols_list =

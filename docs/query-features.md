@@ -327,6 +327,65 @@ operations; a correlated one may not.
 Filters, order, limit, cursor, row caps and value decoding are the same, NULLs
 are kept, and a parent without children has `[]`.
 
+## Computed columns in association filters
+
+`where` of an association and `through.where` may name a computed column of the
+table they filter. The query contains its expression, since no table stores the
+column. This holds for joins, related collections, `exists` and
+`association_aggregate`. Here an order that heads a group is linked to itself,
+and that link is left out:
+
+```perl
+# leg_link.columns
+self_gap => { type => 'integer', computed => { kind => 'expression', expression =>
+    ['coalesce', ['subtract', ['field', 'id'], ['field', 'parent_id']], ['literal', 1]] } },
+
+# orders.associations
+legs => { to => 'legs', cardinality => 'many', join => 'left', through => {
+    schema => 'leg_link', from => { id => 'parent_id' }, to => { id => 'order_id' },
+    where  => [['ne', 'self_gap', 0]] } },
+```
+
+## One row for each owner
+
+`cardinality => 'one'` says that there is one row at most; it does not make it
+so. `unique_by` checks writes and tolerates duplicates that are stored already.
+If several rows match, a left join repeats the owner, and counts, sums and pages
+are wrong.
+
+To choose one row, let the association lead to a derived table with `per`,
+`order_by` and `limit => 1`:
+
+```perl
+# schemas
+current_settings => {
+    primary_key => ['client_id', 'group_id'],
+    columns     => { id => { type => 'integer' }, client_id => { type => 'integer' },
+                     group_id => { type => 'integer' }, terms => { type => 'string' } },
+    query       => {
+        from     => 'customer_settings',
+        select   => ['id', 'client_id', 'group_id', 'terms'],
+        per      => ['client_id', 'group_id'],
+        order_by => [['priority', 'desc'], ['id', 'asc']],
+        limit    => 1,
+    },
+},
+
+# quotes.associations
+setting => { to => 'current_settings', cardinality => 'one', join => 'left',
+             on => { customer_id => 'client_id' }, where => [['eq', 'group_id', 4]] },
+```
+
+Each quote appears once, with the first setting in that order or with none. End
+`order_by` with a unique column such as the primary key; without it, the database
+chooses among equal rows. A column of `per` or `order_by` need not be selected.
+Name every column that `where` or `on` compares in `per`, otherwise a row of
+another group may be the one that is kept. The checker answers
+`derived_key_not_unique` if two rows may have the declared key.
+
+The adapter must have `window_functions`. There is no other key for this in the
+domain format, and `join_strategy` of version 2 has no successor.
+
 ## Value helpers
 
 `coalesce`, `nullif`, `case`, `cast`, `json_text`, `add`, `subtract`,
