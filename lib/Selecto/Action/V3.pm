@@ -290,7 +290,6 @@ sub plan {
     }
     my $trans_map =
       ref( $writes->{transitions} ) eq 'HASH' ? $writes->{transitions} : {};
-    my @trans_preconditions;
     for my $col ( sort keys %$changes ) {
         next unless ref( $trans_map->{$col} ) eq 'HASH';
         my $to = $changes->{$col};
@@ -305,15 +304,24 @@ sub plan {
               @froms == 1
               ? { field => $col, comparator => 'eq', value => $froms[0] }
               : { field => $col, comparator => 'in', value => \@froms };
-            push @preconditions,       $tpre;
-            push @trans_preconditions, $tpre;
+            # Keep the transition visible to capability checks. The engine
+            # combines ordinary filters with any remaining raw if predicates.
+            push @preconditions, $tpre
+              unless grep { $_->{field} eq $col && Selecto::Action::Planner::_same_value( $_, $tpre ) }
+              @preconditions;
+            if ( @froms == 1 ) {
+                my $filter = [ $col, $froms[0] ];
+                push @$filters, $filter
+                  unless grep { @$_ == 2 && $_->[0] eq $col && Selecto::Action::Planner::_same_value( $_, $filter ) }
+                  @$filters;
+            }
+            else {
+                my $guard = [ 'in', $col, \@froms ];
+                @if_filters = grep { !Selecto::Action::Planner::_same_value( $_, $guard ) } @if_filters;
+                push @$filters, [ $col, 'in', \@froms ];
+            }
         }
     }
-    push @$filters, map {
-            ( $_->{comparator} // 'eq' ) eq 'eq'
-          ? [ $_->{field}, $_->{value} ]
-          : [ $_->{field}, $_->{comparator}, $_->{value} ]
-    } @trans_preconditions;
 
     # Collection patches
     my $patches_spec = (

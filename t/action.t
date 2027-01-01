@@ -56,6 +56,47 @@ is_deeply($plan->changes, { state => 'archived' }, 'action changes remain declar
 is_deeply($plan->filters, [['id', 7], ['state', 'done']], 'row target and transition precondition are explicit');
 is_deeply($plan->expected_cardinality, ['exactly', 1], 'row action has exact cardinality');
 
+subtest 'action and transition guards share only identical constraints' => sub {
+    my $doc = $domain->as_document;
+    $doc->{source}{columns}{state}{transitions} = { done => ['archived'], archived => [] };
+    my $parsed = Selecto::Domain->parse($doc, strict => 1);
+    my $row = Selecto::Action->plan($parsed, {action => 'archive', target => 7});
+    my $filters = [['id', 7], ['state', 'done']];
+    is_deeply($row->filters, $filters, 'the same guard appears once');
+    is_deeply($row->preconditions, [{field => 'state', comparator => 'eq', value => 'done'}],
+        'one precondition explains the guard');
+    is_deeply($row->transition, {field => 'state', from => ['done'], to => 'archived'},
+        'the transition retains its provenance');
+    for my $phase (qw(preview execute)) {
+        is_deeply(Selecto::Action->capability_request($row, $phase)->{filters}, $filters,
+            "$phase observes the same guard once");
+    }
+
+    my $bulk = Selecto::Action->plan($parsed, {action => 'bulk_archive', target => {ids => [2, 3]}});
+    is_deeply($bulk->filters, [['id', 'in', [2, 3]], ['state', 'done']],
+        'a transition without an explicit condition still restricts bulk writes');
+
+    $doc->{actions}{archive}{if} = [['ne', 'state', 'archived']];
+    my $distinct = Selecto::Action->plan(Selecto::Domain->parse($doc), {action => 'archive', target => 7});
+    is_deeply($distinct->filters, $filters, 'the transition still restricts the source state');
+    is_deeply($distinct->v3_if_filters, [['ne', 'state', 'archived']],
+        'a different comparison on the same column remains conjunctive');
+    is(scalar @{$distinct->preconditions}, 2, 'both distinct preconditions survive');
+
+    $doc->{source}{columns}{state}{transitions}{pending} = ['archived'];
+    $doc->{actions}{archive}{if} = [['eq', 'state', 'pending']];
+    my $multiple = Selecto::Action->plan(Selecto::Domain->parse($doc), {action => 'archive', target => 7});
+    is_deeply($multiple->filters, [['id', 7], ['state', 'pending'], ['state', 'in', ['done', 'pending']]],
+        'a multi-origin transition remains distinct from an equality');
+
+    $doc->{actions}{archive}{if} = [['in', 'state', ['done', 'pending']]];
+    my $same_set = Selecto::Action->plan(Selecto::Domain->parse($doc), {action => 'archive', target => 7});
+    is_deeply($same_set->filters, [['id', 7], ['state', 'in', ['done', 'pending']]],
+        'the transition filter remains visible to capability checks');
+    is_deeply($same_set->v3_if_filters, [], 'the same IN predicate is not executed twice');
+    is(scalar @{$same_set->preconditions}, 1, 'one IN precondition');
+};
+
 my $request = Selecto::Action->capability_request($plan, 'preview');
 is($request->{phase}, 'preview', 'capability request is phase-bound');
 is($request->{capability}, 'work_items.archive', 'declared capability reaches policy request');
