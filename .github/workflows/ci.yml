@@ -56,6 +56,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes libpq-dev libsqlite3-dev libssl-dev postgresql-client
+          if [ "${SELECTO_TEST_TIER:-full}" = full ]; then
+            sudo apt-get install --yes libmariadb-dev pkg-config
+          fi
       # Follow the runner's latest main at CI time to break the mutual SHA-pin cycle.
       - name: Verify library with latest runner main and complete distribution
         env:

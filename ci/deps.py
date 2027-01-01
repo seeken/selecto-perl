@@ -79,8 +79,16 @@ def download(items, cache):
     return files, proof
 
 
-def lockfile(path):
+def lockfile(path, supplemental=None):
     lock = json.loads(path.read_text())
+    if supplemental is not None:
+        extra = json.loads(supplemental.read_text())
+        if any(extra.get(key) != lock.get(key) for key in ('schema', 'perl', 'phases')):
+            raise ValueError('incompatible supplemental lock')
+        # Validate one closure including the already locked DBI provider.
+        # The usual duplicate provider and distribution checks apply across both.
+        lock['distributions'].extend(extra['distributions'])
+        lock['seeds'].extend(extra['seeds'])
     if lock.get('schema') != 'selecto.cpan.lock.v1' or lock.get('perl') != '5.40.2':
         raise ValueError('unsupported CPAN lock')
     items, names, modules = [], set(), set()
@@ -171,6 +179,7 @@ def main():
     parser.add_argument('--download-only', action='store_true')
     parser.add_argument('--seeds', type=Path, default=Path('ci/deps.txt'))
     parser.add_argument('--unprivileged', action='store_true')
+    parser.add_argument('--mysql', action='store_true')
     args = parser.parse_args()
     prefix = Path(os.environ['SELECTO_CI_CPAN_DIR']).resolve()
     # A reused workspace must not expose an earlier private checkout to builders.
@@ -182,8 +191,11 @@ def main():
     if (prefix / 'lib').exists() or (prefix / 'bin').exists():
         raise ValueError('locked installation requires a fresh CPAN directory')
     prefix.mkdir(parents=True, exist_ok=True)
-    lock, items = lockfile(args.lock)
+    supplemental = ROOT / 'ci/mysql-deps.lock.json' if args.mysql else None
+    lock, items = lockfile(args.lock, supplemental)
     seeds = profile(args.seeds)
+    if args.mysql:
+        seeds.extend(profile(ROOT / 'ci/mysql-deps.txt'))
     env = installer_environment(prefix)
     perl = shutil.which('perl')
     if not perl:
@@ -192,6 +204,8 @@ def main():
     files, proof = download(items, prefix / 'archives')
     report = {'locked_archives': proof, 'resolution': 'locked local mirror only',
               'lock_sha256': hashlib.sha256(args.lock.read_bytes()).hexdigest()}
+    if supplemental:
+        report['mysql_lock_sha256'] = hashlib.sha256(supplemental.read_bytes()).hexdigest()
     if os.environ.get('SELECTO_CI_EVIDENCE_DIR'):
         evidence = Path(os.environ['SELECTO_CI_EVIDENCE_DIR'])
         evidence.mkdir(parents=True, exist_ok=True)

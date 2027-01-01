@@ -1,0 +1,1 @@
+f977a25b4116a0a95a7c8a894fd37097abe19af9a6a9ed4d800604ec17873fe4 https://cpan.metacpan.org/authors/id/P/PA/PALI/DBD-MariaDB-1.24.tar.gz

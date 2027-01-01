@@ -1,0 +1,151 @@
+{
+  "distributions": [
+    {
+      "distribution": "DBD-MariaDB",
+      "dynamic_config": false,
+      "provides": {
+        "DBD::MariaDB": "1.24"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "Config",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "DBI",
+          "phase": "configure",
+          "version": "1.608"
+        },
+        {
+          "module": "Data::Dumper",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Devel::CheckLib",
+          "phase": "configure",
+          "version": "1.12"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Getopt::Long",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "strict",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "utf8",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "DBI",
+          "phase": "runtime",
+          "version": "1.608"
+        },
+        {
+          "module": "DynaLoader",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.008001"
+        },
+        {
+          "module": "strict",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "warnings",
+          "phase": "runtime",
+          "version": "0"
+        }
+      ],
+      "sha256": "f977a25b4116a0a95a7c8a894fd37097abe19af9a6a9ed4d800604ec17873fe4",
+      "url": "https://cpan.metacpan.org/authors/id/P/PA/PALI/DBD-MariaDB-1.24.tar.gz",
+      "version": "1.24"
+    },
+    {
+      "distribution": "Devel-CheckLib",
+      "dynamic_config": false,
+      "provides": {
+        "Devel::CheckLib": "1.16"
+      },
+      "requires": [
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "build",
+          "version": "0"
+        },
+        {
+          "module": "ExtUtils::MakeMaker",
+          "phase": "configure",
+          "version": "0"
+        },
+        {
+          "module": "Exporter",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Spec",
+          "phase": "runtime",
+          "version": "0"
+        },
+        {
+          "module": "File::Temp",
+          "phase": "runtime",
+          "version": "0.16"
+        },
+        {
+          "module": "perl",
+          "phase": "runtime",
+          "version": "5.00405"
+        }
+      ],
+      "sha256": "869d38c258e646dcef676609f0dd7ca90f085f56cf6fd7001b019a5d5b831fca",
+      "url": "https://cpan.metacpan.org/authors/id/M/MA/MATTN/Devel-CheckLib-1.16.tar.gz",
+      "version": "1.16"
+    }
+  ],
+  "perl": "5.40.2",
+  "phases": [
+    "configure",
+    "build",
+    "runtime"
+  ],
+  "schema": "selecto.cpan.lock.v1",
+  "seeds": [
+    {
+      "sha256": "f977a25b4116a0a95a7c8a894fd37097abe19af9a6a9ed4d800604ec17873fe4",
+      "url": "https://cpan.metacpan.org/authors/id/P/PA/PALI/DBD-MariaDB-1.24.tar.gz"
+    }
+  ]
+}
