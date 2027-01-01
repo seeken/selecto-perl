@@ -1562,7 +1562,8 @@ sub _association_joins {
               : undef;
             my ( $tgt_only_v3, $tgt_corr_v3 ) =
               $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-                $target_alias, $parent_alias, $params, $tgt_cols );
+                $target_alias, $parent_alias, $params, $tgt_cols,
+                $association->table, $path );
             push @target_on, @$tgt_only_v3;
             push @target_on,
               $self->_compile_v3_many_required( $domain, $path, $target_alias,
@@ -1610,7 +1611,8 @@ sub _association_joins {
                 my ( $b_only, $b_corr ) =
                   $self->_compile_v3_assoc_where( $domain,
                     $through->{v3_where}, $bridge_alias, $parent_alias,
-                    $params, $br_cols );
+                    $params, $br_cols,
+                    $through->{table}, $path );
                 push @bridge_on, @$b_only, @$b_corr;
             }
             if ( defined $through->{source_scope_key} ) {
@@ -1725,7 +1727,8 @@ sub _association_joins {
               : undef;
             my ( $v3_only, $v3_corr ) =
               $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-                $target_alias, $parent_alias, $params, $tgt_cols );
+                $target_alias, $parent_alias, $params, $tgt_cols,
+                $association->table, $path );
             push @target_only, @$v3_only;
             push @target_only,
               $self->_compile_v3_many_required( $domain, $path, $target_alias,
@@ -3119,7 +3122,8 @@ sub _compile_retargeted {
             my ($params) = @_;
             my ( $only, $corr ) =
               $self->_compile_v3_assoc_where( $domain, $v3_where, $outer_alias,
-                $outer_alias, $params, $tgt_cols );
+                $outer_alias, $params, $tgt_cols,
+                $association->table, $target->{path} );
             return @$only ? join( ' AND ', @$only ) : '1 = 1';
         };
     }
@@ -3205,13 +3209,15 @@ sub _v3_table_columns {
 
 sub _compile_v3_assoc_where {
     my ( $self, $domain, $where_list, $target_alias, $owner_alias, $params,
-        $target_columns )
+        $target_columns, $target_table, $association_path )
       = @_;
     return ( [], [] ) unless ref($where_list) eq 'ARRAY' && @$where_list;
     my ( @target_only, @correlating );
     local $self->{_v3_local_alias}   = $target_alias;
     local $self->{_v3_this_alias}    = $owner_alias;
     local $self->{_v3_local_columns} = $target_columns;
+    local $self->{_v3_local_table}   = $target_table;
+    local $self->{_v3_association_path} = $association_path;
     local $self->{_selecto_in_host}  = 1;
     for my $raw (@$where_list) {
         if (   ref($raw) eq 'ARRAY'
@@ -3229,22 +3235,21 @@ sub _compile_v3_assoc_where {
             && _offset_instant_bound( $raw->[2] ) )
         {
             my $cspec = $target_columns->{ $raw->[1] };
-            push @target_only,
-              $self->_constant_instant_sql(
-                $self->_qualified( $target_alias, $raw->[1] ),
-                {
-                    instant => {
-                        type => $cspec->{type},
-                        (
-                            defined( $cspec->{storage} )
-                            ? ( storage => $cspec->{storage} )
-                            : ()
-                        ),
-                    },
-                    value => $raw->[2],
+            my $pin = {
+                instant => {
+                    type => $cspec->{type},
+                    (
+                        defined( $cspec->{storage} )
+                        ? ( storage => $cspec->{storage} )
+                        : ()
+                    ),
                 },
-                $params,
-              );
+                value => $raw->[2],
+            };
+            push @target_only,
+              $self->_constant_join_predicates( $target_alias,
+                { $raw->[1] => $pin }, $params,
+                { $raw->[1] => $cspec->{type} }, $target_table );
             next;
         }
         my $expr = Selecto::Expression->from_filter_ast($raw);
@@ -3280,6 +3285,10 @@ sub _compile_v3_many_required {
     for my $entry (@$reqs) {
         my $ma = $entry->{many_assocs} // [];
         next unless @$ma == 1 && $ma->[0] eq $path;
+        my $edge = $domain->resolve_association($path)->{association};
+        local $self->{_v3_local_table} = $edge->table;
+        local $self->{_v3_local_columns} =
+          $self->_v3_table_columns( $domain, $edge->queryable );
         my $stripped =
           Selecto::Domain::_strip_assoc_prefix( $entry->{raw}, $prefix );
         my $expr = Selecto::Expression->from_filter_ast($stripped);
@@ -7078,7 +7087,8 @@ sub _compile_related_collection_at {
               : undef;
             my ( $w_only, $w_corr ) =
               $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-                $alias, $parent_alias, $params, $tgt_cols );
+                $alias, $parent_alias, $params, $tgt_cols,
+                $association->table, $association_name );
             push @target_on, @$w_only, @$w_corr;
         }
         push @target_on,
@@ -7149,7 +7159,8 @@ sub _compile_related_collection_at {
               : undef;
             my ( $b_only, $b_corr ) =
               $self->_compile_v3_assoc_where( $domain, $through->{v3_where},
-                $bridge_alias, $parent_alias, $params, $br_cols );
+                $bridge_alias, $parent_alias, $params, $br_cols,
+                $through->{table}, $association_name );
             push @predicates, @$b_only, @$b_corr;
         }
         push @predicates, ( map { $_->($params) } @$bridge_pair ),
@@ -7175,7 +7186,8 @@ sub _compile_related_collection_at {
               : undef;
             my ( $w_only, $w_corr ) =
               $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-                $alias, $parent_alias, $params, $tgt_cols );
+                $alias, $parent_alias, $params, $tgt_cols,
+                $association->table, $association_name );
             push @predicates, @$w_only, @$w_corr;
         }
         push @predicates,
@@ -8048,7 +8060,8 @@ sub _compile_computed_field {
           : undef;
         my ( $w_only, $w_corr ) =
           $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-            $alias, $self->_root_alias, $params, $tgt_cols );
+            $alias, $self->_root_alias, $params, $tgt_cols,
+            $association->table, $association_name );
         push @predicates, @$w_only, @$w_corr;
     }
     push @predicates,
@@ -10108,7 +10121,7 @@ sub _compile_row_guards {
         if ( ref( $guard->{v3_where} ) eq 'ARRAY' && @{ $guard->{v3_where} } ) {
             my ( $w_only, $w_corr ) =
               $self->_compile_v3_assoc_where( undef, $guard->{v3_where},
-                'selecto_fk_parent', undef, $params );
+                'selecto_fk_parent', undef, $params, undef, $guard->{relation} );
             my @w = ( @$w_only, @$w_corr );
             $v3_where_sql = join( '', map { " AND $_" } @w ) if @w;
         }

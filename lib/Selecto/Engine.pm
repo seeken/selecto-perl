@@ -2352,7 +2352,8 @@ sub _enforce_v3_owned_delete_guards {
             if ( ref( $g->{v3_where} ) eq 'ARRAY' && @{ $g->{v3_where} } ) {
                 my ( $w_only, $w_corr ) =
                   $adapter->_compile_v3_assoc_where( $domain, $g->{v3_where},
-                    $g->{source_table}, undef, \@adm_bind );
+                    $g->{source_table}, undef, \@adm_bind, undef,
+                    $g->{source_table} );
                 push @adm_conds, @$w_only, @$w_corr;
             }
 
@@ -8075,7 +8076,8 @@ sub _check_v3_action_input_refs {
         {
             my ( $w_only, $w_corr ) =
               $adapter->_compile_v3_assoc_where( $self->{domain},
-                $limited->{where}, $tbl->{source_table}, undef, \@bind );
+                $limited->{where}, $tbl->{source_table}, undef, \@bind,
+                $tbl->{columns}, $tbl->{source_table} );
             push @conds, @$w_only, @$w_corr;
         }
         my $tbl_sql = $adapter->_relation_sql( undef, $tbl->{source_table} );

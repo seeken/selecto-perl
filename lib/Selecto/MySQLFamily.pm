@@ -649,6 +649,25 @@ sub _compile_expression {
         sub { return $self->SUPER::_compile_expression(@_); },
       );
     return $sql if defined $sql;
+    # A v3 "this" operand names a stored column of the owner, not the
+    # target. A TIMESTAMP on either side of a column pair has no literal
+    # epoch to bind, so the same refusal as for a local field applies.
+    if (   defined $self->{_v3_this_alias}
+        && blessed($expression)
+        && $expression->isa('Selecto::Expression')
+        && $expression->kind eq 'this' )
+    {
+        my $owner = $self->{_v3_association_path};
+        Selecto::Error->throw(
+            'query_rule_not_evaluable',
+            'an association comparison requires a known owner',
+            { reason => 'column_unresolved' }
+        ) unless defined($owner) && length($owner);
+        $owner =~ s/[^.]+\z//;
+        local $self->{_v3_local_alias};
+        $self->_refuse_scope_timestamp_value( $domain,
+            $owner . $expression->arguments->[0] );
+    }
     $sql = $self->_timestamp_scope_sql( $domain, $expression, $params );
     return $sql if defined $sql;
     $sql = $self->_numeric_scope_sql( $domain, $expression, $params );
@@ -954,8 +973,11 @@ sub _identity_predicate_sql {
 
     # An eq/ne/IN anywhere in the host's required predicate on a text or
     # undeclared column is tenant or scope identity too.
-    my $host = $self->{_selecto_host_conjuncts}
-      && $self->{_selecto_host_conjuncts}{ refaddr($expression) };
+    # A v3 association's where clause is authored by the domain. Its
+    # local columns and the owner's "this" columns must agree exactly.
+    my $host = ( $self->{_selecto_in_host} && defined $self->{_v3_local_alias} )
+      || ( $self->{_selecto_host_conjuncts}
+        && $self->{_selecto_host_conjuncts}{ refaddr($expression) } );
     local $self->{_selecto_host_identity} = $host ? 1 : 0;
 
     # An operand is compiled with its own parameters: the exact form pastes
@@ -1465,6 +1487,49 @@ sub _identity_text_range_sql {
       . $form->(1) . ' END)';
 }
 
+# The field of a v3 association filter belongs to its target or bridge,
+# even when the root has a column with the same name. Consult that table's
+# storage type and qualify the comparison with its own SQL alias.
+sub _scope_timestamp_column {
+    my ( $self, $domain, $path ) = @_;
+    if ( defined $self->{_v3_local_alias} ) {
+        # There is no root fallback in an association's local namespace.
+        my $table = $self->{_v3_local_table};
+        return undef if !defined($table) || ref($table) || "$path" =~ /\./;
+        my $column = ( $self->{_v3_local_columns} // {} )->{$path};
+        return undef if ref($column) eq 'HASH' && ref( $column->{computed} ) eq 'HASH';
+        my $type = ref($column) eq 'HASH' ? $column->{type} : undef;
+        return undef unless $self->_timestamp_column( $table, $path, $type );
+        return $self->_qualified( $self->{_v3_local_alias}, $path );
+    }
+    return undef
+      if "$path" =~ /\./
+      && ref( $self->{_query_sources} ) eq 'HASH'
+      && exists $self->{_query_sources}{ ( split /\./, "$path" )[0] };
+    my $resolved = eval { $domain->resolve("$path") };
+    return undef unless ref($resolved) eq 'HASH' && defined $resolved->{field};
+    my $metadata =
+      $resolved->{association}
+      ? eval { $domain->_field_metadata_view("$path") }
+      : eval { $domain->field_metadata("$path") };
+    return undef
+      if ref($metadata) eq 'HASH' && ref( $metadata->{computed} ) eq 'HASH';
+    my $association = $resolved->{association};
+    return undef if $association && $association->join_mode eq 'star_dimension';
+    my $table = $association ? $association->table : $domain->table;
+    return undef if ref($table) || !defined($table);
+    return undef
+      unless $self->_timestamp_column( $table, $resolved->{field},
+        $resolved->{type} );
+
+    my $alias =
+        $association
+      ? $self->_join_alias( $resolved->{association_path} )
+      : $self->_root_alias;
+    return $self->quote_identifier($alias) . '.'
+      . $self->quote_identifier( $resolved->{field} );
+}
+
 # A stored function can switch time_zone and back within one MySQL
 # statement, so a TIMESTAMP compared with a datetime literal is evaluated
 # under whatever zone is current for that row, and no before/after check
@@ -1515,24 +1580,8 @@ sub _timestamp_scope_sql {
     return undef
       unless $is->( $field, 'field' ) && !ref( $field->arguments->[0] );
     my $path = $field->arguments->[0];
-    return undef
-      if "$path" =~ /\./
-      && ref( $self->{_query_sources} ) eq 'HASH'
-      && exists $self->{_query_sources}{ ( split /\./, "$path" )[0] };
-    my $resolved = eval { $domain->resolve("$path") };
-    return undef unless ref($resolved) eq 'HASH';
-    my $metadata =
-      $resolved->{association}
-      ? eval { $domain->_field_metadata_view("$path") }
-      : eval { $domain->field_metadata("$path") };
-    return undef
-      if ref($metadata) eq 'HASH' && ref( $metadata->{computed} ) eq 'HASH';
-    my $association = $resolved->{association};
-    return undef if $association && $association->join_mode eq 'star_dimension';
-    my $table = $association ? $association->table : $domain->table;
-    return undef
-      unless $self->_timestamp_column( $table, $resolved->{field},
-        $resolved->{type} );
+    my $column = $self->_scope_timestamp_column( $domain, $path );
+    return undef unless defined $column;
 
     # A prefix, substring or suffix match reads the TIMESTAMP's text in the
     # session zone, which a function can switch mid-statement.
@@ -1547,12 +1596,6 @@ sub _timestamp_scope_sql {
       : map { $is->( $_, 'literal' ) ? $_->arguments->[0] : return undef }
       @rest;
     return undef unless @values;
-    my $alias =
-        $association
-      ? $self->_join_alias( $resolved->{association_path} )
-      : $self->_root_alias;
-    my $column = $self->quote_identifier($alias) . '.'
-      . $self->quote_identifier( $resolved->{field} );
     return $self->_epoch_compare_sql( $column, $kind, \@values, $params );
 }
 
@@ -2849,29 +2892,12 @@ sub _field_sql {
 # fields are checked through the fields they read.
 sub _refuse_scope_timestamp_value {
     my ( $self, $domain, $path ) = @_;
-    return
-         if "$path" =~ /\./
-      && ref( $self->{_query_sources} ) eq 'HASH'
-      && exists $self->{_query_sources}{ ( split /\./, "$path" )[0] };
-    my $resolved = eval { $domain->resolve("$path") };
-    return unless ref($resolved) eq 'HASH' && defined $resolved->{field};
-    my $metadata =
-      $resolved->{association}
-      ? eval { $domain->_field_metadata_view("$path") }
-      : eval { $domain->field_metadata("$path") };
-    return
-      if ref($metadata) eq 'HASH' && ref( $metadata->{computed} ) eq 'HASH';
-    my $association = $resolved->{association};
-    return if $association && $association->join_mode eq 'star_dimension';
-    my $table = $association ? $association->table : $domain->table;
-    return if ref($table) || !defined($table);
     Selecto::Error->throw(
         'query_rule_not_evaluable',
 'a TIMESTAMP scope column can only be compared with =, <>, ranges or IN, or tested for NULL',
         { reason => 'timestamp_operator', field => "$path" }
       )
-      if $self->_timestamp_column( $table, $resolved->{field},
-        $resolved->{type} );
+      if defined $self->_scope_timestamp_column( $domain, $path );
     return;
 }
 
