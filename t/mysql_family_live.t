@@ -74,7 +74,7 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
     associations => {
         items => {
             table => 'selecto_live_items',
-            target_primary_key => 'id',
+            primary_key => 'id',
             fields => {id => 'integer', order_id => 'integer', label => 'string', seq => 'integer'},
             owner_key => 'id',
             related_key => 'order_id',

@@ -96,7 +96,7 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
     associations => {
         items => {
             table => 'selecto_limit_items',
-            target_primary_key => 'id',
+            primary_key => 'id',
             fields => {id => 'integer', order_id => 'integer', label => 'string'},
             owner_key => 'id',
             related_key => 'order_id',
@@ -221,7 +221,7 @@ for my $specification (['mysql', 'SELECTO_PERL_TEST_MYSQL_URL'], ['mariadb', 'SE
     associations => {
         items => {
             table => 'selecto_limit_wide',
-            target_primary_key => 'id',
+            primary_key => 'id',
             fields => {id => 'integer', order_id => 'integer', map { ($_ => 'string') } @wide},
             owner_key => 'id',
             related_key => 'order_id',
