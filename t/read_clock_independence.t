@@ -45,12 +45,14 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         DuckDB _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
         DuckDB _compile_dialect_expression: local $self->{_timezone} = $read_timezone;
         DuckDB _compile_dialect_expression: local $self->{_timezone};
-        PostgreSQL _bounded_clock_scope_needed: && !(ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
+        PostgreSQL _bounded_clock_scope_needed: && !( ref( $self->{_selecto_read_clock} ) eq 'HASH'
+        PostgreSQL _bounded_clock_scope_needed: && defined( $self->{_selecto_read_clock}{today} ) )
         PostgreSQL _compile_dialect_expression: local $self->{_timezone} = $timezone // $read_timezone;
         PostgreSQL _compile_dialect_expression: local $self->{_timezone} = $read_timezone;
         PostgreSQL _compile_dialect_expression: local $self->{_timezone};
-        PostgreSQL _read_clock_scope_needed: || (ref($self->{_selecto_read_clock}) eq 'HASH' && defined($self->{_selecto_read_clock}{today}))
-        PostgreSQL _read_clock_scope_needed: || defined($query ? $query->timezone // $self->default_timezone : $self->default_timezone);
+        PostgreSQL _read_clock_scope_needed: && defined( $self->{_selecto_read_clock}{today} ) )
+        PostgreSQL _read_clock_scope_needed: ? $query->timezone // $self->default_timezone
+        PostgreSQL _read_clock_scope_needed: || ( ref( $self->{_selecto_read_clock} ) eq 'HASH'
         PostgreSQL _read_clock_sql: : q{SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD')};
         PostgreSQL _read_clock_sql: ? q{SELECT current_setting('TimeZone'), to_char(CURRENT_DATE, 'YYYY-MM-DD')}
         QueryEnforcement _as_read_in: $zone //= $adapter->read_clock->{timezone} if $local;
@@ -66,7 +68,7 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL _compile_single: local $self->{_timezone} = $query->timezone
         SQL _compile_temporal_operand: return $elapsed ? 'CURRENT_TIMESTAMP' : $self->_read_date_sql($params);
         SQL _compile_truncated_bound: local $self->{_timezone} = $truncated->arguments->[2]
-        SQL _compile_with_clock: $self->{_selecto_as_of}, $query->timezone );
+        SQL _compile_with_clock: Selecto::AsOf->resolve( $self->{_selecto_as_of}, $query->timezone );
         SQL _compile_without_clock: && !defined( $self->today )
         SQL _compile_without_clock: local $self->{_selecto_read_clock} =
         SQL _compile_write_instant: local $self->{_timezone} = $instant->{timezone};
@@ -85,13 +87,14 @@ subtest 'compilers read the clock only through the recording accessors' => sub {
         SQL compile: unless ( defined $self->{_selecto_read_clock}{today} ) {
         SQL compile: unless ( defined( $query->timezone // $self->default_timezone ) ) {
         SQL read_clock: $today = Selecto::AsOf->date( $today // Selecto::AsOf->_now, $zone );
-        SQL read_clock: && (!defined($today) || Selecto::AsOf->date($today, $active->{timezone}) eq $active->{today});
-        SQL read_clock: && (!defined($zone) || $zone eq $active->{timezone})
+        SQL read_clock: $active->{today} );
+        SQL read_clock: && ( !defined($zone) || $zone eq $active->{timezone} )
+        SQL read_clock: && defined( $active->{today} )
+        SQL read_clock: timezone => $options{timezone} // $options{default_timezone}
+        SQL read_clock: || Selecto::AsOf->date( $today, $active->{timezone} ) eq
         SQL read_clock: my $active = $self->{_selecto_read_clock};
         SQL read_clock: my $today = $options{today} // $self->today;
         SQL read_clock: my $zone = $options{timezone} // $options{default_timezone}
-        SQL read_clock: return {%$active} if ref($active) eq 'HASH' && defined($active->{today})
-        SQL read_clock: return {timezone => $options{timezone} // $options{default_timezone}
         SQL resolve_read_query: $query->as_of, $query->timezone, $clock->{today}
         SQL resolve_read_query: $self->_admit_zoned( $query, $zoned, $clock->{timezone} );
         SQL resolve_read_query: // $self->read_clock( timezone => $query->timezone );
