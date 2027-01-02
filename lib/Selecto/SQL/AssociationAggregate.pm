@@ -26,7 +26,8 @@ sub compile {
       ? $sql->_association_parent_types( $domain, $name )
       : undef;
     my $from =
-      $sql->_association_source_sql($edge) . ' AS ' . $sql->_sql_name($alias);
+        $sql->_association_source_sql( $edge, $name ) . ' AS '
+      . $sql->_sql_name($alias);
     my ( @where, @joins, $bridge_pair );
     my $bridge = $edge->through;
 
@@ -155,7 +156,7 @@ sub compile {
           $sql->_tenant_bound_sql( $nested, $na, $params );
         push @joins,
             ( $nested->join_type eq 'inner' ? ' INNER JOIN ' : ' LEFT JOIN ' )
-          . $sql->_association_source_sql($nested) . ' AS '
+          . $sql->_association_source_sql( $nested, $p ) . ' AS '
           . $sql->_sql_name($na) . ' ON '
           . join( ' AND ', @on );
     }
@@ -220,7 +221,8 @@ sub compile {
       . $sql->_qualified( $alias, $spec->{field} ) . ')';
     $value = 'CASE WHEN COUNT(*) = 0 THEN NULL ELSE ' . $value . ' END'
       if $spec->{function} eq 'count'
-      && ( exists $spec->{default} || $domain->isa('Selecto::Domain::Publication') );
+      && ( exists $spec->{default}
+        || $domain->isa('Selecto::Domain::Publication') );
     my $result =
         '(SELECT '
       . $value

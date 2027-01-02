@@ -68,6 +68,9 @@ sub new {
     return $self;
 }
 
+# A window over the whole table stands in the way of an index on its keys.
+sub _reads_one_row { return 1; }
+
 sub name    { return 'postgresql'; }
 sub dialect { return __PACKAGE__; }
 

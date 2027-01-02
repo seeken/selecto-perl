@@ -366,12 +366,12 @@
   },
   "lib/Selecto/PostgreSQL.pm": {
     "reason": "Optional canonical-format expansion and unknown server transaction status remain absent; decode NULL retains one cell.",
-    "sha256": "c2eadcd98563b5137ad53a51011c500abe5fc22f7dc4c04d60007c1c007e5a93",
+    "sha256": "bd18baa1056773d023901a652df9e77e17976c3df0c606f3984c17c67e71cae9",
     "sites": [
-      "1464:5",
-      "1566:5",
-      "2599:5",
-      "2818:5"
+      "1467:5",
+      "1569:5",
+      "2602:5",
+      "2821:5"
     ]
   },
   "lib/Selecto/PostgreSQL/Merge.pm": {

@@ -15,6 +15,7 @@ use Selecto::Error                ();
 use Selecto::ReadScope            ();
 use Selecto::Telemetry            ();
 use Selecto::Expression           ();
+use Selecto::Domain::V3::Derived  ();
 use Selecto::Identifier           ();
 use Selecto::PathAliases          ();
 use Selecto::InsertAdmission      ();
@@ -531,8 +532,7 @@ sub _compile_query {
         ),
     );
     my $bytes =
-      _engine_admitted( $self, $query )
-      ? 0
+      _engine_admitted( $self, $query ) ? 0
       : Selecto::OperationBudget->new(
         limits => $self->{_selecto_compile_limits},
         code   => 'invalid_query'
@@ -911,8 +911,23 @@ sub _same_operand_class {
     return 0;
 }
 
+# An exists, a related collection or an association aggregate reads its relations
+# inside an expression. Which of them are VALUES or derived tables is known once
+# it is compiled, so a WITH clause that lacks one is written in a second pass.
 sub _compile_single {
     my ( $self, $domain, $query, %options ) = @_;
+    local $self->{_selecto_named_sources} = {};
+    my $statement = $self->_compile_select( $domain, $query, %options );
+    my $named     = $self->{_selecto_named_sources};
+    my @read      = sort grep { $named->{$_} } keys %$named;
+    return $statement unless @read;
+    return $self->_compile_select( $domain, $query, %options,
+        sources_read => \@read );
+}
+
+sub _compile_select {
+    my ( $self, $domain, $query, %options ) = @_;
+    my $sources_read = delete( $options{sources_read} ) // [];
 
     # Set for the subquery an instant is compared with, and by position for a
     # joined query; not for its own sources and subqueries.
@@ -1007,11 +1022,14 @@ sub _compile_single {
     $self->_validate_query_aliases( $sources, @association_paths );
     $with_sql =
       $self->_append_values_ctes( $with_sql, \@params, $domain, $sources,
-        $physical, \%cte_names, @association_paths, );
-    require Selecto::Domain::V3::Derived;
+        $physical, \%cte_names, @association_paths, @$sources_read, );
     $with_sql =
       Selecto::Domain::V3::Derived->append_derived_ctes( $self, $with_sql,
-        \@params, $domain, \@association_paths );
+        \@params, $domain, \@association_paths, $sources_read );
+    $self->{_selecto_named_sources}{$_} = 0
+      for @$sources_read,
+      grep { !Selecto::Domain::V3::Derived->one_row( $self, $domain, $_ ) }
+      @association_paths;
     my @columns = map { $self->_selection_name($_) } @$selections;
     my ( %column_counts, %explicit_aliases );
 
@@ -1340,10 +1358,10 @@ sub _compile_single {
         $sql .= ' ORDER BY ' . join(
             ', ',
             map {
-                my $key       = _expression_key( $_->[0] );
-                my $raw_dir   = lc( $_->[1] );
-                my $direction = _sql_order_direction($raw_dir);
-                my $base_dir  = $raw_dir =~ /\Adesc/ ? 'DESC' : 'ASC';
+                my $key         = _expression_key( $_->[0] );
+                my $raw_dir     = lc( $_->[1] );
+                my $direction   = _sql_order_direction($raw_dir);
+                my $base_dir    = $raw_dir =~ /\Adesc/ ? 'DESC' : 'ASC';
                 my $order_start = scalar @params;
                 my $expression_sql =
                      @$groups
@@ -1514,10 +1532,16 @@ sub _association_joins {
               $self->_association_joins( $domain, $nested{$path}, $params );
             return '(' . join( ' ', $source, @children ) . ')';
         };
-        my $target_sql = $self->_association_source_sql($association) . ' AS '
-          . $self->_sql_name($target_alias);
-        $target_sql = $with_children->($target_sql)
-          unless $join_type eq 'right' || $join_type eq 'full';
+        my $one_row =
+          Selecto::Domain::V3::Derived->one_row( $self, $domain, $path );
+        my $target_sql;
+        if ( !$one_row ) {
+            $target_sql =
+                $self->_association_source_sql( $association, $path ) . ' AS '
+              . $self->_sql_name($target_alias);
+            $target_sql = $with_children->($target_sql)
+              unless $join_type eq 'right' || $join_type eq 'full';
+        }
         if ( my $through = $association->through ) {
             my $bridge_alias = $self->_through_alias($path);
             my @bridge_on;
@@ -1562,7 +1586,7 @@ sub _association_joins {
               : undef;
             my ( $tgt_only_v3, $tgt_corr_v3 ) =
               $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-                $target_alias, $parent_alias, $params, $tgt_cols,
+                $target_alias,       $parent_alias, $params, $tgt_cols,
                 $association->table, $path );
             push @target_on, @$tgt_only_v3;
             push @target_on,
@@ -1611,8 +1635,7 @@ sub _association_joins {
                 my ( $b_only, $b_corr ) =
                   $self->_compile_v3_assoc_where( $domain,
                     $through->{v3_where}, $bridge_alias, $parent_alias,
-                    $params, $br_cols,
-                    $through->{table}, $path );
+                    $params, $br_cols, $through->{table}, $path );
                 push @bridge_on, @$b_only, @$b_corr;
             }
             if ( defined $through->{source_scope_key} ) {
@@ -1666,7 +1689,7 @@ sub _association_joins {
             my $okeys             = $association->owner_keys;
             my $rkeys             = $association->related_keys;
             my $compile_key_pairs = sub {
-                my ($alias_for_target) = @_;
+                my ( $alias_for_target, @wanted ) = @_;
                 my $pair = sub {
                     my ( $owner_sql, $i ) = @_;
                     my $target =
@@ -1677,6 +1700,7 @@ sub _association_joins {
                     return $self->_derived_identity_equal_sql( $owner_sql,
                         $target, $self->_derived_key_exact( $domain, $key ) );
                 };
+                return unless @wanted;
                 if ( @$okeys == 1 ) {
                     my $owner_sql =
                       $self->_association_owner_sql( $domain, $path, $params );
@@ -1694,7 +1718,7 @@ sub _association_joins {
                     return $pair->( $owner_sql, 0 );
                 }
                 my @eqs;
-                for my $i ( 0 .. $#$okeys ) {
+                for my $i (@wanted) {
                     push @eqs,
                       $pair->(
                         $self->_qualified( $parent_alias, $okeys->[$i] ), $i
@@ -1708,7 +1732,9 @@ sub _association_joins {
             # filter the target first, in a derived table; ON keeps only the
             # conditions that pair the two sides.
             my @target_on;
-            push @target_on, $compile_key_pairs->($target_alias)
+            my @pairs = 0 .. $#$okeys;
+            @pairs = grep { !$one_row->{keys}{$_} } @pairs if $one_row;
+            push @target_on, $compile_key_pairs->( $target_alias, @pairs )
               unless $preserves_target;
             push @target_on,
               $self->_join_condition_sql( $association, $parent_alias,
@@ -1725,10 +1751,43 @@ sub _association_joins {
               'HASH'
               ? $domain->{v3_tables}{ $association->queryable }{columns}
               : undef;
-            my ( $v3_only, $v3_corr ) =
-              $self->_compile_v3_assoc_where( $domain, $association->v3_where,
-                $target_alias, $parent_alias, $params, $tgt_cols,
-                $association->table, $path );
+            my $conditions = sub {
+                my ( $filters, $alias ) = @_;
+                return $self->_compile_v3_assoc_where( $domain, $filters,
+                    $alias, $parent_alias, $params, $tgt_cols,
+                    $association->table, $path );
+            };
+            if ($one_row) {
+                my $inside = sub {
+                    my ($alias) = @_;
+                    my $tenant = $one_row->{tenant};
+                    return (
+                        $compile_key_pairs->(
+                            $alias,
+                            sort { $a <=> $b } keys %{ $one_row->{keys} }
+                        ),
+                        (
+                            map { @$_ }
+                              $conditions->( $one_row->{where}, $alias )
+                        ),
+                        $tenant
+                        ? $self->_qualified( $parent_alias, $tenant->[0] )
+                          . ' = '
+                          . $self->_qualified( $alias, $tenant->[1] )
+                        : ()
+                    );
+                };
+                $target_sql = $with_children->(
+                    Selecto::Domain::V3::Derived->one_row_sql( $self, $domain,
+                        $one_row, $params, $inside )
+                      . ' AS '
+                      . $self->_sql_name($target_alias)
+                );
+            }
+            my ( $v3_only, $v3_corr ) = $conditions->(
+                $one_row ? $one_row->{after} : $association->v3_where,
+                $target_alias
+            );
             push @target_only, @$v3_only;
             push @target_only,
               $self->_compile_v3_many_required( $domain, $path, $target_alias,
@@ -1765,7 +1824,8 @@ sub _association_joins {
                       . $self->_sql_name($target_alias);
                 }
                 $target_sql = $with_children->($target_sql);
-                unshift @target_on, $compile_key_pairs->($target_alias);
+                unshift @target_on,
+                  $compile_key_pairs->( $target_alias, @pairs );
                 push @target_on, @$v3_corr;
             }
             else {
@@ -1810,7 +1870,8 @@ sub _association_joins {
                 push @joins,
                     ( $join_type eq 'right' ? 'JOIN' : 'LEFT JOIN' )
                   . ' LATERAL (SELECT * FROM '
-                  . $self->_association_source_sql($association) . ' AS '
+                  . $self->_association_source_sql( $association, $path )
+                  . ' AS '
                   . $self->_sql_name($target_alias)
                   . ' WHERE '
                   . join( ' AND ',
@@ -1822,7 +1883,8 @@ sub _association_joins {
             }
             else {
                 push @joins,
-                  "$keyword $target_sql ON " . join( ' AND ', @target_on );
+                  "$keyword $target_sql ON "
+                  . ( join( ' AND ', @target_on ) || 'TRUE' );
             }
         }
     }
@@ -3122,7 +3184,7 @@ sub _compile_retargeted {
             my ($params) = @_;
             my ( $only, $corr ) =
               $self->_compile_v3_assoc_where( $domain, $v3_where, $outer_alias,
-                $outer_alias, $params, $tgt_cols,
+                $outer_alias,        $params, $tgt_cols,
                 $association->table, $target->{path} );
             return @$only ? join( ' AND ', @$only ) : '1 = 1';
         };
@@ -3187,13 +3249,20 @@ sub _retarget_owner {
     };
 }
 
+# A VALUES or derived table has its name from the WITH clause (see _compile_single).
 sub _association_source_sql {
-    my ( $self, $association ) = @_;
-    return ( defined( $association->values )
-          || defined( $association->derived ) )
-      ? $self->_sql_name( $association->table )
-      : $self->_physical_source_sql( $association->table );
+    my ( $self, $association, $path ) = @_;
+    return $self->_physical_source_sql( $association->table )
+      unless defined( $association->values )
+      || defined( $association->derived );
+    $self->{_selecto_named_sources}{$path} //= 1
+      if $self->{_selecto_named_sources};
+    return $self->_sql_name( $association->table );
 }
+
+# Whether the database finds the one row that a join needs faster than it numbers
+# the rows of the whole table (see Selecto::Domain::V3::Derived::one_row).
+sub _reads_one_row { return 0; }
 
 # The declared columns of a table of a v3 domain. _compile_v3_assoc_where needs
 # them to write the expression of a computed column, which no table stores.
@@ -3208,17 +3277,20 @@ sub _v3_table_columns {
 }
 
 sub _compile_v3_assoc_where {
-    my ( $self, $domain, $where_list, $target_alias, $owner_alias, $params,
-        $target_columns, $target_table, $association_path )
-      = @_;
+    my (
+        $self,           $domain,       $where_list,
+        $target_alias,   $owner_alias,  $params,
+        $target_columns, $target_table, $association_path
+    ) = @_;
     return ( [], [] ) unless ref($where_list) eq 'ARRAY' && @$where_list;
     my ( @target_only, @correlating );
-    local $self->{_v3_local_alias}   = $target_alias;
-    local $self->{_v3_this_alias}    = $owner_alias;
-    local $self->{_v3_local_columns} = $target_columns;
-    local $self->{_v3_local_table}   = $target_table;
+    local $self->{_v3_local_alias}      = $target_alias;
+    local $self->{_v3_this_alias}       = $owner_alias;
+    local $self->{_v3_local_columns}    = $target_columns;
+    local $self->{_v3_local_table}      = $target_table;
     local $self->{_v3_association_path} = $association_path;
-    local $self->{_selecto_in_host}  = 1;
+    local $self->{_selecto_in_host}     = 1;
+
     for my $raw (@$where_list) {
         if (   ref($raw) eq 'ARRAY'
             && @$raw == 3
@@ -3235,7 +3307,7 @@ sub _compile_v3_assoc_where {
             && _offset_instant_bound( $raw->[2] ) )
         {
             my $cspec = $target_columns->{ $raw->[1] };
-            my $pin = {
+            my $pin   = {
                 instant => {
                     type => $cspec->{type},
                     (
@@ -3247,9 +3319,11 @@ sub _compile_v3_assoc_where {
                 value => $raw->[2],
             };
             push @target_only,
-              $self->_constant_join_predicates( $target_alias,
-                { $raw->[1] => $pin }, $params,
-                { $raw->[1] => $cspec->{type} }, $target_table );
+              $self->_constant_join_predicates(
+                $target_alias, { $raw->[1] => $pin },
+                $params,       { $raw->[1] => $cspec->{type} },
+                $target_table
+              );
             next;
         }
         my $expr = Selecto::Expression->from_filter_ast($raw);
@@ -5191,14 +5265,16 @@ sub execute_batch_unsafe {
               ( $self->{_selecto_batch_checks} // {} )->{ refaddr($batch) };
             my @results;
             for my $i ( 0 .. $#commands ) {
-                my $engine = $checks && $checks->[$i];
+                my $engine  = $checks && $checks->[$i];
                 my $command = $commands[$i];
                 my $before =
-                  $engine && $engine->_enforce_v3_required_filters_pre($command);
-                my $result = $self->_execute_compiled_write_in_transaction(
-                    $command, $compiled[$i] );
-                $engine->_enforce_v3_required_filters_post(
-                    $command, $result, $before )
+                     $engine
+                  && $engine->_enforce_v3_required_filters_pre($command);
+                my $result =
+                  $self->_execute_compiled_write_in_transaction( $command,
+                    $compiled[$i] );
+                $engine->_enforce_v3_required_filters_post( $command, $result,
+                    $before )
                   if $engine;
                 push @results, $result;
             }
@@ -6975,8 +7051,9 @@ sub _compile_related_collection_at {
     }
 
     my $quoted_alias = $self->_sql_name($alias);
-    my $table        = $self->_association_source_sql($association);
-    my $from         = "$table AS $quoted_alias";
+    my $table =
+      $self->_association_source_sql( $association, $association_name );
+    my $from = "$table AS $quoted_alias";
     my @direct_keys;
     if ( !$association->through ) {
         my $okeys = $association->owner_keys;
@@ -7159,7 +7236,7 @@ sub _compile_related_collection_at {
               : undef;
             my ( $b_only, $b_corr ) =
               $self->_compile_v3_assoc_where( $domain, $through->{v3_where},
-                $bridge_alias, $parent_alias, $params, $br_cols,
+                $bridge_alias,     $parent_alias, $params, $br_cols,
                 $through->{table}, $association_name );
             push @predicates, @$b_only, @$b_corr;
         }
@@ -8070,7 +8147,8 @@ sub _compile_computed_field {
       $self->_tenant_bound_sql( $association, $alias, $params );
     return
         'EXISTS (SELECT 1 FROM '
-      . $self->_association_source_sql($association) . ' AS '
+      . $self->_association_source_sql( $association, $association_name )
+      . ' AS '
       . $self->_sql_name($alias)
       . ' WHERE '
       . join( ' AND ', @predicates ) . ')';
@@ -10121,7 +10199,8 @@ sub _compile_row_guards {
         if ( ref( $guard->{v3_where} ) eq 'ARRAY' && @{ $guard->{v3_where} } ) {
             my ( $w_only, $w_corr ) =
               $self->_compile_v3_assoc_where( undef, $guard->{v3_where},
-                'selecto_fk_parent', undef, $params, undef, $guard->{relation} );
+                'selecto_fk_parent', undef, $params, undef,
+                $guard->{relation} );
             my @w = ( @$w_only, @$w_corr );
             $v3_where_sql = join( '', map { " AND $_" } @w ) if @w;
         }

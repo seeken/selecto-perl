@@ -15,7 +15,8 @@ use Selecto::Expression ();
 # `from` table INSIDE the derived table, before grouping, limiting, or repeating.
 
 sub append_derived_ctes {
-    my ( $class, $sql_compiler, $with_sql, $params, $domain, $paths ) = @_;
+    my ( $class, $sql_compiler, $with_sql, $params, $domain, $paths, $read ) =
+      @_;
     my $tables = $domain->{v3_tables} // {};
 
     my ( @ordered, %seen, %visiting );
@@ -42,7 +43,9 @@ sub append_derived_ctes {
     };
 
     my %exact_groups;
-    for my $path (@$paths) {
+    for my $path ( @$read,
+        grep { !$class->one_row( $sql_compiler, $domain, $_ ) } @$paths )
+    {
         my $assoc = $domain->resolve_association($path)->{association};
         next unless defined $assoc->derived;
         $visit->( $assoc->queryable );
@@ -85,6 +88,112 @@ sub append_derived_ctes {
         return $with_sql . ', ' . join( ', ', @entries ) . ' ';
     }
     return $prefix . join( ', ', @entries ) . ' ';
+}
+
+# How a to-one join reads a derived table that keeps the first row for each key
+# of per, if it can read that row alone: undef, or what goes into the query that
+# finds it. That needs every column of per to have one value there. Conditions on
+# these columns choose among the groups, so they may stand inside. Any other
+# condition asks about the chosen row and stays in ON: inside it would let another
+# row be chosen. The tenant stays in ON in any case.
+sub one_row {
+    my ( $class, $sql_compiler, $domain, $path ) = @_;
+    return
+      if !$sql_compiler->_reads_one_row
+      || $sql_compiler->{_exists_condition_joins};
+    my $edge = $domain->resolve_association($path)->{association};
+    my $tbl  = ( $domain->{v3_tables} // {} )->{ $edge->queryable // '' };
+    return
+         if !$tbl
+      || !$tbl->{is_derived}
+      || $tbl->{derived}{kind} ne 'query'
+      || $edge->through
+      || $edge->cardinality ne 'one'
+      || $edge->join_type !~ /\A(?:left|inner)\z/;
+    my $query    = $tbl->{derived}{query};
+    my $from_tbl = $domain->{v3_tables}{ $tbl->{derived}{from_schema} };
+    my %plain    = map { $_ => 1 } qw(from select where per order_by limit);
+    return if $from_tbl->{is_derived} || grep { !$plain{$_} } keys %$query;
+
+    my @per    = @{ $query->{per} // [] };
+    my @order  = map { $_->[0] } @{ $query->{order_by} // [] };
+    my @select = @{ $query->{select} };
+    return
+         if !@per
+      || !@order
+      || ( $query->{limit} // 0 ) != 1
+      || grep { ref($_) && exists $_->{aggregate} } @select;
+
+    # Here per and order_by name columns of from, never one that select makes.
+    my %made     = map { $_->{as} => 1 } grep { ref } @select;
+    my %selected = map { $_       => 1 } grep { !ref } @select;
+    my $columns  = $from_tbl->{columns};
+    return
+      if grep { ref || $made{$_} } @per, @order;
+    return if grep { ref( $columns->{$_}{computed} ) } @per;
+
+    my %per  = map { $_ => 1 } @per;
+    my @keys = @{ $edge->related_keys };
+    my %plan = (
+        table => $tbl,
+        keys  => { map { $_ => 1 } grep { $per{ $keys[$_] } } 0 .. $#keys },
+        where => [],
+        after => [],
+    );
+
+    for my $filter ( @{ $edge->v3_where // [] } ) {
+        my $column = _fixed_column( $filter, $columns );
+        my $inside = defined($column) && $per{$column} && $selected{$column};
+        push @{ $plan{ $inside ? 'where' : 'after' } }, $filter;
+    }
+    my %fixed = map { $_ => 1 } (
+        @keys[ keys %{ $plan{keys} } ],
+        ( map { $_->[1] } @{ $plan{where} } ),
+        ( map { $_->[0] } _bound_scopes( $sql_compiler, $domain, $from_tbl ) ),
+        grep { defined }
+          map { _fixed_column( $_, $columns ) } @{ $query->{where} // [] },
+    );
+    my ( $own, $their ) =
+      ( $edge->source_tenant_field, $edge->target_tenant_field );
+    if ( defined($own) && defined($their) && $per{$their} && !$fixed{$their} ) {
+        $plan{tenant} = [ $own, $their ];
+        $fixed{$their} = 1;
+    }
+    return if grep { !$fixed{$_} } @per;
+    return \%plan;
+}
+
+# The column that a filter holds to one value: ['eq', column, value]. A moment is
+# left out, since it may be compared by more than its stored value.
+sub _fixed_column {
+    my ( $filter, $columns ) = @_;
+    return
+         if ref($filter) ne 'ARRAY'
+      || @$filter != 3
+      || ref( $filter->[0] )
+      || $filter->[0] ne 'eq';
+    my ( undef, $column, $value ) = @$filter;
+    return if !defined($column) || ref($column) || !defined($value);
+    return
+      if ref($value)
+      && !( ref($value) eq 'ARRAY'
+        && @$value == 2
+        && $value->[0] =~ /\A(?:context|this)\z/ );
+    my $known = $columns->{$column};
+    return
+         if ref($known) ne 'HASH'
+      || ref( $known->{computed} )
+      || ( $known->{type} // '' ) =~ /datetime|timestamp/;
+    return $column;
+}
+
+# That row as a source for the join. $inside writes the conditions of the plan
+# for the alias of the table below.
+sub one_row_sql {
+    my ( $class, $sql_compiler, $domain, $plan, $params, $inside ) = @_;
+    return 'LATERAL ('
+      . _compile_query_derived( $sql_compiler, $domain, $plan->{table},
+        $params, 0, $inside ) . ')';
 }
 
 sub _from_sql {
@@ -244,36 +353,37 @@ sub _strings {
     return;
 }
 
+# The scope columns of a table that the caller has a value for, with the value.
+sub _bound_scopes {
+    my ( $sql_compiler, $domain, $from_tbl ) = @_;
+    return if $domain->all_tenants;
+    my $scopes        = $from_tbl->{scopes}              // {};
+    my $engine_scopes = $sql_compiler->{_selecto_scopes} // {};
+    my %engine_tenant = $sql_compiler->_engine_tenant;
+    my @bound;
+    if ( defined $scopes->{tenant} ) {
+        my $tval =
+          exists( $engine_scopes->{tenant} )
+          ? $engine_scopes->{tenant}
+          : $engine_tenant{tenant};
+        push @bound, [ $scopes->{tenant}, $tval ] if defined $tval;
+    }
+    push @bound, map { [ $scopes->{$_}, $engine_scopes->{$_} ] }
+      grep { $_ ne 'tenant' && exists $engine_scopes->{$_} } sort keys %$scopes;
+    return @bound;
+}
+
 # Build scope & root required_filters WHERE terms for the `from` table inside a derived table.
 sub _base_where_terms {
     my ( $sql_compiler, $domain, $from_tbl, $alias, $params ) = @_;
     my @where;
 
-    my $scopes        = $from_tbl->{scopes}              // {};
-    my $engine_scopes = $sql_compiler->{_selecto_scopes} // {};
-    my %engine_tenant = $sql_compiler->_engine_tenant;
-    if ( !$domain->all_tenants ) {
-        if ( defined $scopes->{tenant} ) {
-            my $tval =
-              exists( $engine_scopes->{tenant} )
-              ? $engine_scopes->{tenant}
-              : $engine_tenant{tenant};
-            if ( defined $tval ) {
-                push @$params, $tval;
-                push @where,
-                    $sql_compiler->_qualified( $alias, $scopes->{tenant} )
-                  . ' = '
-                  . $sql_compiler->placeholder( scalar @$params );
-            }
-        }
-        for my $sname ( sort keys %$scopes ) {
-            next if $sname eq 'tenant';
-            next unless exists $engine_scopes->{$sname};
-            push @$params, $engine_scopes->{$sname};
-            push @where,
-              $sql_compiler->_qualified( $alias, $scopes->{$sname} ) . ' = '
-              . $sql_compiler->placeholder( scalar @$params );
-        }
+    for my $scope ( _bound_scopes( $sql_compiler, $domain, $from_tbl ) ) {
+        my ( $column, $value ) = @$scope;
+        push @$params, $value;
+        push @where,
+          $sql_compiler->_qualified( $alias, $column ) . ' = '
+          . $sql_compiler->placeholder( scalar @$params );
     }
 
     # If `from` is `source`, apply source's root required_filters inside!
@@ -505,7 +615,7 @@ sub _compile_order_list {
 }
 
 sub _compile_query_derived {
-    my ( $sql_compiler, $domain, $tbl, $params, $exact_group ) = @_;
+    my ( $sql_compiler, $domain, $tbl, $params, $exact_group, $inside ) = @_;
     my $q          = $tbl->{derived}{query};
     my $sname      = $tbl->{schema_name};
     my $from_sn    = $tbl->{derived}{from_schema};
@@ -538,6 +648,18 @@ sub _compile_query_derived {
               . $sql_compiler->_compile_expression( $domain, $expr, $params )
               . ')';
         }
+    }
+
+    # The one row that a join looks for (see one_row)
+    if ($inside) {
+        return
+            'SELECT '
+          . join( ', ', @select_sql )
+          . " FROM $rows_sql WHERE "
+          . join( ' AND ', @where, $inside->($base_alias) )
+          . ' ORDER BY '
+          . _compile_order_list( $sql_compiler, $q->{order_by}, $base_alias )
+          . ' LIMIT 1';
     }
 
     # Recursive CTE (`repeat`)

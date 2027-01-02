@@ -389,6 +389,42 @@ another group may be the one that is kept. The checker answers
 The adapter must have `window_functions`. There is no other key for this in the
 domain format, and `join_strategy` of version 2 has no successor.
 
+### How PostgreSQL finds the row
+
+The general form numbers all rows of the table in a CTE, with `ROW_NUMBER`, and
+joins the first of each group. PostgreSQL then reads and sorts the whole table
+for every query, even for a page of 50 quotes. Where the association asks for one
+group only, it looks for that row instead:
+
+```sql
+LEFT JOIN LATERAL (
+  SELECT ... FROM customer_settings AS b
+  WHERE s0.customer_id = b.client_id AND b.group_id = $1
+  ORDER BY b.priority DESC, b.id ASC LIMIT 1
+) AS j_setting ON TRUE
+```
+
+Both forms give the same rows. The lateral join is used if all of this holds:
+
+- The association has `cardinality => 'one'`, a left or inner join and no
+  `through`.
+- `query` has only `from`, `select`, `where`, `per`, `order_by` and
+  `limit => 1`, without aggregates, and `from` is not a derived table.
+- Every column of `per` is a stored column with one value for each owner: from
+  `on`, from an `eq` in `where` of the association (a value, `context` or `this`)
+  or of the query, or from the tenant. An `eq` on a date with time does not count.
+
+A condition of the association on a column that is not in `per` stays outside. It
+asks about the row that was chosen and does not choose another. Every other shape,
+`exists` and related collections keep the CTE. So do the other databases: SQLite,
+MySQL and MariaDB always, and DuckDB because it gains nothing.
+
+**Create an index on the columns of `per`**, here `(client_id, group_id)`. Without
+it, PostgreSQL reads the table once for each owner: a page of 50 takes longer than
+with the CTE, and a count, filter or order over many owners can take minutes. With
+it, a page is fast. A query that needs the row of every owner still takes longer
+than with the CTE, about three times in our measurement with 100,000 owners.
+
 ## Value helpers
 
 `coalesce`, `nullif`, `case`, `cast`, `json_text`, `add`, `subtract`,

@@ -52,6 +52,8 @@ lib/Selecto/Domain/Projection.pm
 t/api_query_boolean_columns.t
 t/association_named_like_the_root.t
 t/declared_write_limits.t
+t/derived_source_read.t
+t/one_row_lateral.t
 t/unreadable_relationship_bounds.t
 t/command_row_limit.t
 t/owned_pairing.t
