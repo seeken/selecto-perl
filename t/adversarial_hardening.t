@@ -408,6 +408,8 @@ subtest 'an upsert by a key that other tenants and sites have too changes no row
         my $act = sub { my ($code) = @_; code_of(sub {
             $engine->execute_action($engine->plan_action({action => 'put', inputs => {code => $code}})) }) };
         my $rows = sub { join ' ', map {"$_->[0]=$_->[1]"} @{$dbh->selectall_arrayref('SELECT code, title FROM parts ORDER BY id')} };
+        is_deeply($domain->contract->{writes}{operations}{upsert}{conflict_targets}, [['code'], ['id']],
+            'the domain publishes the conflict targets that it declares, and no others');
         return ($put, $act, $rows);
     };
     my $before = 'A=ours T=theirs S=site 2';

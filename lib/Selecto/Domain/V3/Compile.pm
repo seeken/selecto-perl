@@ -917,35 +917,9 @@ sub _compile_writes {
         elsif ( !keys(%$seen_tables) ) {
             $ospec{returning} = 'none';
         }
-        if ( exists $spec->{conflict_targets} ) {
-            my $cts =
-              Selecto::Domain::V3::Decode->copy( $spec->{conflict_targets} );
-            my @active_scope_cols = sort map { $tbl->{scopes}{$_} }
-              grep { !( $all_tenants && $_ eq 'tenant' ) }
-              keys %{ $tbl->{scopes} // {} };
-            if ( ref($cts) eq 'ARRAY' && @active_scope_cols ) {
-                my @norm_cts;
-                my %seen_ct;
-                for my $ct (@$cts) {
-                    if ( ref($ct) eq 'ARRAY' ) {
-                        my %has = map { ( $_ => 1 ) } @$ct;
-                        my @missing =
-                          grep { !$has{$_} } @active_scope_cols;
-                        my @full = ( @missing, @$ct );
-                        my $k    = join( "\0", @full );
-                        push @norm_cts, \@full unless $seen_ct{$k}++;
-                        if (@missing) {
-                            my $rk = join( "\0", @$ct );
-                            push @norm_cts, $ct unless $seen_ct{$rk}++;
-                        }
-                    }
-                }
-                $ospec{conflict_targets} = \@norm_cts;
-            }
-            else {
-                $ospec{conflict_targets} = $cts;
-            }
-        }
+        $ospec{conflict_targets} =
+          Selecto::Domain::V3::Decode->copy( $spec->{conflict_targets} )
+          if exists $spec->{conflict_targets};
         if ( exists $spec->{expected_cardinality} ) {
             $ospec{expected_cardinality} = Selecto::Domain::V3::Decode->copy(
                 $spec->{expected_cardinality} );

@@ -26,6 +26,7 @@ use Selecto::Identifier           ();
 use Selecto::QueryLibrary         ();
 use Selecto::Limits               ();
 use Selecto::Write                ();
+use Selecto::Write::ConflictTarget ();
 use Selecto::Write::Policy        ();
 
 has max_fields        => 100;
@@ -862,26 +863,19 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
             my $declared_targets = $operation_spec->{conflict_targets};
             my $matched_target;
             if ( ref($declared_targets) eq 'ARRAY' && @$declared_targets ) {
-                my $ct_key      = join( "\0", sort @ct );
-                my $full_ct_key = join( "\0", sort @full_ct );
-                my $matched     = 0;
-                for my $dt (@$declared_targets) {
-                    next unless ref($dt) eq 'ARRAY';
-                    my $dk = join( "\0", sort @$dt );
-                    if ( $dk eq $full_ct_key ) {
-                        $matched        = 1;
-                        $matched_target = [ @$dt ];
-                        last;
-                    }
-                    elsif ( $dk eq $ct_key ) {
-                        $matched = 1;
-                    }
+                my $wanted = join( "\0", sort @full_ct );
+                for my $declared ( grep { ref($_) eq 'ARRAY' } @$declared_targets ) {
+                    ($matched_target) =
+                      grep { join( "\0", sort @$_ ) eq $wanted } [@$declared],
+                      Selecto::Write::ConflictTarget->with_scopes( $declared,
+                        \@scope_cols );
+                    last if $matched_target;
                 }
                 Selecto::Error->throw(
                     'invalid_api_write',
                     'conflict_target is not declared by the domain',
                     { conflict_target => \@ct }
-                ) unless $matched;
+                ) unless $matched_target;
             }
             $metadata{conflict_target} = $matched_target // \@full_ct;
 

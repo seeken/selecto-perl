@@ -1067,7 +1067,10 @@ sub _compile_flat {
         $target = [ map { $class->identifier($_) } @$target ]
           if ref($target) eq 'ARRAY';
         $metadata{conflict_target} = Selecto::Write::ConflictTarget->validate(
-            { operations => { upsert => $spec } },
+            {
+                operations => { upsert => $spec },
+                scope      => $contract->{scope}
+            },
             $target, $fields );
         _fail( 'tenant_scope_conflict_target',
             'tenant-scoped upsert conflict must include its tenant field' )
