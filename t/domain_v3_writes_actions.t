@@ -427,14 +427,23 @@ is( $cr, 'All tests pass', 'action normalized input reason' );
 is( $cb, 'user_42', 'action filled context actor_id' );
 ok( defined($ca) && length($ca), 'action filled DB clock now' );
 
-# Host action works without SQL writes
+# Host action refuses with unsupported_feature without a handler, and executes with command_handler
 my $host_plan = $act_engine->plan_action({
     action => 'notify_host',
     inputs => { message => 'Hello' },
 });
-my $host_res = $act_engine->execute_action($host_plan);
-is( $host_res->{result}{kind}, 'host', 'host action executes cleanly' );
+eval { $act_engine->execute_action($host_plan) };
+ok( $@ && $@->code eq 'unsupported_feature', 'host action without command_handler refuses with unsupported_feature' );
+my $host_res = $act_engine->execute_action(
+    $host_plan,
+    command_handler => sub {
+        my ( $eng, $req ) = @_;
+        return { sent => $req->{inputs}{message} };
+    },
+);
+is( $host_res->{result}{kind}, 'host', 'host action executes cleanly with command_handler' );
 is( $host_res->{result}{host}{command}, 'send_notification', 'host command returned' );
+is( $host_res->{result}{outcome}{sent}, 'Hello', 'command_handler outcome returned' );
 
 subtest 'through join table guards both ends and between row (and lookup needs refers_to or on)' => sub {
     require Selecto::Lookup;

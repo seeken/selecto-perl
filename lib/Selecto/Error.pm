@@ -336,7 +336,7 @@ BEGIN {
       result_limit_exceeded
       retarget_not_allowed
       returning_policy_violation
-      retry_key_conflict
+      retry_key_reused
       revision_not_found
       route_not_found
       row_revision_mismatch

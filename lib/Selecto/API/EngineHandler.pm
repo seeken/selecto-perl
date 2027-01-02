@@ -178,16 +178,75 @@ sub new ( $class, @args ) {
     return $self;
 }
 
+sub _retry_key_actor ($engine) {
+    for my $src ( $engine->{context}, $engine->{write_context} ) {
+        next unless ref($src) eq 'HASH';
+        for my $k (qw(actor user user_id sub principal)) {
+            return "$src->{$k}"
+              if defined( $src->{$k} ) && !ref( $src->{$k} ) && length("$src->{$k}");
+        }
+    }
+    return;
+}
+
+sub _retry_key_pks_from_result ( $engine, $command, $result, $body ) {
+    my $domain = $engine->domain;
+    my $pks    = $domain->primary_keys;
+    return [] unless ref($pks) eq 'ARRAY' && @$pks;
+    my $op = $command->operation;
+    return [] if $op eq 'delete';
+    my @tuples;
+    my $vals   = $result && $result->can('values') ? ( $result->values // {} ) : {};
+    my $assign = $command->assignments // {};
+    my $scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
+    my %col_to_scope = map { ( $scopes->{$_} => $_ ) } keys %$scopes;
+    my @t;
+    for my $pk (@$pks) {
+        my $v =
+            defined( $vals->{$pk} )   ? $vals->{$pk}
+          : defined( $assign->{$pk} ) ? $assign->{$pk}
+          : (
+              defined( $col_to_scope{$pk} )
+                && defined( ( $engine->scope // {} )->{ $col_to_scope{$pk} } )
+              ? $engine->scope->{ $col_to_scope{$pk} }
+              : undef
+          );
+        if (   blessed($v)
+            && $v->isa('Selecto::Write::Expression')
+            && $v->kind eq 'literal' )
+        {
+            $v = $v->arguments->[0];
+        }
+        push @t, $v if defined($v) && ( !ref($v) || JSON::PP::is_bool($v) );
+    }
+    push @tuples, \@t if @t == @$pks;
+    if ( !@tuples && $op eq 'update' && defined( $command->predicate ) ) {
+        my $pred = Selecto::QueryEnforcement::combine(
+            $command->predicate,
+            $command->scope_predicate,
+        );
+        my $q = Selecto::Query->new->select(@$pks)->where($pred);
+        my $rows = eval {
+            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+            $engine->all($q)->{rows};
+        };
+        @tuples = @$rows if ref($rows) eq 'ARRAY';
+    }
+    return \@tuples;
+}
+
 sub write ( $self, $engine, $body, $params = {} ) {
     my $retry_key;
     if ( ref($body) eq 'HASH' && exists $body->{retry_key} ) {
         my $rk = $body->{retry_key};
-        Selecto::Error->throw( 'invalid_api_write',
-            'retry_key must be a non-empty string up to 256 bytes' )
+        Selecto::Error->throw(
+            'invalid_api_write',
+            'retry_key must be 16 to 128 characters of A-Z, a-z, 0-9, -, _, ., ~ or :',
+            { member => 'retry_key' }
+          )
           unless defined($rk)
           && !ref($rk)
-          && length("$rk") >= 1
-          && length("$rk") <= 256;
+          && "$rk" =~ /\A[A-Za-z0-9\-_.~:]{16,128}\z/;
         Selecto::Error->throw(
             'unsupported_feature',
             'retry_key is not configured on this host',
@@ -195,38 +254,110 @@ sub write ( $self, $engine, $body, $params = {} ) {
         ) unless defined $self->retry_key_table;
         $retry_key = "$rk";
     }
-    my $command = $self->write_command( $engine, $body, $params );
-    $engine = $self->_engine_with_limits($engine);
+    my $execute_body = sub {
+        my $command = $self->write_command( $engine, $body, $params );
+        my $eng     = $self->_engine_with_limits($engine);
 
-    # A nested write answers as a scalar write of its root row. The root of a
-    # child-only update is located, not written, and still counts as the one
-    # row the request changed.
-    my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
-    my $run_once = sub {
+        # A nested write answers as a scalar write of its root row. The root of a
+        # child-only update is located, not written, and still counts as the one
+        # row the request changed.
+        my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
+        my $orig_ret =
+          !$graph && ref( $command->metadata->{returning} ) eq 'ARRAY'
+          ? [ @{ $command->metadata->{returning} } ]
+          : undef;
+        my @injected_pks;
+        my $exec_cmd = $command;
+        if (   defined($retry_key)
+            && !$graph
+            && ( $command->operation eq 'insert' || $command->operation eq 'upsert' )
+            && ( $eng->adapter->write_capabilities // {} )->{returning} )
+        {
+            my %has_ret = $orig_ret ? map { ( $_ => 1 ) } @$orig_ret : ();
+            for my $pk ( @{ $eng->domain->primary_keys } ) {
+                push @injected_pks, $pk unless $has_ret{$pk};
+            }
+            if (@injected_pks) {
+                $exec_cmd = $command->with_metadata(
+                    {
+                        %{ $command->metadata // {} },
+                        returning => [ @{ $orig_ret // [] }, @injected_pks ],
+                    }
+                );
+            }
+        }
+
+        my $upsert_existed;
+        if (   !$graph
+            && $command->operation eq 'upsert'
+            && $eng->domain->schema_version == 3
+            && $eng->adapter->can('dbh')
+            && $eng->adapter->dbh )
+        {
+            my $cp = $eng->_upsert_conflict_predicate($command);
+            if ( defined $cp ) {
+                my $pks = $eng->domain->primary_keys;
+                my $q   = Selecto::Query->new->select( $pks->[0] )->where($cp);
+                my $r   = eval {
+                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                    $eng->all($q)->{rows};
+                };
+                $upsert_existed = ( ref($r) eq 'ARRAY' && @$r ) ? 1 : 0;
+            }
+        }
+
         my $result;
         my $ok = eval {
             $result =
                 $graph
-              ? $engine->execute_graph($command)->root
-              : $engine->execute_write($command);
+              ? $eng->execute_graph($exec_cmd)->root
+              : $eng->execute_write($exec_cmd);
             1;
         };
         die _nested_rule_refusal(
-            _constraint_refusal( $@, $engine->domain, $graph ? $command : undef ),
-            $engine->domain, $graph ? $command : undef )
+            _constraint_refusal( $@, $eng->domain, $graph ? $command : undef ),
+            $eng->domain, $graph ? $command : undef )
           unless $ok;
-        return Selecto::API::ResponsePolicy->bind_limits(
+
+        my $row_pks =
+          defined($retry_key)
+          ? _retry_key_pks_from_result( $eng, $graph ? $command->nodes->[0]{command} : $command, $result, $body )
+          : [];
+
+        if ( @injected_pks && $result && $result->can('values') ) {
+            my %clean_vals = %{ $result->values // {} };
+            delete @clean_vals{@injected_pks};
+            $result = Selecto::Write::Result->new(
+                operation     => $result->operation,
+                affected_rows => $result->affected_rows,
+                values        => ( $orig_ret && @$orig_ret ? \%clean_vals : {} ),
+                metadata      => $result->metadata,
+            );
+        }
+
+        my $hash =
             $graph && $command->nodes->[0]{command}->operation eq 'update'
-            ? { operation => 'update', affected_rows => 1 }
-            : $result->to_hash,
-            $self->limits->intersect( $engine->limits )
+          ? { operation => 'update', affected_rows => 1 }
+          : $result->to_hash;
+        if ( $result && $result->{_selecto_row_left} && $orig_ret && @$orig_ret ) {
+            $hash->{values} = undef;
+            $hash->{rows}   = [];
+        }
+        if ( defined $upsert_existed ) {
+            $hash->{created} = $upsert_existed ? JSON::PP::false : JSON::PP::true;
+        }
+        my $bound = Selecto::API::ResponsePolicy->bind_limits(
+            $hash,
+            $self->limits->intersect( $eng->limits )
         );
+        return wantarray ? ( $bound, $row_pks ) : $bound;
     };
-    return $run_once->() unless defined $retry_key;
-    return $self->_write_with_retry_key( $engine, $body, $retry_key, $run_once );
+    return scalar $execute_body->() unless defined $retry_key;
+    return $self->_write_with_retry_key( $engine, $body, $params, $retry_key,
+        $execute_body );
 }
 
-sub _write_with_retry_key ( $self, $engine, $body, $retry_key, $run_once ) {
+sub _write_with_retry_key ( $self, $engine, $body, $params, $retry_key, $execute_body ) {
     my $adapter = $engine->adapter;
     my $dbh     = $adapter->can('dbh') ? $adapter->dbh : undef;
     Selecto::Error->throw( 'unsupported_feature',
@@ -236,11 +367,30 @@ sub _write_with_retry_key ( $self, $engine, $body, $retry_key, $run_once ) {
     require Selecto::CanonicalJSON;
     my %req_copy = %$body;
     delete $req_copy{retry_key};
+    my $actor = _retry_key_actor($engine);
     my $scope_key = Selecto::CanonicalJSON->encode_utf8(
-        { domain => $engine->domain->name, scope => $engine->scope // {} }
+        {
+            domain => $engine->domain->name,
+            scope  => $engine->scope // {},
+            ( defined($actor) ? ( actor => $actor ) : () ),
+        }
     );
+    my $route =
+      ref($params) eq 'HASH' && defined( $params->{_route} )
+      ? "$params->{_route}"
+      : 'write';
+    my $if_match =
+      ref($params) eq 'HASH' && exists( $params->{if_match} )
+      ? $params->{if_match}
+      : undef;
     my $req_hash = Digest::SHA::sha256_hex(
-        Selecto::CanonicalJSON->encode_utf8( \%req_copy )
+        Selecto::CanonicalJSON->encode_utf8(
+            {
+                route => $route,
+                body  => \%req_copy,
+                ( defined($if_match) ? ( if_match => $if_match ) : () ),
+            }
+        )
     );
     my $tbl = $adapter->_sql_name( $self->retry_key_table );
     return $engine->transaction(
@@ -249,24 +399,108 @@ sub _write_with_retry_key ( $self, $engine, $body, $retry_key, $run_once ) {
             my $p2 = $adapter->placeholder(2);
             my $p3 = $adapter->placeholder(3);
             my $p4 = $adapter->placeholder(4);
-            my ( $stored_hash, $stored_resp ) = $dbh->selectrow_array(
-                "SELECT request_hash, response_json FROM $tbl WHERE scope_key = $p1 AND retry_key = $p2",
-                {}, $scope_key, $retry_key
-            );
+
+            # Serialize concurrent requests sharing (scope_key, retry_key) on PostgreSQL
+            if ( $adapter->name eq 'postgresql' ) {
+                my $lock_bytes = Digest::SHA::sha256( $scope_key . "\0" . $retry_key );
+                my ( $k1, $k2 ) = unpack( 'l>l>', $lock_bytes );
+                my $lock_ok = eval {
+                    $dbh->do( "SELECT pg_advisory_xact_lock($p1, $p2)", {}, $k1, $k2 );
+                    1;
+                };
+                die $adapter->normalize_error($@) unless $lock_ok;
+            }
+
+            my ( $stored_hash, $stored_resp );
+            my $sel_ok = eval {
+                ( $stored_hash, $stored_resp ) = $dbh->selectrow_array(
+                    "SELECT request_hash, response_json FROM $tbl WHERE scope_key = $p1 AND retry_key = $p2",
+                    {}, $scope_key, $retry_key
+                );
+                1;
+            };
+            die $adapter->normalize_error($@) unless $sel_ok;
+
             if ( defined $stored_hash ) {
                 Selecto::Error->throw(
-                    'retry_key_conflict',
+                    'retry_key_reused',
                     'retry_key was already used with a different request',
                     { retry_key => $retry_key }
                 ) unless "$stored_hash" eq $req_hash;
-                return Cpanel::JSON::XS->new->decode($stored_resp);
+                my $rec = Cpanel::JSON::XS->new->decode($stored_resp);
+                my %reply = (
+                    %{ ref( $rec->{meta} ) eq 'HASH' ? $rec->{meta} : {} },
+                    repeated => JSON::PP::true,
+                );
+                my $ret_cols = $rec->{returning};
+                if ( ref($ret_cols) eq 'ARRAY' && @$ret_cols ) {
+                    my $dom = $engine->domain;
+                    my $all_visible = 1;
+                    for my $c (@$ret_cols) {
+                        if (   !$dom->field_is_public($c)
+                            || defined( $dom->lacked_capability($c) )
+                            || !Selecto::API::ColumnLimits::selectable(
+                                $dom->_field_metadata_view($c) ) )
+                        {
+                            $all_visible = 0;
+                            last;
+                        }
+                    }
+                    if ($all_visible) {
+                        if ( ( $reply{operation} // '' ) eq 'delete' ) {
+                            $reply{rows}   = [];
+                            $reply{values} = undef;
+                        }
+                        else {
+                            my $pks     = $dom->primary_keys;
+                            my $row_pks = $rec->{row_pks} // [];
+                            my @live_rows;
+                            if ( @$row_pks && ref($pks) eq 'ARRAY' && @$pks ) {
+                                my $pred = Selecto::Engine::_pk_tuple_predicate( $pks, $row_pks );
+                                my $q = Selecto::Query->new->select(@$ret_cols)->where($pred);
+                                for my $pk (@$pks) {
+                                    $q = $q->order_by( $pk, 'asc' );
+                                }
+                                my $res = eval { $engine->all($q) };
+                                if ( ref($res) eq 'HASH' && ref( $res->{rows} ) eq 'ARRAY' ) {
+                                    for my $r ( @{ $res->{rows} } ) {
+                                        my %h = map { ( $ret_cols->[$_] => $r->[$_] ) } 0 .. $#$ret_cols;
+                                        push @live_rows, \%h;
+                                    }
+                                }
+                            }
+                            $reply{rows}   = \@live_rows;
+                            $reply{values} = @live_rows ? $live_rows[0] : undef;
+                        }
+                    }
+                }
+                return Selecto::API::ResponsePolicy->bind_limits(
+                    \%reply,
+                    $self->limits->intersect( $engine->limits )
+                );
             }
-            my $answer = $run_once->();
-            my $resp_json = Cpanel::JSON::XS->new->canonical(1)->encode($answer);
-            $dbh->do(
-                "INSERT INTO $tbl (scope_key, retry_key, request_hash, response_json) VALUES ($p1, $p2, $p3, $p4)",
-                {}, $scope_key, $retry_key, $req_hash, $resp_json
-            );
+
+            my ( $answer, $row_pks ) = $execute_body->();
+            my %meta = %$answer;
+            delete @meta{qw(rows values)};
+            my $ret_cols =
+              ref( $body->{returning} ) eq 'ARRAY' && @{ $body->{returning} }
+              ? [ @{ $body->{returning} } ]
+              : [];
+            my $record = {
+                meta      => \%meta,
+                row_pks   => $row_pks // [],
+                returning => $ret_cols,
+            };
+            my $resp_json = Cpanel::JSON::XS->new->canonical(1)->encode($record);
+            my $ins_ok = eval {
+                $dbh->do(
+                    "INSERT INTO $tbl (scope_key, retry_key, request_hash, response_json) VALUES ($p1, $p2, $p3, $p4)",
+                    {}, $scope_key, $retry_key, $req_hash, $resp_json
+                );
+                1;
+            };
+            die $adapter->normalize_error($@) unless $ins_ok;
             return $answer;
         }
     );
@@ -733,11 +967,79 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         );
     }
     if ( $operation eq 'upsert' ) {
-        Selecto::Error->throw( 'invalid_api_write',
-            'upsert requires conflict_target and upsert_update_fields',
-          )
-          unless @{ $metadata{conflict_target}  // [] }
-          && @{ $metadata{upsert_update_fields} // [] };
+        if ( $domain->schema_version == 3 ) {
+            Selecto::Error->throw(
+                'invalid_api_write',
+                'upsert does not accept row_revision',
+                { member => 'row_revision' }
+            ) if exists( $body->{row_revision} ) || exists( $params->{if_match} );
+            Selecto::Error->throw(
+                'invalid_api_write',
+                'upsert requires conflict_target',
+                { member => 'conflict_target' }
+            ) unless @{ $metadata{conflict_target} // [] };
+
+            # Domain v3 allows callers to omit scope columns (such as tenant_id)
+            # from conflict_target; prepend declared scope columns to match DB key.
+            my $scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
+            my @scope_cols = sort values %$scopes;
+            my @ct = @{ $metadata{conflict_target} };
+            my %ct_set = map { ( $_ => 1 ) } @ct;
+            my @full_ct = ( ( grep { !$ct_set{$_} } @scope_cols ), @ct );
+
+            $engine->required_write_guard( $operation,
+                _conflict_target => \@full_ct );
+
+            my $declared_targets = $operation_spec->{conflict_targets};
+            my $matched_target;
+            if ( ref($declared_targets) eq 'ARRAY' && @$declared_targets ) {
+                my $ct_key      = join( "\0", sort @ct );
+                my $full_ct_key = join( "\0", sort @full_ct );
+                my $matched     = 0;
+                for my $dt (@$declared_targets) {
+                    next unless ref($dt) eq 'ARRAY';
+                    my $dk = join( "\0", sort @$dt );
+                    if ( $dk eq $full_ct_key ) {
+                        $matched        = 1;
+                        $matched_target = [ @$dt ];
+                        last;
+                    }
+                    elsif ( $dk eq $ct_key ) {
+                        $matched = 1;
+                    }
+                }
+                Selecto::Error->throw(
+                    'invalid_api_write',
+                    'conflict_target is not declared by the domain',
+                    { conflict_target => \@ct }
+                ) unless $matched;
+            }
+            $metadata{conflict_target} = $matched_target // \@full_ct;
+
+            if ( !exists $body->{upsert_update_fields} ) {
+                my %full_ct_set = map { ( $_ => 1 ) } @{ $metadata{conflict_target} };
+                my %pk_set      = map { ( $_ => 1 ) } @{ $domain->primary_keys };
+                my %scope_set   = map { ( $_ => 1 ) } @scope_cols;
+                my $fspecs      = $writes->{fields} // {};
+                my @auto_uuf = sort grep {
+                    !$full_ct_set{$_}
+                      && !$pk_set{$_}
+                      && !$scope_set{$_}
+                      && ref( $fspecs->{$_} ) eq 'HASH'
+                      && $fspecs->{$_}{updatable}
+                      && !$fspecs->{$_}{immutable}
+                      && !$fspecs->{$_}{write_once}
+                } keys %normalized_assignments;
+                $metadata{upsert_update_fields} = \@auto_uuf;
+            }
+        }
+        else {
+            Selecto::Error->throw( 'invalid_api_write',
+                'upsert requires conflict_target and upsert_update_fields',
+              )
+              unless @{ $metadata{conflict_target}  // [] }
+              && @{ $metadata{upsert_update_fields} // [] };
+        }
     }
     elsif (exists( $metadata{conflict_target} )
         || exists( $metadata{upsert_update_fields} ) )
@@ -2728,6 +3030,73 @@ sub _write_filters ( $self, $domain, $filters ) {
     return @expressions;
 }
 
+sub _assert_write_filter_value_type ( $raw, $col_type, $field ) {
+    return unless defined $raw;
+    my $t = lc( $col_type // 'string' );
+    my $is_bool = blessed($raw) && JSON::PP::is_bool($raw);
+    if ( $t eq 'boolean' ) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "filter value for boolean field $field must be a boolean",
+            { field => $field }
+        ) unless $is_bool;
+        return;
+    }
+    if ($is_bool) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "filter value for $t field $field cannot be boolean",
+            { field => $field }
+        );
+    }
+    require Selecto::RuleTest;
+    my $rk = Selecto::RuleTest::kind($raw);
+    if ( $t eq 'integer' || $t eq 'bigint' ) {
+        if ( $rk eq 'number' && "$raw" =~ /\A-?(?:0|[1-9][0-9]*)\z/ ) {
+            return;
+        }
+        # Allow decimal-digit string only for large bigint (> 2^53) if strictly digits,
+        # but reject non-integer text like "x" or "12.5" (and reject text on integer).
+        if ( $t eq 'bigint' && $rk eq 'text' && "$raw" =~ /\A-?(?:0|[1-9][0-9]*)\z/ && length("$raw") > 15 ) {
+            return;
+        }
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "filter value for $t field $field must be an integer",
+            { field => $field }
+        );
+    }
+    if ( $t eq 'decimal' || $t eq 'float' ) {
+        return if $rk eq 'number';
+        return
+          if $t eq 'decimal'
+          && $rk eq 'text'
+          && "$raw" =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/;
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "filter value for $t field $field must be numeric",
+            { field => $field }
+        );
+    }
+    if ( $t eq 'string' || $t eq 'text' ) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "filter value for $t field $field must be a string",
+            { field => $field }
+        ) unless $rk eq 'text';
+        return;
+    }
+    if ( $t eq 'date' ) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "filter value for date field $field must be an ISO date string",
+            { field => $field }
+        ) unless $rk eq 'text' && "$raw" =~ /\A\d{4}-\d{2}-\d{2}\z/;
+        return;
+    }
+    return;
+}
+
 sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
     _write_object( $filter, 'write filter' );
     my $is_group = exists( $filter->{all} ) || exists( $filter->{any} ) || exists( $filter->{not} );
@@ -2767,13 +3136,30 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
         'write filters must use root domain fields',
         { field => $field },
     ) if $field =~ /\./;
-    _public_field_definition( $domain, $field );
+    my $field_def = _public_field_definition( $domain, $field );
     _visible_field_definition( $domain, $field, 'filter' )
       unless $self->{_host_fields};
+    my $col_type = lc( ( ref($field_def) eq 'HASH' ? $field_def->{type} : undef ) // 'string' );
+    my $is_v3    = $domain->schema_version == 3;
     my $operator =
       lc _write_required_string( $filter->{op}, 'write filter operator' );
     $self->_assert_comparable( $domain, $field, $operator );
     my $operand = Selecto::Expression->field($field);
+
+    if ( $operator =~ /\A(?:starts_with|ends_with|text_contains)(?:_ci)?\z/ ) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "$operator is only valid on text fields",
+            { field => $field, op => $operator }
+        ) unless $col_type =~ /\A(?:string|text)\z/;
+    }
+    if ( $operator =~ /\A(?:gt|gte|lt|lte|between)\z/ ) {
+        Selecto::Error->throw(
+            'invalid_api_write',
+            "$operator is not valid on $col_type fields",
+            { field => $field, op => $operator }
+        ) if $col_type =~ /\A(?:boolean|json|jsonb|array)\z/;
+    }
 
     if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
         Selecto::Error->throw( 'invalid_api_write',
@@ -2786,6 +3172,10 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
         Selecto::Error->throw( 'invalid_api_write',
             'between filter requires value and end' )
           unless exists( $filter->{value} ) && exists( $filter->{end} );
+        _assert_write_filter_value_type( $filter->{value}, $col_type, $field )
+          if $is_v3;
+        _assert_write_filter_value_type( $filter->{end}, $col_type, $field )
+          if $is_v3;
         my $lo = _write_value( $filter->{value}, 'between start' );
         my $hi = _write_value( $filter->{end},   'between end' );
         return Selecto::Expression->eq( $operand, undef )
@@ -2810,7 +3200,7 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
             # Empty `in` in positive position matches nothing (even under double negation).
             return Selecto::Expression->all(
                 [ Selecto::Expression->is_null($operand), Selecto::Expression->not_null($operand) ]
-            ) if $domain->schema_version == 3;
+            ) if $is_v3;
             Selecto::Error->throw( 'invalid_api_write',
                 'in filter value must be a non-empty array' );
         }
@@ -2818,6 +3208,8 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
         my $has_null = 0;
         my @non_null;
         for my $raw_v (@$values) {
+            _assert_write_filter_value_type( $raw_v, $col_type, $field )
+              if $is_v3;
             my $v = _write_value( $raw_v, "$operator filter item" );
             if ( !defined $v ) {
                 $has_null = 1;
@@ -2860,6 +3252,8 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
         return Selecto::Expression->in( $operand, \@non_null );
     }
     if ( $operator =~ /\A(?:starts_with|ends_with|text_contains)(?:_ci)?\z/ ) {
+        _assert_write_filter_value_type( $filter->{value}, $col_type, $field )
+          if $is_v3;
         my $v = _write_value( $filter->{value}, 'write filter value' );
         return Selecto::Expression->eq( $operand, undef )
           unless defined $v;
@@ -2869,9 +3263,11 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
     Selecto::Error->throw( 'invalid_api_write',
         "Unsupported write filter operator $operator",
     ) unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
+    _assert_write_filter_value_type( $filter->{value}, $col_type, $field )
+      if $is_v3;
     my $val = _write_value( $filter->{value}, 'write filter value' );
     return Selecto::Expression->eq( $operand, undef )
-      if !defined($val) && $domain->schema_version == 3;
+      if !defined($val) && $is_v3;
     return Selecto::Expression->can($operator)->(
         'Selecto::Expression', $operand, $val,
     );

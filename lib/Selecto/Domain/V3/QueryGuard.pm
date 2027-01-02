@@ -248,11 +248,19 @@ sub _check_aggregatable {
     }
 }
 
+sub _is_v3_domain {
+    my ($domain) = @_;
+    return $domain
+      && $domain->can('schema_version')
+      && ( $domain->schema_version // 0 ) == 3 ? 1 : 0;
+}
+
 sub _check_selection {
     my ( $domain, $expr, $query_sources, $caps, $prefix ) = @_;
     return unless blessed($expr) && $expr->isa('Selecto::Expression');
     return if $expr->{_domain_authored};
     $prefix //= '';
+    my $is_v3 = _is_v3_domain($domain);
 
     my $kind = $expr->kind;
     my $args = $expr->arguments;
@@ -280,12 +288,20 @@ sub _check_selection {
             elsif ( defined($entry) && !ref($entry) ) {
                 _check_field_access( $domain, "$ap.$entry", $query_sources,
                     $caps );
-                _check_selectable( $domain, "$ap.$entry", $query_sources );
+                _check_selectable( $domain, "$ap.$entry", $query_sources )
+                  if $is_v3;
             }
         }
         for my $f ( @{ $opts->{filters} // [] } ) {
             if ( blessed($f) && $f->isa('Selecto::Expression') ) {
-                _check_predicate( $domain, $f, $query_sources, $caps, "$ap." );
+                if ($is_v3) {
+                    _check_predicate( $domain, $f, $query_sources, $caps,
+                        "$ap." );
+                }
+                else {
+                    _check_visible( $domain, $f, $query_sources, $caps,
+                        "$ap." );
+                }
             }
             elsif (ref($f) eq 'ARRAY'
                 && defined( $f->[0] )
@@ -293,12 +309,20 @@ sub _check_selection {
             {
                 my $fpath = "$ap.$f->[0]";
                 _check_field_access( $domain, $fpath, $query_sources, $caps );
-                my $op =
-                    @$f == 2 ? ( defined( $f->[1] ) ? 'eq' : 'is_null' )
-                  : @$f >= 3 && defined( $f->[1] ) && !ref( $f->[1] )
-                  ? ( $f->[1] eq '!=' || $f->[1] eq '<>' || $f->[1] eq 'neq' ? 'ne' : $f->[1] eq '=' ? 'eq' : $f->[1] )
-                  : undef;
-                _check_filterable_op( $domain, $fpath, $op, $query_sources );
+                if ($is_v3) {
+                    my $op =
+                        @$f == 2 ? ( defined( $f->[1] ) ? 'eq' : 'is_null' )
+                      : @$f >= 3 && defined( $f->[1] ) && !ref( $f->[1] )
+                      ? (
+                          $f->[1] eq '!=' || $f->[1] eq '<>' || $f->[1] eq 'neq'
+                          ? 'ne'
+                          : $f->[1] eq '=' ? 'eq'
+                          :                  $f->[1]
+                        )
+                      : undef;
+                    _check_filterable_op( $domain, $fpath, $op,
+                        $query_sources );
+                }
             }
         }
         if ( !$expr->{_internal_order_by} ) {
@@ -309,18 +333,26 @@ sub _check_selection {
                 {
                     _check_field_access( $domain, "$ap.$o->[0]",
                         $query_sources, $caps );
-                    _check_sortable( $domain, "$ap.$o->[0]", $query_sources );
+                    _check_sortable( $domain, "$ap.$o->[0]", $query_sources )
+                      if $is_v3;
                 }
                 elsif ( ref($o) eq 'ARRAY' && blessed( $o->[0] ) ) {
-                    _check_visible( $domain, $o->[0], $query_sources, $caps, "$ap." );
-                    for my $op ( Selecto::Expression->field_references( $o->[0] ) ) {
-                        _check_sortable( $domain, "$ap.$op", $query_sources );
+                    _check_visible( $domain, $o->[0], $query_sources, $caps,
+                        "$ap." );
+                    if ($is_v3) {
+                        for my $op (
+                            Selecto::Expression->field_references( $o->[0] ) )
+                        {
+                            _check_sortable( $domain, "$ap.$op",
+                                $query_sources );
+                        }
                     }
                 }
                 elsif ( defined($o) && !ref($o) ) {
                     _check_field_access( $domain, "$ap.$o", $query_sources,
                         $caps );
-                    _check_sortable( $domain, "$ap.$o", $query_sources );
+                    _check_sortable( $domain, "$ap.$o", $query_sources )
+                      if $is_v3;
                 }
             }
         }
@@ -330,9 +362,13 @@ sub _check_selection {
         {
             my $apath = "$ap.$opts->{aggregate}{field}";
             _check_field_access( $domain, $apath, $query_sources, $caps );
-            my $afn = $opts->{aggregate}{function} // $opts->{aggregate}{op};
-            $afn = $AGG_KIND{$afn} if defined($afn) && exists( $AGG_KIND{$afn} );
-            _check_aggregatable( $domain, $apath, $afn, $query_sources );
+            if ($is_v3) {
+                my $afn =
+                  $opts->{aggregate}{function} // $opts->{aggregate}{op};
+                $afn = $AGG_KIND{$afn}
+                  if defined($afn) && exists( $AGG_KIND{$afn} );
+                _check_aggregatable( $domain, $apath, $afn, $query_sources );
+            }
         }
         return;
     }
@@ -555,7 +591,10 @@ sub enforce {
         {
             _check_sortable( $domain, $expr->arguments->[0], $query_sources );
         }
-        elsif ( blessed($expr) && $expr->isa('Selecto::Expression') ) {
+        elsif ( _is_v3_domain($domain)
+            && blessed($expr)
+            && $expr->isa('Selecto::Expression') )
+        {
             for my $path ( Selecto::Expression->field_references($expr) ) {
                 _check_sortable( $domain, $path, $query_sources );
             }

@@ -153,7 +153,9 @@ sub compile {
         }
         push @on,
           $sql->_tenant_pair_sql( $nested, $pa, $na, $params ),
-          $sql->_tenant_bound_sql( $nested, $na, $params );
+          $sql->_tenant_bound_sql( $nested, $na, $params ),
+          $sql->_v3_extra_scope_pairs_sql( $nested, $pa, $na ),
+          $sql->_v3_unbound_scopes_sql( $nested, $na, $params );
         push @joins,
             ( $nested->join_type eq 'inner' ? ' INNER JOIN ' : ' LEFT JOIN ' )
           . $sql->_association_source_sql( $nested, $p ) . ' AS '
@@ -209,7 +211,9 @@ sub compile {
         }
         push @where, $sql->_tenant_bound_sql( $edge, $alias, $params );
     }
-    push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias, $params );
+    push @where, $sql->_tenant_pair_sql( $edge, $outer, $alias, $params ),
+      $sql->_v3_extra_scope_pairs_sql( $edge, $outer, $alias ),
+      $sql->_v3_unbound_scopes_sql( $edge, $alias, $params );
     push @where,
       $sql->_compile_v3_many_required( $domain, $name, $alias, $params );
 

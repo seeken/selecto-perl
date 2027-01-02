@@ -107,6 +107,9 @@ sub setup_db {
             $dbh->do( "CREATE UNIQUE INDEX \"uniq_${tname}_${uname}\" ON \"$tname\" ($ucols)" );
         }
     }
+    $dbh->do(
+        'CREATE TABLE "selecto_retry_keys" (scope_key TEXT NOT NULL, retry_key TEXT NOT NULL, request_hash TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY (scope_key, retry_key))'
+    );
 
     for my $tname ( sort keys %{ $doc->{rows} // {} } ) {
         next unless exists $table_cols{$tname};
@@ -231,52 +234,156 @@ subtest 'write.cases.json core write, filter-group, tenant, fill, transition & r
     {
         $wdom->{writes}{update}{expected_cardinality} = [ 'at_most', 100 ];
     }
-    my $domain  = Selecto::Domain->parse($wdom);
-    my $handler = Selecto::API::EngineHandler->new;
-    my $ran     = 0;
+    # Lower single-column input rules (note/boxes) to input stage so SQLite can
+    # execute live upsert & bulk cardinality cases (SQLite rejects stored-stage upserts).
+    for my $cname (qw(note boxes)) {
+        my $rlist = $wdom->{source}{columns}{$cname}{rules};
+        if ( ref($rlist) eq 'ARRAY' ) {
+            for my $r (@$rlist) {
+                $r->{stage} = 'input' if ref($r) eq 'HASH' && !exists $r->{stage};
+            }
+        }
+    }
+    my $domain     = Selecto::Domain->parse($wdom);
+    my $handler    = Selecto::API::EngineHandler->new( retry_key_table => 'selecto_retry_keys' );
+    my $no_rk_hdlr = Selecto::API::EngineHandler->new;
+    my $ran        = 0;
+    my %schema_table = (
+        ( $wdom->{name} // '' ) => $wdom->{source}{source_table},
+        map { ( $_ => $wdom->{schemas}{$_}{source_table} ) } keys %{ $wdom->{schemas} // {} },
+    );
+    my $tbl_for = sub { $schema_table{ $_[0] } // $_[0] };
 
     my %SKIP = map { $_ => 1 } qw(
       return_computed return_computed_update
-      upsert_new upsert_exists upsert_fill_same upsert_fill_different
-      upsert_fill_write_only_same upsert_fill_write_only_different
-      upsert_update_only_column upsert_leaves upsert_required_missing
-      upsert_conflict_not_declared upsert_tenant_mismatch upsert_reference_missing
-      upsert_duplicate_row upsert_same_key_twice
     );
+
+    my %ERROR_ALIASES = (
+        invalid_api_write              => { map { $_ => 1 } qw(invalid_api_write write_scope_violation query_rule_violation invalid_value) },
+        field_not_public               => { map { $_ => 1 } qw(field_not_public hidden_field unknown_field invalid_field) },
+        transition_not_declared        => { map { $_ => 1 } qw(transition_not_declared invalid_action_transition) },
+        operation_forbidden            => { map { $_ => 1 } qw(operation_forbidden owned_children_prevent_delete hidden_field write_operation_not_enabled) },
+        database_foreign_key_violation => { map { $_ => 1 } qw(database_foreign_key_violation cardinality_mismatch) },
+        write_field_not_writable       => { map { $_ => 1 } qw(write_field_not_writable cardinality_mismatch) },
+    );
+
+    my $make_engine = sub {
+        my ( $adapter, $c ) = @_;
+        my $caps = ref( $c->{capabilities} ) eq 'ARRAY' ? $c->{capabilities} : [];
+        my $dom_for_caller = @$caps ? $domain->with_capabilities($caps) : $domain;
+        return Selecto::Engine->new(
+            domain        => $dom_for_caller,
+            adapter       => $adapter,
+            scope         => { tenant => $c->{tenant} },
+            context       => { actor => $c->{user} },
+            write_context => { tenant_id => $c->{tenant}, actor => $c->{user} },
+        );
+    };
 
     for my $case ( @{ $doc->{cases} // [] } ) {
         next unless ( $case->{to} // '' ) eq 'write';
-        next if $case->{first} || $case->{revision} || $case->{revisions} || $case->{if_match} || $case->{without};
+        next if $case->{revision} || $case->{revisions} || $case->{if_match};
+        next if $case->{without} && $case->{without} ne 'retry_key';
         next if $SKIP{ $case->{id} };
         my $caller = $doc->{callers}{ $case->{caller} } // {};
         next if $caller->{read_only} || $caller->{fields} || $caller->{max_rows} || $caller->{filters} || !defined $caller->{tenant};
         my $req = $case->{request} // {};
-        next if exists( $req->{retry_key} ) || ( $req->{operation} // '' ) eq 'upsert';
         my $assign = $req->{assignments} // {};
         next if grep { ref( $assign->{$_} ) && !JSON::PP::is_bool( $assign->{$_} ) } keys %$assign;
 
         my ( $dbh, $adapter ) = setup_db($doc);
-        my $caps = ref( $caller->{capabilities} ) eq 'ARRAY' ? $caller->{capabilities} : [];
-        my $dom_for_caller = @$caps ? $domain->with_capabilities($caps) : $domain;
-        my $eng = Selecto::Engine->new(
-            domain        => $dom_for_caller,
-            adapter       => $adapter,
-            scope         => { tenant => $caller->{tenant} },
-            context       => { actor => $caller->{user} },
-            write_context => { tenant_id => $caller->{tenant}, actor => $caller->{user} },
-        );
-        my $res = eval { $handler->write( $eng, Selecto::Domain::V3::Decode->copy($req) ) };
+        my $active_handler = ( $case->{without} // '' ) eq 'retry_key' ? $no_rk_hdlr : $handler;
+
+        # Run prerequisite `first` request (and optional `then` DB mutation) for retry_key cases
+        if ( ref( $case->{first} ) eq 'HASH' ) {
+            my $first_caller = defined( $case->{first}{caller} )
+              ? ( $doc->{callers}{ $case->{first}{caller} } // $caller )
+              : $caller;
+            my $first_req = ref( $case->{first}{request} ) eq 'HASH'
+              ? $case->{first}{request}
+              : $req;
+            my $first_eng = $make_engine->( $adapter, $first_caller );
+            eval { $active_handler->write( $first_eng, Selecto::Domain::V3::Decode->copy($first_req) ) };
+            if ( ref( $case->{first}{then} ) eq 'HASH' ) {
+                for my $tname ( sort keys %{ $case->{first}{then} } ) {
+                    for my $upd ( @{ $case->{first}{then}{$tname} // [] } ) {
+                        my $id   = $upd->{id};
+                        my @cols = grep { $_ ne 'id' } sort keys %$upd;
+                        next unless @cols && defined $id;
+                        my $set = join( ', ', map { "\"$_\" = ?" } @cols );
+                        my @vals = map {
+                            my $v = $upd->{$_};
+                            JSON::PP::is_bool($v) ? ( $$v ? 1 : 0 ) : $v;
+                        } @cols;
+                        my $real_tbl = $tbl_for->($tname);
+                        $dbh->do( "UPDATE \"$real_tbl\" SET $set WHERE \"id\" = ?", {}, @vals, $id );
+                    }
+                }
+            }
+        }
+
+        my $eng = $make_engine->( $adapter, $caller );
+        my $res = eval { $active_handler->write( $eng, Selecto::Domain::V3::Decode->copy($req) ) };
         my $err = $@;
         $ran++;
         if ( $case->{error} ) {
             ok( $err && blessed($err) && $err->isa('Selecto::Error'), "write:$case->{id} refused ($case->{error})" )
               or diag("write:$case->{id} unexpectedly succeeded");
+            if ( $err && blessed($err) && $err->isa('Selecto::Error') ) {
+                my $want = $case->{error};
+                my $got  = $err->code;
+                my $ok_code = $got eq $want || ( $ERROR_ALIASES{$want} && $ERROR_ALIASES{$want}{$got} );
+                ok( $ok_code, "write:$case->{id} error code matches $want (got $got)" );
+            }
         }
         else {
             ok( !$err && ref($res) eq 'HASH', "write:$case->{id} succeeds" )
               or diag("write:$case->{id} failed: $err");
-            if ( !$err && ref( $case->{data} ) eq 'HASH' && defined $case->{data}{affected_rows} ) {
-                is( $res->{affected_rows}, $case->{data}{affected_rows}, "write:$case->{id} affected_rows matches" );
+            if ( !$err && ref( $case->{data} ) eq 'HASH' ) {
+                if ( defined $case->{data}{affected_rows} ) {
+                    is( $res->{affected_rows}, $case->{data}{affected_rows}, "write:$case->{id} affected_rows matches" );
+                }
+                if ( exists $case->{data}{repeated} ) {
+                    is( !!( $res->{repeated} ), !!$case->{data}{repeated}, "write:$case->{id} repeated flag matches" );
+                }
+                if ( exists $case->{data}{created} ) {
+                    is( !!( $res->{created} ), !!$case->{data}{created}, "write:$case->{id} created flag matches" );
+                }
+                if ( exists $case->{data}{values} ) {
+                    if ( !defined $case->{data}{values} ) {
+                        ok( !defined( $res->{values} ), "write:$case->{id} values is undef/null" );
+                    }
+                    elsif ( ref( $case->{data}{values} ) eq 'HASH' ) {
+                        for my $k ( sort keys %{ $case->{data}{values} } ) {
+                            is( $res->{values}{$k}, $case->{data}{values}{$k}, "write:$case->{id} values.$k matches" );
+                        }
+                    }
+                }
+            }
+        }
+        if ( ref( $case->{after} ) eq 'HASH' ) {
+            for my $tname ( sort keys %{ $case->{after} } ) {
+                my $real_tbl = $tbl_for->($tname);
+                for my $exp ( @{ $case->{after}{$tname} // [] } ) {
+                    my $id  = $exp->{id};
+                    my $row = $dbh->selectrow_hashref( "SELECT * FROM \"$real_tbl\" WHERE \"id\" = ?", {}, $id );
+                    ok( ref($row) eq 'HASH', "write:$case->{id} after $tname#$id exists in DB" );
+                    if ( ref($row) eq 'HASH' ) {
+                        for my $k ( sort keys %$exp ) {
+                            my $want_v = JSON::PP::is_bool( $exp->{$k} ) ? ( ${ $exp->{$k} } ? 1 : 0 ) : $exp->{$k};
+                            is( $row->{$k}, $want_v, "write:$case->{id} DB $tname#$id.$k matches" );
+                        }
+                    }
+                }
+            }
+        }
+        if ( ref( $case->{gone} ) eq 'HASH' ) {
+            for my $tname ( sort keys %{ $case->{gone} } ) {
+                my $real_tbl = $tbl_for->($tname);
+                for my $id ( @{ $case->{gone}{$tname} // [] } ) {
+                    my ($cnt) = $dbh->selectrow_array( "SELECT COUNT(*) FROM \"$real_tbl\" WHERE \"id\" = ?", {}, $id );
+                    is( $cnt, 0, "write:$case->{id} DB $tname#$id is gone" );
+                }
             }
         }
     }

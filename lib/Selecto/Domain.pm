@@ -1221,7 +1221,7 @@ sub lacked_capability {
       && !ref( $m->{capability} )
       && length( $m->{capability} );
     my $cap = "$m->{capability}";
-    if ( defined $operation ) {
+    if ( defined($operation) && $self->schema_version != 3 ) {
         my $caps_decl =
           ( ref( $self->{v3_document} ) eq 'HASH'
               && ref( $self->{v3_document}{capabilities} ) eq 'HASH' )

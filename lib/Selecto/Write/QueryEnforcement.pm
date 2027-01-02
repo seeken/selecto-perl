@@ -631,8 +631,11 @@ sub compile {
                 }
             );
           } @{ $evidence->{filters} };
-        $captured = Selecto::QueryEnforcement::combine(@filters);
         my @host = @{ $evidence->{host} // [ (1) x @filters ] };
+        for my $idx ( grep { $host[$_] } 0 .. $#filters ) {
+            $filters[$idx]{_domain_authored} = 1 if blessed( $filters[$idx] );
+        }
+        $captured = Selecto::QueryEnforcement::combine(@filters);
         $host = Selecto::QueryEnforcement::combine( $host,
             @filters[ grep { $host[$_] } 0 .. $#filters ] );
         $caller = Selecto::QueryEnforcement::combine(
@@ -645,6 +648,11 @@ sub compile {
                     $read->{$field},
                     ref($column) ? $column : { type => $column } );
             }
+        }
+    }
+    if ( defined $required ) {
+        for my $rc ( Selecto::QueryEnforcement::_conjuncts($required) ) {
+            $rc->{_domain_authored} = 1 if blessed($rc);
         }
     }
     my $predicate = Selecto::QueryEnforcement::combine( $required, $captured );

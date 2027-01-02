@@ -41,14 +41,16 @@ sub token {
 # Rebuild executable metadata from the governing domain. Caller metadata
 # cannot choose revision columns, bypass required tokens or supply a target.
 sub govern {
-    my ( $class, $command, $writes, $primary ) = @_;
+    my ( $class, $command, $writes, $primary, $schema_version ) = @_;
     my $meta = $command->metadata;
     delete @{$meta}{qw(__selecto_row_revision __selecto_revision_target)};
     my $spec = $writes->{row_revision};
     my $has  = exists $meta->{row_revision};
     Selecto::Error->throw( 'row_revision_upsert_unsupported',
         'row revision governed upserts are not supported' )
-      if $spec && $command->operation eq 'upsert';
+      if $spec
+      && $command->operation eq 'upsert'
+      && ( ( $schema_version // 0 ) != 3 || $has || $spec->{required} );
     Selecto::Error->throw( 'invalid_row_revision',
         'row revisions require a declaration and an update or delete' )
       if $has && ( !$spec || $command->operation !~ /\A(?:update|delete)\z/ );

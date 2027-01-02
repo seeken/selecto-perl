@@ -3431,8 +3431,7 @@ sub _v3_unbound_scopes_sql {
         next if $sname eq 'tenant';    # handled by _tenant_bound_sql
         if ( !exists $engine_scopes->{$sname} ) {
             next
-              if $all_tenants
-              || exists $root_scopes->{$sname}
+              if exists $root_scopes->{$sname}
               || exists $family_scopes->{$sname};
             Selecto::Error->throw(
                 'missing_tenant_scope',
@@ -5794,6 +5793,10 @@ sub execute_graph_unsafe {
             }
         }
         my $root = $graph->nodes->[0]{id};
+        my $root_raw_values =
+          $results{$root} && $results{$root}->can('values')
+          ? { %{ $results{$root}->values // {} } }
+          : undef;
 
         # Generated keys remain available until every binding and owned-set
         # cleanup has finished. Only then apply the separately governed public
@@ -5818,7 +5821,7 @@ sub execute_graph_unsafe {
                 metadata => $result->metadata
             );
         }
-        return Selecto::Write::Graph::Result->new(
+        my $graph_res = Selecto::Write::Graph::Result->new(
             nodes    => \%results,
             root     => $results{$root},
             metadata => {
@@ -5826,6 +5829,9 @@ sub execute_graph_unsafe {
                 cleanup_affected_rows => [ map { $_->affected_rows } @cleanup ]
             }
         );
+        $graph_res->{_selecto_root_raw_values} = $root_raw_values
+          if ref($root_raw_values) eq 'HASH';
+        return $graph_res;
     };
     if ( @{ $graph->owned_sets } && $self->transaction_mode eq 'external' ) {
         Selecto::Error->throw( 'invalid_adapter',
@@ -7259,6 +7265,11 @@ sub _compile_related_collection_at {
         }
         push @predicates, ( map { $_->($params) } @$bridge_pair ),
           $self->_tenant_pair_sql( $association, $parent_alias, $alias,
+            $params ),
+          $self->_v3_extra_scope_pairs_sql( $association, $parent_alias,
+            $alias ),
+          $self->_v3_unbound_scopes_sql( $association, $alias, $params ),
+          $self->_compile_v3_many_required( $domain, $association_name, $alias,
             $params );
         $from =
 "$bridge_table AS $quoted_bridge_alias INNER JOIN $table AS $quoted_alias ON "
@@ -7287,7 +7298,12 @@ sub _compile_related_collection_at {
         push @predicates,
           $self->_tenant_pair_sql( $association, $parent_alias, $alias,
             $params ),
-          $self->_tenant_bound_sql( $association, $alias, $params );
+          $self->_tenant_bound_sql( $association, $alias, $params ),
+          $self->_v3_extra_scope_pairs_sql( $association, $parent_alias,
+            $alias ),
+          $self->_v3_unbound_scopes_sql( $association, $alias, $params ),
+          $self->_compile_v3_many_required( $domain, $association_name, $alias,
+            $params );
     }
     my $filters = $options->{filters} // [];
     Selecto::Error->throw( 'invalid_query',
@@ -8084,9 +8100,11 @@ sub _compile_computed_field {
         ) . ')';
     }
     if ( $computed->{kind} eq 'predicate' ) {
-        return '('
-          . $self->_compile_authored_condition( $domain,
-            $computed->{expression}, $params ) . ')';
+        my $cond_sql = $self->_compile_authored_condition( $domain,
+            $computed->{expression}, $params );
+        return "CASE WHEN ($cond_sql) THEN TRUE ELSE FALSE END"
+          if $computed->{non_null};
+        return "($cond_sql)";
     }
     my $association_name = $computed->{association};
     my $association      = $domain->associations->{$association_name};

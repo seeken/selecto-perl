@@ -349,6 +349,11 @@ sub _derive_v3_action_prerequisites {
             computed             => {
                 kind       => 'predicate',
                 expression => $expr,
+                (
+                    _v3_pred_needs_non_null($expr)
+                    ? ( non_null => JSON::PP::true )
+                    : ()
+                ),
             },
         };
         push @$fields, $fname;
@@ -364,34 +369,65 @@ sub _derive_v3_action_prerequisites {
     return;
 }
 
+sub _v3_pred_needs_non_null {
+    my ( $node, $guarded_cols ) = @_;
+    return 0 unless ref($node) eq 'ARRAY' && @$node && !ref( $node->[0] );
+    my $op = $node->[0];
+    return 1 if $op eq 'not' || $op eq 'or';
+    if ( $op eq 'ne' || $op eq 'not_in' ) {
+        my $col = $node->[1];
+        return 1
+          unless defined($col) && !ref($col) && ( $guarded_cols // {} )->{$col};
+        return 0;
+    }
+    if ( $op eq 'and' && ref( $node->[1] ) eq 'ARRAY' ) {
+        my %guarded = %{ $guarded_cols // {} };
+        for my $sub ( @{ $node->[1] } ) {
+            if (   ref($sub) eq 'ARRAY'
+                && @$sub >= 2
+                && !ref( $sub->[0] )
+                && $sub->[0] eq 'not_null'
+                && defined( $sub->[1] )
+                && !ref( $sub->[1] ) )
+            {
+                $guarded{ $sub->[1] } = 1;
+            }
+        }
+        for my $sub ( @{ $node->[1] } ) {
+            return 1 if _v3_pred_needs_non_null( $sub, \%guarded );
+        }
+    }
+    return 0;
+}
+
 sub _v3_if_to_pred_clauses {
-    my ($cond) = @_;
+    my ( $cond, $negated ) = @_;
     return () unless ref($cond) eq 'ARRAY' && @$cond >= 2 && !ref( $cond->[0] );
     my $op = $cond->[0];
     if ( $op eq 'and' ) {
         return () unless ref( $cond->[1] ) eq 'ARRAY';
-        my @subs = map { _v3_if_to_pred_clauses($_) } @{ $cond->[1] };
+        my @subs = map { _v3_if_to_pred_clauses( $_, $negated ) } @{ $cond->[1] };
         return @subs ? ( [ 'and', \@subs ] ) : ();
     }
     if ( $op eq 'or' ) {
         return () unless ref( $cond->[1] ) eq 'ARRAY';
         my @subs;
         for my $item ( @{ $cond->[1] } ) {
-            my @c = _v3_if_to_pred_clauses($item);
+            my @c = _v3_if_to_pred_clauses( $item, $negated );
             next unless @c;
             push @subs, @c == 1 ? $c[0] : [ 'and', \@c ];
         }
         return @subs ? ( [ 'or', \@subs ] ) : ();
     }
     if ( $op eq 'not' ) {
-        my @c = _v3_if_to_pred_clauses( $cond->[1] );
+        my @c = _v3_if_to_pred_clauses( $cond->[1], 1 );
         return () unless @c;
         return ( [ 'not', @c == 1 ? $c[0] : [ 'and', \@c ] ] );
     }
     if ( $op eq 'exists' ) {
         my $copy = Selecto::Domain::V3::Decode->copy($cond);
         if ( @$copy >= 3 && defined( $copy->[2] ) ) {
-            my @c = _v3_if_to_pred_clauses( $copy->[2] );
+            my @c = _v3_if_to_pred_clauses( $copy->[2], $negated );
             $copy->[2] = @c == 1 ? $c[0] : [ 'and', \@c ] if @c;
         }
         return ($copy);
@@ -399,7 +435,7 @@ sub _v3_if_to_pred_clauses {
     my $col  = $cond->[1];
     my $copy = Selecto::Domain::V3::Decode->copy($cond);
     $copy->[0] = 'ne' if $op eq 'neq';
-    if ( !ref($col) && $op =~ /\A(?:eq|lt|lte|gt|gte|in)\z/ ) {
+    if ( !$negated && !ref($col) && $op =~ /\A(?:eq|lt|lte|gt|gte|in)\z/ ) {
         return ( [ 'not_null', $col ], $copy );
     }
     return ($copy);
@@ -861,9 +897,35 @@ sub _compile_writes {
         elsif ( !keys(%$seen_tables) ) {
             $ospec{returning} = 'none';
         }
-        $ospec{conflict_targets} =
-          Selecto::Domain::V3::Decode->copy( $spec->{conflict_targets} )
-          if exists $spec->{conflict_targets};
+        if ( exists $spec->{conflict_targets} ) {
+            my $cts =
+              Selecto::Domain::V3::Decode->copy( $spec->{conflict_targets} );
+            my @active_scope_cols = sort map { $tbl->{scopes}{$_} }
+              grep { !( $all_tenants && $_ eq 'tenant' ) }
+              keys %{ $tbl->{scopes} // {} };
+            if ( ref($cts) eq 'ARRAY' && @active_scope_cols ) {
+                my @norm_cts;
+                my %seen_ct;
+                for my $ct (@$cts) {
+                    if ( ref($ct) eq 'ARRAY' ) {
+                        my %has = map { ( $_ => 1 ) } @$ct;
+                        my @missing =
+                          grep { !$has{$_} } @active_scope_cols;
+                        my @full = ( @missing, @$ct );
+                        my $k    = join( "\0", @full );
+                        push @norm_cts, \@full unless $seen_ct{$k}++;
+                        if (@missing) {
+                            my $rk = join( "\0", @$ct );
+                            push @norm_cts, $ct unless $seen_ct{$rk}++;
+                        }
+                    }
+                }
+                $ospec{conflict_targets} = \@norm_cts;
+            }
+            else {
+                $ospec{conflict_targets} = $cts;
+            }
+        }
         if ( exists $spec->{expected_cardinality} ) {
             $ospec{expected_cardinality} = Selecto::Domain::V3::Decode->copy(
                 $spec->{expected_cardinality} );

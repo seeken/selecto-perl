@@ -61,6 +61,7 @@ sub _govern_graph_root {
 # engine's trusted tenant, per domain object (see _tenant_comparison).
 fieldhash my %TENANT_FIELDS;
 fieldhash my %V3_DEFAULT_FILLS;
+fieldhash my %V3_ADDED_REQUIRED;
 
 sub _carry_v3_defaults {
     my ( $from, $to ) = @_;
@@ -68,6 +69,9 @@ sub _carry_v3_defaults {
     $V3_DEFAULT_FILLS{$to} = { %{ $V3_DEFAULT_FILLS{$from} } }
       if ref( $V3_DEFAULT_FILLS{$from} ) eq 'HASH'
       && %{ $V3_DEFAULT_FILLS{$from} };
+    $V3_ADDED_REQUIRED{$to} = { %{ $V3_ADDED_REQUIRED{$from} } }
+      if ref( $V3_ADDED_REQUIRED{$from} ) eq 'HASH'
+      && %{ $V3_ADDED_REQUIRED{$from} };
     return $to;
 }
 
@@ -1729,7 +1733,7 @@ sub _execute_write {
     my $has_v3_rf = $self->_has_v3_required_filters();
 
     my $transitions =
-      $command->operation eq 'update'
+      ( $command->operation eq 'update' || $command->operation eq 'upsert' )
       ? ( $self->{domain}->_writes_view // {} )->{transitions}
       : undef;
     my $has_transitions = ref($transitions) eq 'HASH'
@@ -1767,49 +1771,101 @@ sub _execute_write {
               if $has_transitions;
             $self->_enforce_v3_owned_delete_guards( $final_cmd, $owned_guards )
               if $has_owned_delete_guards;
-            my $injected_pk;
+            my @injected_pks;
             my $exec_cmd = $final_cmd;
             if (   $has_v3_rf
                 && $final_cmd->operation eq 'insert'
-                && @{ $self->{domain}->primary_keys } == 1 )
+                && ( $self->{adapter}->write_capabilities // {} )->{returning} )
             {
-                my $pk = $self->{domain}->primary_keys->[0];
-                if ( !defined( $final_cmd->assignments->{$pk} ) ) {
-                    my $cur_ret = $final_cmd->metadata->{returning};
-                    my $has_pk =
-                      ref($cur_ret) eq 'ARRAY'
-                      && grep { $_ eq $pk } @$cur_ret;
-                    if ( !$has_pk
-                        && ( $self->{adapter}->write_capabilities // {} )->{returning} )
+                my $cur_ret = $final_cmd->metadata->{returning};
+                my %has_ret =
+                  ref($cur_ret) eq 'ARRAY' ? map { ( $_ => 1 ) } @$cur_ret : ();
+                for my $pk ( @{ $self->{domain}->primary_keys } ) {
+                    if ( !defined( $final_cmd->assignments->{$pk} )
+                        && !$has_ret{$pk} )
                     {
-                        $injected_pk = $pk;
-                        my @new_ret =
-                          ref($cur_ret) eq 'ARRAY' ? ( @$cur_ret, $pk ) : ($pk);
-                        $exec_cmd = $final_cmd->with_metadata(
-                            { %{ $final_cmd->metadata // {} }, returning => \@new_ret }
-                        );
+                        push @injected_pks, $pk;
                     }
+                }
+                if (@injected_pks) {
+                    my @new_ret = (
+                        ( ref($cur_ret) eq 'ARRAY' ? @$cur_ret : () ),
+                        @injected_pks
+                    );
+                    $exec_cmd = $final_cmd->with_metadata(
+                        {
+                            %{ $final_cmd->metadata // {} },
+                            returning => \@new_ret
+                        }
+                    );
                 }
             }
             my $res = $self->_execute_governed( execute_write => $exec_cmd );
             $fill_post->($res) if $fill_post;
-            $self->_enforce_v3_required_filters_post( $command, $res, $rf_pks,
-                undef )
-              if $has_v3_rf && $command->operation ne 'delete';
-            if ( defined $injected_pk && $res && $res->can('values') ) {
-                my $orig_ret = $final_cmd->metadata->{returning};
-                my %clean_vals = %{ $res->values // {} };
-                delete $clean_vals{$injected_pk};
+            my $rf_status =
+              ( $has_v3_rf && $command->operation ne 'delete' )
+              ? $self->_enforce_v3_required_filters_post( $command, $res,
+                $rf_pks, undef )
+              : undef;
+            if ( defined($rf_status) && $rf_status eq 'left' && $res && $res->can('values') ) {
                 $res = Selecto::Write::Result->new(
                     operation     => $res->operation,
                     affected_rows => $res->affected_rows,
-                    values        => ( ref($orig_ret) && @$orig_ret ? \%clean_vals : {} ),
+                    values        => {},
                     metadata      => $res->metadata,
+                );
+                $res->{_selecto_row_left} = 1;
+            }
+            if ( @injected_pks && $res && $res->can('values') ) {
+                my $orig_ret   = $final_cmd->metadata->{returning};
+                my %clean_vals = %{ $res->values // {} };
+                delete @clean_vals{@injected_pks};
+                $res = Selecto::Write::Result->new(
+                    operation     => $res->operation,
+                    affected_rows => $res->affected_rows,
+                    values        => (
+                        ref($orig_ret) && @$orig_ret ? \%clean_vals : {}
+                    ),
+                    metadata => $res->metadata,
                 );
             }
             return $res;
         }
     );
+}
+
+sub _upsert_conflict_predicate {
+    my ( $self, $command ) = @_;
+    my $target = $command->metadata->{conflict_target};
+    return unless ref($target) eq 'ARRAY' && @$target;
+    my $assignments = $command->assignments // {};
+    my $scopes      = $self->{domain}->can('scopes') ? ( $self->{domain}->scopes // {} ) : {};
+    my %col_to_scope = map { ( $scopes->{$_} => $_ ) } keys %$scopes;
+    my @terms;
+    for my $col (@$target) {
+        my $val;
+        if ( exists $assignments->{$col} ) {
+            $val = $assignments->{$col};
+        }
+        elsif ( defined( $col_to_scope{$col} )
+            && defined( ( $self->{scope} // {} )->{ $col_to_scope{$col} } ) )
+        {
+            $val = $self->{scope}{ $col_to_scope{$col} };
+        }
+        else {
+            return;
+        }
+        if (   blessed($val)
+            && $val->isa('Selecto::Write::Expression')
+            && $val->kind eq 'literal' )
+        {
+            $val = $val->arguments->[0];
+        }
+        return if !defined($val) || ( ref($val) && !JSON::PP::is_bool($val) );
+        $val = $$val ? 1 : 0 if JSON::PP::is_bool($val);
+        push @terms, Selecto::Expression->eq( $col, $val );
+    }
+    return Selecto::QueryEnforcement::combine( @terms, $command->scope_predicate );
 }
 
 sub _enforce_v3_transitions {
@@ -1818,8 +1874,23 @@ sub _enforce_v3_transitions {
     return unless $adapter->can('dbh') && $adapter->dbh;
     my $assignments = $command->assignments // {};
     my @cols = sort grep { exists $transitions->{$_} } keys %$assignments;
+    if ( $command->operation eq 'upsert' ) {
+        my $uuf = $command->metadata->{upsert_update_fields};
+        if ( ref($uuf) eq 'ARRAY' ) {
+            my %allowed = map { ( $_ => 1 ) } @$uuf;
+            @cols = grep { $allowed{$_} } @cols;
+        }
+        else {
+            my %ct = map { ( $_ => 1 ) } @{ $command->metadata->{conflict_target} // [] };
+            @cols = grep { !$ct{$_} } @cols;
+        }
+    }
     return unless @cols;
-    my $pred = Selecto::WriteRules::_predicate($command);
+    my $pred =
+      $command->operation eq 'upsert'
+      ? $self->_upsert_conflict_predicate($command)
+      : Selecto::WriteRules::_predicate($command);
+    return unless defined $pred;
     my $rows = Selecto::WriteRules->rows(
         $self, $pred, 1000,
         raw     => 1,
@@ -1955,13 +2026,81 @@ sub _v3_expr_is_simple_root {
     return 0;
 }
 
+sub _pk_tuple_predicate {
+    my ( $pks, $tuples ) = @_;
+    return unless ref($pks) eq 'ARRAY' && @$pks && ref($tuples) eq 'ARRAY' && @$tuples;
+    if ( @$pks == 1 ) {
+        return Selecto::Expression->in( $pks->[0], [ map { $_->[0] } @$tuples ] );
+    }
+    my @ors;
+    for my $t (@$tuples) {
+        my @eqs = map { Selecto::Expression->eq( $pks->[$_], $t->[$_] ) } 0 .. $#$pks;
+        push @ors, @eqs == 1 ? $eqs[0] : Selecto::Expression->all( \@eqs );
+    }
+    return @ors == 1 ? $ors[0] : Selecto::Expression->any( \@ors );
+}
+
+sub _pk_tuple_key {
+    my ($tuple) = @_;
+    return join( "\0", map { defined($_) ? "$_" : "\x01NULL\x01" } @$tuple );
+}
+
 sub _enforce_v3_required_filters_pre {
     my ( $self, $command ) = @_;
     my $adapter = $self->{adapter};
     my $domain  = $self->{domain};
     $domain->_require_held_filters() if $domain->can('_require_held_filters');
     my $op = $command->operation;
-    return unless $op eq 'update' || $op eq 'delete';
+    return unless $op eq 'update' || $op eq 'delete' || $op eq 'upsert';
+    return unless $adapter->can('dbh') && $adapter->dbh;
+
+    my $pks = $domain->primary_keys;
+    return unless ref($pks) eq 'ARRAY' && @$pks;
+
+    local $adapter->{_selecto_scopes}  = $self->{scope};
+    local $adapter->{_selecto_context} = {
+        %{ $self->{write_context} // {} },
+        %{ $self->{context}       // {} },
+        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+    };
+
+    if ( $op eq 'upsert' ) {
+        my $conflict_pred = $self->_upsert_conflict_predicate($command);
+        Selecto::Error->throw(
+            'write_scope_violation',
+            'upsert under required_filters requires literal conflict_target values',
+            { operation => 'upsert' }
+        ) unless defined $conflict_pred;
+
+        my $q_vis = Selecto::Query->new->select(@$pks)->where($conflict_pred);
+        my $stmt_vis = do {
+            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+            $adapter->compile( $domain, $q_vis );
+        };
+        my $vis_rows = $adapter->execute_query($stmt_vis)->{rows} // [];
+
+        my $bare_dom = $domain->with_required_predicate(undef);
+        my $q_raw    = Selecto::Query->new->select(@$pks)->where($conflict_pred);
+        my $stmt_raw = do {
+            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+            $adapter->compile( $bare_dom, $q_raw );
+        };
+        my $raw_rows = $adapter->execute_query($stmt_raw)->{rows} // [];
+
+        if ( @$raw_rows && !@$vis_rows ) {
+            Selecto::Error->throw(
+                'database_unique_violation',
+                'upsert conflicts with an inaccessible row',
+                { constraint => 'unique' }
+            );
+        }
+        return {
+            op            => 'upsert',
+            existed       => ( @$vis_rows ? 1 : 0 ),
+            conflict_pred => $conflict_pred,
+            pks           => $vis_rows,
+        };
+    }
 
     require Selecto::Domain::V3::Check;
     my $v3    = $domain->as_document;
@@ -1971,18 +2110,6 @@ sub _enforce_v3_required_filters_pre {
             Selecto::Expression->from_filter_ast($_) )
     } @$parts;
 
-    return unless $adapter->can('dbh') && $adapter->dbh;
-    my $pks = $domain->primary_keys;
-    if ( @$pks != 1 ) {
-        Selecto::Error->throw(
-            'unsupported_feature',
-'complex required_filters on composite primary key writes cannot be enforced',
-            { operation => $op }
-        ) if $has_complex;
-        return;
-    }
-    my $pk = $pks->[0];
-
     my $base_pred = Selecto::QueryEnforcement::combine(
         $command->predicate,
         $command->scope_predicate,
@@ -1990,45 +2117,38 @@ sub _enforce_v3_required_filters_pre {
         ? $command->query_enforcement->predicate
         : undef,
     );
-    local $adapter->{_selecto_scopes}  = $self->{scope};
-    local $adapter->{_selecto_context} = {
-        %{ $self->{write_context} // {} },
-        %{ $self->{context}       // {} },
-        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
-    };
 
 # Find target rows visible under ALL domain required_filters (including associations/exists/computed)
-    my $q_vis = Selecto::Query->new->select($pk);
+    my $q_vis = Selecto::Query->new->select(@$pks);
     $q_vis = $q_vis->where($base_pred) if defined $base_pred;
     my $stmt_vis = do {
         local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
         $adapter->compile( $domain, $q_vis );
     };
-    my $vis_rows =
-      [ map { $_->[0] } @{ $adapter->execute_query($stmt_vis)->{rows} // [] } ];
-    my %vis_set = map { ( "$_" => 1 ) } @$vis_rows;
+    my $vis_rows = $adapter->execute_query($stmt_vis)->{rows} // [];
+    my %vis_set  = map { ( _pk_tuple_key($_) => 1 ) } @$vis_rows;
 
     # Also find target rows matched by command without complex required_filters
     if ($has_complex) {
         my $bare_dom = $domain->with_required_predicate(undef);
-        my $q_raw    = Selecto::Query->new->select($pk);
+        my $q_raw    = Selecto::Query->new->select(@$pks);
         $q_raw = $q_raw->where($base_pred) if defined $base_pred;
         my $stmt_raw = do {
             local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
             $adapter->compile( $bare_dom, $q_raw );
         };
-        my $raw_rows = [ map { $_->[0] }
-              @{ $adapter->execute_query($stmt_raw)->{rows} // [] } ];
-        my @blocked = grep { !$vis_set{"$_"} } @$raw_rows;
+        my $raw_rows = $adapter->execute_query($stmt_raw)->{rows} // [];
+        my @blocked  = grep { !$vis_set{ _pk_tuple_key($_) } } @$raw_rows;
         if (@blocked) {
             _guard_mismatch($command);
         }
     }
-    return [ @{ $vis_rows // [] } ];
+    return [ @$vis_rows ];
 }
 
 sub _enforce_v3_required_filters_post {
-    my ( $self, $command, $res, $pre_pks, $written_tables ) = @_;
+    my ( $self, $command, $res, $pre_pks, $written_tables, $extra_root_values )
+      = @_;
     my $adapter = $self->{adapter};
     my $domain  = $self->{domain};
     $domain->_require_held_filters() if $domain->can('_require_held_filters');
@@ -2040,46 +2160,80 @@ sub _enforce_v3_required_filters_post {
       && @{ $v3->{required_filters} };
 
     my $pks = $domain->primary_keys;
-    if ( @$pks != 1 ) {
-        require Selecto::Domain::V3::Check;
-        my $v3_parts =
-          Selecto::Domain::V3::Check::_apart( $v3->{required_filters} );
-        my $has_complex = grep {
-            !_v3_expr_is_simple_root( $domain,
-                Selecto::Expression->from_filter_ast($_) )
-        } @$v3_parts;
-        Selecto::Error->throw(
-            'unsupported_feature',
-'complex required_filters on composite primary key writes cannot be enforced',
-            { operation => $command->operation }
-        ) if $has_complex;
-        return;
-    }
-    my $pk = $pks->[0];
+    return unless ref($pks) eq 'ARRAY' && @$pks;
 
     my $op = $command->operation;
-    my @check_pks;
-    if ( $op eq 'update' && ref($pre_pks) eq 'ARRAY' && @$pre_pks ) {
-        @check_pks = @$pre_pks;
+    my ( $row_pred, $expected_count );
+    my $is_upsert_existing = 0;
+
+    if ( $op eq 'upsert' ) {
+        my $conflict_pred =
+          ref($pre_pks) eq 'HASH' && defined( $pre_pks->{conflict_pred} )
+          ? $pre_pks->{conflict_pred}
+          : $self->_upsert_conflict_predicate($command);
+        $is_upsert_existing = 1
+          if ref($pre_pks) eq 'HASH' && $pre_pks->{existed};
+        Selecto::Error->throw(
+            'write_scope_violation',
+            'cannot verify required_filters for upsert without conflict identity',
+            { operation => 'upsert' }
+        ) unless defined $conflict_pred;
+        $row_pred       = $conflict_pred;
+        $expected_count = 1;
     }
-    elsif ($res
-        && $res->can('values')
-        && ref( $res->values ) eq 'HASH'
-        && defined $res->values->{$pk} )
-    {
-        @check_pks = ( $res->values->{$pk} );
+    elsif ( $op eq 'update' && ref($pre_pks) eq 'ARRAY' && @$pre_pks ) {
+        $row_pred       = _pk_tuple_predicate( $pks, $pre_pks );
+        $expected_count = scalar(@$pre_pks);
     }
-    elsif ($res
-        && $res->can('row')
-        && ref( $res->row ) eq 'HASH'
-        && defined $res->row->{$pk} )
-    {
-        @check_pks = ( $res->row->{$pk} );
+    else {
+        my $res_vals =
+          $res && $res->can('values') && ref( $res->values ) eq 'HASH'
+          ? $res->values
+          : {};
+        my $extra_vals =
+          ref($extra_root_values) eq 'HASH' ? $extra_root_values : {};
+        my $assign = $command->assignments // {};
+        my $scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
+        my %col_to_scope = map { ( $scopes->{$_} => $_ ) } keys %$scopes;
+        my @tuple;
+        my $all_found = 1;
+        for my $pk (@$pks) {
+            my $v =
+                defined( $res_vals->{$pk} )   ? $res_vals->{$pk}
+              : defined( $extra_vals->{$pk} ) ? $extra_vals->{$pk}
+              : defined( $assign->{$pk} )     ? $assign->{$pk}
+              : (
+                  defined( $col_to_scope{$pk} )
+                    && defined( ( $self->{scope} // {} )->{ $col_to_scope{$pk} } )
+                  ? $self->{scope}{ $col_to_scope{$pk} }
+                  : undef
+              );
+            if (   blessed($v)
+                && $v->isa('Selecto::Write::Expression')
+                && $v->kind eq 'literal' )
+            {
+                $v = $v->arguments->[0];
+            }
+            if ( !defined($v) || ( ref($v) && !JSON::PP::is_bool($v) ) ) {
+                $all_found = 0;
+                last;
+            }
+            push @tuple, $v;
+        }
+        if ( !$all_found ) {
+            if ( $op eq 'insert' ) {
+                Selecto::Error->throw(
+                    'write_scope_violation',
+                    'inserted row identity unavailable to verify required_filters',
+                    { operation => $op }
+                );
+            }
+            return;
+        }
+        $row_pred       = _pk_tuple_predicate( $pks, [ \@tuple ] );
+        $expected_count = 1;
     }
-    elsif ( defined $command->assignments->{$pk} ) {
-        @check_pks = ( $command->assignments->{$pk} );
-    }
-    return unless @check_pks;
+    return unless defined $row_pred && $expected_count;
 
     require Selecto::Domain::V3::Check;
     my $d = Selecto::Domain::V3::Check->_new_state($v3);
@@ -2105,36 +2259,56 @@ sub _enforce_v3_required_filters_post {
     else {
         @staying_asts = @$v3_parts;
     }
-    return unless @staying_asts;
+    if (@staying_asts) {
+        my @exprs = map { Selecto::Expression->from_filter_ast($_) } @staying_asts;
+        my $rf_pred   = @exprs == 1 ? $exprs[0] : Selecto::Expression->all(@exprs);
+        my $check_dom = $domain->with_required_predicate($rf_pred);
 
-    my @exprs = map { Selecto::Expression->from_filter_ast($_) } @staying_asts;
-    my $rf_pred   = @exprs == 1 ? $exprs[0] : Selecto::Expression->all(@exprs);
-    my $check_dom = $domain->with_required_predicate($rf_pred);
+        local $adapter->{_selecto_scopes}  = $self->{scope};
+        local $adapter->{_selecto_context} = {
+            %{ $self->{write_context} // {} },
+            %{ $self->{context}       // {} },
+            ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+        };
+        my $q = Selecto::Query->new->select( $pks->[0] )->where($row_pred);
+        my $stmt = do {
+            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+            $adapter->compile( $check_dom, $q );
+        };
+        my $ok_rows = $adapter->execute_query($stmt)->{rows} // [];
+        if ( scalar(@$ok_rows) < $expected_count ) {
+            Selecto::Error->throw(
+                'write_scope_violation',
+                'written row leaves domain required_filters',
+                {
+                    operation => $op,
+                    expected  => $expected_count,
+                    matched   => scalar(@$ok_rows),
+                }
+            );
+        }
+    }
 
-    local $adapter->{_selecto_scopes}  = $self->{scope};
-    local $adapter->{_selecto_context} = {
-        %{ $self->{write_context} // {} },
-        %{ $self->{context}       // {} },
-        ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
-    };
-    my $q = Selecto::Query->new->select($pk)
-      ->where( Selecto::Expression->in( $pk, \@check_pks ) );
-    my $stmt = do {
-        local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
-        $adapter->compile( $check_dom, $q );
-    };
-    my $ok_rows =
-      [ map { $_->[0] } @{ $adapter->execute_query($stmt)->{rows} // [] } ];
-    if ( scalar(@$ok_rows) < scalar(@check_pks) ) {
-        Selecto::Error->throw(
-            'write_scope_violation',
-            'written row leaves domain required_filters',
-            {
-                operation => $op,
-                expected  => scalar(@check_pks),
-                matched   => scalar(@$ok_rows),
-            }
-        );
+    # If may_leave lifted any required_filter on update, check whether the
+    # updated row(s) actually left the domain's required_filters so returning
+    # can omit leaving rows.
+    if ( $op eq 'update' && @staying_asts < @$v3_parts ) {
+        my @all_exprs = map { Selecto::Expression->from_filter_ast($_) } @$v3_parts;
+        my $all_pred  = @all_exprs == 1 ? $all_exprs[0] : Selecto::Expression->all(@all_exprs);
+        my $all_dom   = $domain->with_required_predicate($all_pred);
+        local $adapter->{_selecto_scopes}  = $self->{scope};
+        local $adapter->{_selecto_context} = {
+            %{ $self->{write_context} // {} },
+            %{ $self->{context}       // {} },
+            ( map { $_ => $self->{scope}{$_} } keys %{ $self->{scope} // {} } ),
+        };
+        my $q = Selecto::Query->new->select( $pks->[0] )->where($row_pred);
+        my $stmt = do {
+            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+            $adapter->compile( $all_dom, $q );
+        };
+        my $vis_rows = $adapter->execute_query($stmt)->{rows} // [];
+        return 'left' if scalar(@$vis_rows) < $expected_count;
     }
     return;
 }
@@ -2744,7 +2918,10 @@ sub _execute_graph {
     my $has_v3_rf = $self->_has_v3_required_filters();
     my @transition_nodes;
     for my $n ( @{ $prepared->{nodes} // [] } ) {
-        next if $n->{reference_only} || $n->{command}->operation ne 'update';
+        next
+          if $n->{reference_only}
+          || ( $n->{command}->operation ne 'update'
+            && $n->{command}->operation ne 'upsert' );
         my $ctx   = $contexts->{ $n->{id} } or next;
         my $trans = ( $ctx->{writes} // {} )->{transitions};
         next unless ref($trans) eq 'HASH' && keys %$trans;
@@ -2789,6 +2966,29 @@ sub _execute_graph {
               : $self->_graph_engine( $ctx->{domain} );
             $eng->_enforce_v3_transitions( $n->{command}, $trans );
         }
+        if (   $has_v3_rf
+            && $root->{command}->operation eq 'insert'
+            && ( $self->{adapter}->write_capabilities // {} )->{returning} )
+        {
+            my $cur_ret = $root->{command}->metadata->{returning};
+            my %has_ret =
+              ref($cur_ret) eq 'ARRAY' ? map { ( $_ => 1 ) } @$cur_ret : ();
+            my @missing_pks = grep {
+                !defined( $root->{command}->assignments->{$_} ) && !$has_ret{$_}
+            } @{ $self->{domain}->primary_keys };
+            if (@missing_pks) {
+                my @new_ret = (
+                    ( ref($cur_ret) eq 'ARRAY' ? @$cur_ret : () ),
+                    @missing_pks
+                );
+                $root->{command} = $root->{command}->with_metadata(
+                    {
+                        %{ $root->{command}->metadata // {} },
+                        returning => \@new_ret
+                    }
+                );
+            }
+        }
         my $result = $self->_execute_governed( execute_graph => $prepared );
         Selecto::WriteRules->recheck_delta_root( $self, $contexts,
             $root->{id}, $delta_root, $result )
@@ -2796,8 +2996,10 @@ sub _execute_graph {
         if ( $has_v3_rf && $root->{command}->operation ne 'delete' ) {
             my $root_res = $result
               && $result->can('node') ? $result->node( $root->{id} ) : undef;
-            $self->_enforce_v3_required_filters_post( $root->{command},
-                $root_res, $rf_pks, \%written_child_tables );
+            $self->_enforce_v3_required_filters_post(
+                $root->{command}, $root_res, $rf_pks, \%written_child_tables,
+                $result->{_selecto_root_raw_values}
+            );
         }
         return $result;
     };
@@ -3362,7 +3564,15 @@ sub _post_image_scope {
       ? _command_limit($command)
       : Selecto::QueryEnforcement::combine(
         @{ ( $command->query_enforcement // {} )->{read_limits} // [] } );
-    my @bounds = ( @scope, $self->_write_tenant_conditions );
+    my $added_req =
+      ref( $V3_ADDED_REQUIRED{$command} ) eq 'HASH'
+      ? $V3_ADDED_REQUIRED{$command}
+      : undef;
+    my @scope_clean = map {
+        grep { !$added_req || !$added_req->{ refaddr($_) } }
+          Selecto::SQL::_top_conjuncts($_)
+    } grep { defined } @scope;
+    my @bounds = ( @scope_clean, $self->_write_tenant_conditions );
     my %seen =
       map { ( refaddr($_) => 1 ) } Selecto::SQL::_top_conjuncts(@bounds);
     return Selecto::QueryEnforcement::combine( @bounds,
@@ -3626,6 +3836,7 @@ sub _governed_write {
     Selecto::Write::PortableCommand->_require_protected_upsert_host( $command,
         $self );
     my $prior_v3_defaults = $V3_DEFAULT_FILLS{$command};
+    my $prior_added_req   = $V3_ADDED_REQUIRED{$command};
     $command = _without_governed_metadata($command);
     $self->_require_guard_tenant( $command, %details );
     my $added = $self->_added_scope($command);
@@ -3657,23 +3868,33 @@ sub _governed_write {
 
     # The tenant, the command's scope and what the host requires hold the rows
     # that an update leaves behind too; the caller's filters only choose them.
+    $V3_ADDED_REQUIRED{$command} = $prior_added_req
+      if ref($prior_added_req) eq 'HASH' && %$prior_added_req;
     my $post_image_scope =
       $self->_post_image_scope( $command, $required, $added );
 
     # The required predicate is host-authored, so it joins the scope after
     # writes.scope.tenant has checked the caller's own tenant references;
     # both boundaries then hold in the same statement.
+    my $new_added_req =
+      ref($prior_added_req) eq 'HASH' ? { %$prior_added_req } : {};
     if ( defined $required ) {
         my $existing = $command->scope_predicate;
-        $command = $command->with_scope_predicate(
-            Selecto::QueryEnforcement::combine( $existing, $required ) )
-          unless _has_conjunct( $existing, $required )
-          || (
-            defined( $command->query_enforcement )
-            && _has_conjunct(
-                $command->query_enforcement->host_predicate, $required
+        unless (
+            _has_conjunct( $existing, $required )
+            || (
+                defined( $command->query_enforcement )
+                && _has_conjunct(
+                    $command->query_enforcement->host_predicate, $required
+                )
             )
-          );
+          )
+        {
+            $command = $command->with_scope_predicate(
+                Selecto::QueryEnforcement::combine( $existing, $required ) );
+            $new_added_req->{ refaddr($_) } = 1
+              for Selecto::SQL::_top_conjuncts($required);
+        }
     }
     my $references = _domain_references( $self->{domain} );
     ( $command, my @defaults ) = _with_default_choices( $references, $command );
@@ -3687,13 +3908,37 @@ sub _governed_write {
         push @$trusted, @{ $v3_defaults // [] };
     }
 
+    # Refuse caller write predicates or mutation expressions reading hidden
+    # or write_only columns (authored action `if` predicates stay permitted).
+    if (   $self->{domain}->schema_version == 3
+        && !ref( $self->{_v3_action_writes_override} )
+        && $self->{domain}->can('field_is_authored_hidden') )
+    {
+        my %pk_set = map { ( $_ => 1 ) } @{ $self->{domain}->primary_keys };
+        for my $field (
+            ( grep { !$pk_set{$_} } _caller_predicate_fields($command) ),
+            (
+                $command->operation ne 'delete'
+                ? _mutation_reference_fields( $command->assignments )
+                : ()
+            )
+          )
+        {
+            Selecto::Error->throw(
+                'hidden_field',
+                "write cannot read hidden field $field",
+                { field => $field }
+            ) if $self->{domain}->field_is_authored_hidden($field);
+        }
+    }
+
    # Refuse caller write predicates, mutation expressions, or written columns
    # whose capability this caller lacks (before Write::Policy adds host guards).
     if ( $self->{domain}->can('lacked_capability') ) {
         my %pk_set      = map { ( $_ => 1 ) } @{ $self->{domain}->primary_keys };
         my %trusted_set = map { ( $_ => 1 ) } @$trusted;
         for my $field (
-            ( grep { !$pk_set{$_} } _predicate_fields( $command->predicate ) ),
+            ( grep { !$pk_set{$_} } _caller_predicate_fields($command) ),
             (
                 $command->operation ne 'delete'
                 ? _mutation_reference_fields( $command->assignments )
@@ -3800,7 +4045,7 @@ sub _governed_write {
     $command = $command->with_foreign_key_guards($guards);
     require Selecto::RowRevision;
     $command = Selecto::RowRevision->govern( $command, $writes,
-        $self->{domain}->primary_key );
+        $self->{domain}->primary_key, $self->{domain}->schema_version );
     $command = $command->with_metadata(
         {
             %{ $command->metadata },
@@ -3811,6 +4056,8 @@ sub _governed_write {
     my $governed = $self->_retain_command_work( $command, $accepted_work );
     $V3_DEFAULT_FILLS{$governed} = $v3_filled_defaults
       if ref($v3_filled_defaults) eq 'HASH' && %$v3_filled_defaults;
+    $V3_ADDED_REQUIRED{$governed} = $new_added_req
+      if ref($new_added_req) eq 'HASH' && %$new_added_req;
     return $governed;
 }
 
@@ -8497,59 +8744,447 @@ sub _execute_checked_action {
                   : ( $options{event_handler}   // $self->{event_handler} );
                 my $spec =
                   $plan->operation eq 'host' ? $plan->v3_host : $plan->v3_events;
+                Selecto::Error->throw(
+                    'unsupported_feature',
+                    $plan->operation eq 'host'
+                    ? 'host command handler is not configured for this action'
+                    : 'event store handler is not configured for this action',
+                    {
+                        action  => $plan->action,
+                        feature => $plan->operation eq 'host'
+                        ? 'host_command'
+                        : 'events',
+                    }
+                ) unless ref($cb) eq 'CODE';
+
+                $self->assert_tenant_boundary( access => 'write' );
+                my $domain = $self->{domain};
+                my $scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
+                for my $sname ( sort keys %$scopes ) {
+                    next if $sname eq 'tenant';
+                    Selecto::Error->throw(
+                        'missing_tenant_scope',
+                        "required scope $sname is missing",
+                        { scope => $sname, column => $scopes->{$sname} }
+                    ) unless defined( ( $self->{scope} // {} )->{$sname} );
+                }
+
                 my $refusals =
                   ref($spec) eq 'HASH' && ref( $spec->{refusals} ) eq 'HASH'
                   ? $spec->{refusals}
                   : {};
-                my $host_out;
-                if ( ref($cb) eq 'CODE' ) {
-                    my $run_cb = sub {
-                        my $res = $cb->(
-                            $self,
-                            {
-                                action  => $plan->action,
-                                kind    => $plan->operation,
-                                inputs  => $plan->inputs,
-                                target  => $plan->target,
-                                scope   => $self->{scope},
-                                context => $self->{context},
-                                ( $plan->v3_host   ? ( host   => $plan->v3_host )   : () ),
-                                ( $plan->v3_events ? ( events => $plan->v3_events ) : () ),
+                my $counts_as =
+                  $plan->operation eq 'host' && ref($spec) eq 'HASH'
+                  ? $spec->{counts_as}
+                  : undef;
+                my $pks    = $domain->primary_keys;
+                my $v3_doc = $domain->can('as_document') ? $domain->as_document : {};
+                my $act_def =
+                  ref($v3_doc) eq 'HASH' && ref( $v3_doc->{actions} ) eq 'HASH'
+                  ? ( $v3_doc->{actions}{ $plan->action } // {} )
+                  : {};
+                my $if_list =
+                  ref( $act_def->{if} ) eq 'ARRAY' ? $act_def->{if} : [];
+
+                my @target_tuples;
+                my $raw_target = $plan->target;
+                if ( defined $raw_target ) {
+                    my @items;
+                    if ( ref($raw_target) eq 'HASH'
+                        && ref( $raw_target->{ids} ) eq 'ARRAY' )
+                    {
+                        @items = @{ $raw_target->{ids} };
+                    }
+                    elsif ( ref($raw_target) eq 'ARRAY' ) {
+                        @items = @$raw_target;
+                    }
+                    else {
+                        @items = ($raw_target);
+                    }
+                    for my $it (@items) {
+                        if ( ref($it) eq 'HASH' ) {
+                            my @t;
+                            for my $pk (@$pks) {
+                                my $v = $it->{$pk};
+                                if ( !defined($v) ) {
+                                    for my $sn ( keys %$scopes ) {
+                                        if ( $scopes->{$sn} eq $pk ) {
+                                            $v = ( $self->{scope} // {} )->{$sn};
+                                            last;
+                                        }
+                                    }
+                                }
+                                Selecto::Error->throw( 'cardinality_mismatch',
+                                    'action target missing primary key column' )
+                                  unless defined $v;
+                                push @t, $v;
                             }
-                        );
-                        if (   ref($res) eq 'HASH'
-                            && defined( $res->{refuse} )
-                            && !ref( $res->{refuse} ) )
-                        {
-                            my $code = "$res->{refuse}";
+                            push @target_tuples, \@t;
+                        }
+                        else {
+                            Selecto::Error->throw( 'cardinality_mismatch',
+                                'composite primary key target requires object' )
+                              unless @$pks == 1;
+                            push @target_tuples, [$it];
+                        }
+                    }
+                }
+                elsif ( defined($counts_as)
+                    && ( $counts_as eq 'update' || $counts_as eq 'delete' ) )
+                {
+                    Selecto::Error->throw( 'cardinality_mismatch',
+                        "action $plan->{action} requires at least one target" );
+                }
+
+                my $run_cb = sub {
+                    my $adapter = $self->{adapter};
+                    my $has_dbh = $adapter->can('dbh') && $adapter->dbh ? 1 : 0;
+                    my @stored_cols = sort grep {
+                        ref( $domain->_field_metadata_view($_)->{computed} ) ne
+                          'HASH'
+                    } keys %{ $domain->fields };
+                    my %before_by_key;
+
+                    if ( @target_tuples && $has_dbh ) {
+                        local $adapter->{_selecto_scopes}  = $self->{scope};
+                        local $adapter->{_selecto_context} = {
+                            %{ $self->{write_context} // {} },
+                            %{ $self->{context}       // {} },
+                            (
+                                map { $_ => $self->{scope}{$_} }
+                                  keys %{ $self->{scope} // {} }
+                            ),
+                        };
+                        my $pk_pred = _pk_tuple_predicate( $pks, \@target_tuples );
+                        my @conds   = ($pk_pred);
+                        for my $sn ( sort keys %$scopes ) {
+                            next if $sn eq 'tenant' && $domain->all_tenants;
+                            my $scol = $scopes->{$sn};
+                            my $sval = ( $self->{scope} // {} )->{$sn};
+                            push @conds, Selecto::Expression->eq( $scol, $sval )
+                              if defined $sval;
+                        }
+                        for my $ic (@$if_list) {
+                            push @conds,
+                              Selecto::Expression->from_filter_ast($ic);
+                        }
+                        my $where =
+                          @conds == 1
+                          ? $conds[0]
+                          : Selecto::Expression->all( \@conds );
+                        my $q =
+                          Selecto::Query->new->select(@stored_cols)->where($where);
+                        my $stmt = do {
+                            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                            $adapter->compile( $domain, $q );
+                        };
+                        if ( $adapter->name eq 'postgresql' ) {
+                            $stmt = Selecto::Statement->new(
+                                sql          => $stmt->sql . ' FOR UPDATE',
+                                params       => $stmt->params,
+                                columns      => $stmt->columns,
+                                adapter_name => $stmt->adapter_name,
+                            );
+                        }
+                        my $rows = $adapter->execute_query($stmt)->{rows} // [];
+                        if ( scalar(@$rows) != scalar(@target_tuples) ) {
                             Selecto::Error->throw(
-                                'internal_failure',
-                                "undeclared action refusal $code",
-                                { action => $plan->action, reason => $code }
-                            ) unless exists $refusals->{$code};
-                            my $rdef = $refusals->{$code};
-                            my $msg =
-                                ref($rdef) eq 'HASH' && defined( $rdef->{message} )
-                              ? "$rdef->{message}"
-                              : defined($rdef) && !ref($rdef)
-                              ? "$rdef"
-                              : $code;
-                            Selecto::Error->throw(
-                                'action_refused',
-                                $msg,
+                                'cardinality_mismatch',
+                                'action targets did not match visible eligible rows',
                                 {
-                                    action => $plan->action,
-                                    reason => $code,
+                                    action   => $plan->action,
+                                    expected => scalar(@target_tuples),
+                                    matched  => scalar(@$rows),
                                 }
                             );
                         }
-                        return $res;
-                    };
-                    $host_out =
-                      $self->{adapter}->can('dbh') && $self->{adapter}->dbh
-                      ? $self->transaction($run_cb)
-                      : $run_cb->();
-                }
+                        for my $r (@$rows) {
+                            my %h =
+                              map { ( $stored_cols[$_] => $r->[$_] ) }
+                              0 .. $#stored_cols;
+                            my $k = _pk_tuple_key( [ map { $h{$_} } @$pks ] );
+                            $before_by_key{$k} = \%h;
+                        }
+                    }
+
+                    my $res = $cb->(
+                        $self,
+                        {
+                            action  => $plan->action,
+                            kind    => $plan->operation,
+                            inputs  => $plan->inputs,
+                            target  => $plan->target,
+                            scope   => $self->{scope},
+                            context => $self->{context},
+                            ( $plan->v3_host   ? ( host   => $plan->v3_host )   : () ),
+                            ( $plan->v3_events ? ( events => $plan->v3_events ) : () ),
+                        }
+                    );
+                    if (   ref($res) eq 'HASH'
+                        && defined( $res->{refuse} )
+                        && !ref( $res->{refuse} ) )
+                    {
+                        my $code = "$res->{refuse}";
+                        Selecto::Error->throw(
+                            'internal_failure',
+                            "undeclared action refusal $code",
+                            { action => $plan->action, reason => $code }
+                        ) unless exists $refusals->{$code};
+                        my $rdef = $refusals->{$code};
+                        my $msg =
+                            ref($rdef) eq 'HASH' && defined( $rdef->{message} )
+                          ? "$rdef->{message}"
+                          : defined($rdef) && !ref($rdef)
+                          ? "$rdef"
+                          : $code;
+                        Selecto::Error->throw(
+                            'action_refused',
+                            $msg,
+                            {
+                                action => $plan->action,
+                                reason => $code,
+                            }
+                        );
+                    }
+
+                    # Post-execution counts_as verification inside the same transaction
+                    if ( defined($counts_as) && $has_dbh ) {
+                        local $adapter->{_selecto_scopes}  = $self->{scope};
+                        local $adapter->{_selecto_context} = {
+                            %{ $self->{write_context} // {} },
+                            %{ $self->{context}       // {} },
+                            (
+                                map { $_ => $self->{scope}{$_} }
+                                  keys %{ $self->{scope} // {} }
+                            ),
+                        };
+                        my $bare_dom = $domain->with_required_predicate(undef);
+                        if ( $counts_as eq 'delete' ) {
+                            my $pk_pred = _pk_tuple_predicate( $pks, \@target_tuples );
+                            my $q = Selecto::Query->new->select( $pks->[0] )->where($pk_pred);
+                            my $stmt = do {
+                                local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                                $adapter->compile( $bare_dom, $q );
+                            };
+                            my $left = $adapter->execute_query($stmt)->{rows} // [];
+                            Selecto::Error->throw(
+                                'internal_failure',
+                                'host command with counts_as delete left target rows behind',
+                                { action => $plan->action }
+                            ) if @$left;
+                        }
+                        elsif ( $counts_as eq 'update' ) {
+                            my $pk_pred = _pk_tuple_predicate( $pks, \@target_tuples );
+                            my $q_raw = Selecto::Query->new->select(@stored_cols)->where($pk_pred);
+                            my $stmt_raw = do {
+                                local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                                $adapter->compile( $bare_dom, $q_raw );
+                            };
+                            my $after_rows = $adapter->execute_query($stmt_raw)->{rows} // [];
+                            Selecto::Error->throw(
+                                'internal_failure',
+                                'host command with counts_as update lost or moved target rows',
+                                { action => $plan->action }
+                            ) unless scalar(@$after_rows) == scalar(@target_tuples);
+
+                            my $writes_view = $domain->_writes_view // {};
+                            my $transitions = $writes_view->{transitions} // {};
+                            my $fspecs      = $writes_view->{fields}      // {};
+                            require Selecto::Domain::V3::Values;
+                            my %changed_cols;
+
+                            for my $r (@$after_rows) {
+                                my %after =
+                                  map { ( $stored_cols[$_] => $r->[$_] ) }
+                                  0 .. $#stored_cols;
+                                for my $sn ( sort keys %$scopes ) {
+                                    my $scol = $scopes->{$sn};
+                                    my $want = ( $self->{scope} // {} )->{$sn};
+                                    next unless defined $want;
+                                    my $got  = $after{$scol};
+                                    Selecto::Error->throw(
+                                        'internal_failure',
+                                        "host command moved row outside scope $sn",
+                                        { action => $plan->action, scope => $sn }
+                                    ) unless defined($got) && "$got" eq "$want";
+                                }
+                                my $k      = _pk_tuple_key( [ map { $after{$_} } @$pks ] );
+                                my $before = $before_by_key{$k};
+                                Selecto::Error->throw(
+                                    'internal_failure',
+                                    'host command changed target primary key',
+                                    { action => $plan->action }
+                                ) unless ref($before) eq 'HASH';
+
+                                for my $col (@stored_cols) {
+                                    my $kind = $domain->fields->{$col} // 'string';
+                                    my ( $b, $a ) = ( $before->{$col}, $after{$col} );
+                                    my $same =
+                                        ( !defined($b) && !defined($a) ) ? 1
+                                      : ( defined($b) && defined($a)
+                                          && Selecto::Domain::V3::Values::alike( $kind, $b, $a ) )
+                                      ? 1
+                                      : 0;
+                                    next if $same;
+                                    $changed_cols{$col} = 1;
+                                    if ( ref( $fspecs->{$col} ) eq 'HASH'
+                                        && $fspecs->{$col}{required}
+                                        && !defined($a) )
+                                    {
+                                        Selecto::Error->throw(
+                                            'missing_required_write_fields',
+                                            "host command emptied required field $col",
+                                            { fields => [$col] }
+                                        );
+                                    }
+                                    if ( exists $transitions->{$col} ) {
+                                        my $allowed_map = $transitions->{$col};
+                                        my $ok          = 0;
+                                        if ( !defined($b) && defined($a) ) {
+                                            $ok = 1; # actions may set first transition value
+                                        }
+                                        elsif ( defined($b)
+                                            && defined($a)
+                                            && ref($allowed_map) eq 'HASH' )
+                                        {
+                                            for my $fk ( keys %$allowed_map ) {
+                                                my $fv =
+                                                  Selecto::Domain::V3::Values::keyed( $kind, $fk );
+                                                next
+                                                  unless Selecto::Domain::V3::Values::alike(
+                                                    $kind, $fv, $b );
+                                                my $tlist = $allowed_map->{$fk};
+                                                if (
+                                                    ref($tlist) eq 'ARRAY'
+                                                    && grep {
+                                                        Selecto::Domain::V3::Values::alike(
+                                                            $kind, $_, $a )
+                                                    } @$tlist
+                                                  )
+                                                {
+                                                    $ok = 1;
+                                                    last;
+                                                }
+                                            }
+                                        }
+                                        Selecto::Error->throw(
+                                            'invalid_action_transition',
+                                            "host command violated transition on $col",
+                                            { field => $col, from => $b, to => $a }
+                                        ) unless $ok;
+                                    }
+                                }
+                            }
+
+                            if ( $self->_has_v3_required_filters ) {
+                                local $self->{_may_leave} =
+                                  { map { $_ => 1 } @{ $plan->v3_may_leave // [] } }
+                                  if $plan->can('v3_may_leave')
+                                  && ref( $plan->v3_may_leave ) eq 'ARRAY';
+                                my $dummy_cmd = Selecto::Write::Command->new(
+                                    operation   => 'update',
+                                    relation    => $domain->table,
+                                    assignments => \%changed_cols,
+                                );
+                                $self->_enforce_v3_required_filters_post(
+                                    $dummy_cmd, undef, \@target_tuples, undef
+                                );
+                            }
+                        }
+                        elsif ( $counts_as eq 'insert' || $counts_as eq 'upsert' ) {
+                            my @out_tuples;
+                            if ( ref($res) eq 'HASH' ) {
+                                my @raw_list;
+                                if ( ref( $res->{ids} ) eq 'ARRAY' ) {
+                                    @raw_list = @{ $res->{ids} };
+                                }
+                                elsif ( ref( $res->{targets} ) eq 'ARRAY' ) {
+                                    @raw_list = @{ $res->{targets} };
+                                }
+                                elsif ( ref( $res->{rows} ) eq 'ARRAY' ) {
+                                    @raw_list = @{ $res->{rows} };
+                                }
+                                elsif ( ref( $res->{values} ) eq 'HASH' ) {
+                                    @raw_list = ( $res->{values} );
+                                }
+                                for my $it (@raw_list) {
+                                    if ( ref($it) eq 'HASH' ) {
+                                        my @t;
+                                        for my $pk (@$pks) {
+                                            my $v = $it->{$pk};
+                                            if ( !defined($v) ) {
+                                                for my $sn ( keys %$scopes ) {
+                                                    $v = ( $self->{scope} // {} )->{$sn}
+                                                      if $scopes->{$sn} eq $pk;
+                                                }
+                                            }
+                                            push @t, $v if defined $v;
+                                        }
+                                        push @out_tuples, \@t
+                                          if @t == @$pks;
+                                    }
+                                    elsif ( defined($it) && @$pks == 1 ) {
+                                        push @out_tuples, [$it];
+                                    }
+                                }
+                                Selecto::Error->throw(
+                                    'internal_failure',
+                                    "host command with counts_as $counts_as must report written primary keys",
+                                    { action => $plan->action }
+                                ) if !@out_tuples && ( $res->{affected_rows} // 0 ) > 0;
+                            }
+                            if (@out_tuples) {
+                                my $pk_pred = _pk_tuple_predicate( $pks, \@out_tuples );
+                                my $q_raw   = Selecto::Query->new->select(@stored_cols)->where($pk_pred);
+                                my $stmt_raw = do {
+                                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                                    $adapter->compile( $bare_dom, $q_raw );
+                                };
+                                my $rows = $adapter->execute_query($stmt_raw)->{rows} // [];
+                                Selecto::Error->throw(
+                                    'internal_failure',
+                                    "host command with counts_as $counts_as reported missing row",
+                                    { action => $plan->action }
+                                ) unless scalar(@$rows) == scalar(@out_tuples);
+                                for my $r (@$rows) {
+                                    my %after =
+                                      map { ( $stored_cols[$_] => $r->[$_] ) }
+                                      0 .. $#stored_cols;
+                                    for my $sn ( sort keys %$scopes ) {
+                                        my $scol = $scopes->{$sn};
+                                        my $want = ( $self->{scope} // {} )->{$sn};
+                                        next unless defined $want;
+                                        my $got = $after{$scol};
+                                        Selecto::Error->throw(
+                                            'internal_failure',
+                                            "host command wrote row outside scope $sn",
+                                            { action => $plan->action, scope => $sn }
+                                        ) unless defined($got) && "$got" eq "$want";
+                                    }
+                                }
+                                if ( $self->_has_v3_required_filters ) {
+                                    my $q_vis = Selecto::Query->new->select( $pks->[0] )->where($pk_pred);
+                                    my $stmt_vis = do {
+                                        local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                                        $adapter->compile( $domain, $q_vis );
+                                    };
+                                    my $vis = $adapter->execute_query($stmt_vis)->{rows} // [];
+                                    Selecto::Error->throw(
+                                        'write_scope_violation',
+                                        'host command wrote row outside domain required_filters',
+                                        { action => $plan->action }
+                                    ) if scalar(@$vis) < scalar(@out_tuples);
+                                }
+                            }
+                        }
+                    }
+
+                    return $res;
+                };
+                my $host_out =
+                  $self->{adapter}->can('dbh') && $self->{adapter}->dbh
+                  ? $self->transaction($run_cb)
+                  : $run_cb->();
                 return {
                     phase    => 'execute',
                     action   => $plan->action,
@@ -9313,6 +9948,29 @@ sub _validate_values_foreign_keys {
 
 # Every governed field a write predicate reads. Write predicates address the
 # written relation only, so association paths never resolve.
+sub _caller_predicate_fields {
+    my ($command) = @_;
+    return () unless blessed($command) && defined( $command->predicate );
+    my %host_fp;
+    if ( my $guard = $command->query_enforcement ) {
+        if ( my $hp = $guard->host_predicate ) {
+            $host_fp{ Selecto::QueryEnforcement::predicate_fingerprint_value($_) }
+              = 1
+              for Selecto::QueryEnforcement::_conjuncts($hp);
+        }
+    }
+    my @caller_conjuncts = grep {
+        !$_->{_domain_authored}
+          && !(
+            %host_fp
+            && $host_fp{
+                Selecto::QueryEnforcement::predicate_fingerprint_value($_)
+            }
+          )
+    } Selecto::QueryEnforcement::_conjuncts( $command->predicate );
+    return _predicate_fields(@caller_conjuncts);
+}
+
 sub _predicate_fields {
     my %fields;
     my @pending = grep { defined } @_;
@@ -9544,6 +10202,7 @@ sub _validate_graph_node {
         'a graph binding cannot assign a host-bound field' )
       if grep { exists( $host_fields->{ $_->{field} } ) } @$bindings;
     my $prior_v3_defaults = $V3_DEFAULT_FILLS{$command};
+    my $prior_added_req   = $V3_ADDED_REQUIRED{$command};
     $command = _without_governed_metadata($command);
     my $added = $nested_engine->_added_scope($command);
     $command = Selecto::Write::HostFields->apply(
@@ -9745,7 +10404,7 @@ sub _validate_graph_node {
     require Selecto::RowRevision;
     $command =
       Selecto::RowRevision->govern( $command, $nested_domain->_writes_view,
-        $edge->{primary_key} );
+        $edge->{primary_key}, $nested_domain->schema_version );
     $command = $command->with_metadata(
         {
             %{ $command->metadata },

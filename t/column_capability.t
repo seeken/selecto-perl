@@ -367,25 +367,42 @@ subtest 'write returning and write predicates enforce column capabilities' => su
         'write returning explicitly naming capability-gated column refused'
     );
 
+    # Assigning a capability-gated column without its capability is refused
+    # even when capabilities.<cap>.operations lists only ['select'].
+    is(
+        err_code(
+            sub {
+                $eng_none->write->insert
+                  ->assignments( id => 200, customer_id => 1, status => 'open', total => 100, margin => 25 )
+                  ->execute;
+            }
+        ),
+        'hidden_field',
+        'write assigning capability-gated column refused without capability (even with operations: [select])'
+    );
+
     # Default returning => 'all' omits capability-gated columns for caller without capability
-    my $ins_none = $eng_none->write->insert
-      ->assignments( id => 201, customer_id => 1, status => 'open', total => 100, margin => 25, secret_rank => 4 )
+    my $upd_none = $eng_none->write->update
+      ->assignments( status => 'packed' )
+      ->filter( $E->eq( 'id', 100 ) )
+      ->expected_cardinality( [ 'exactly', 1 ] )
       ->execute;
-    my $row_none = $ins_none->values;
+    my $row_none = $upd_none->values;
     ok( exists $row_none->{id} && exists $row_none->{status}, 'returning all includes public columns' );
     ok( !exists $row_none->{margin},      'returning all omits margin without finance_read' );
     ok( !exists $row_none->{secret_rank}, 'returning all omits secret_rank without rank_read' );
+    $dbh->do("UPDATE cc_orders SET status = 'open' WHERE id = 100");
 
     # Caller WITH finance_read gets margin in returning => 'all' and explicit returning
     my $ins_fin = $eng_fin->write->insert
-      ->assignments( id => 202, customer_id => 1, status => 'open', total => 200, margin => 60, secret_rank => 5 )
+      ->assignments( id => 202, customer_id => 1, status => 'open', total => 200, margin => 60 )
       ->execute;
     my $row_fin = $ins_fin->values;
     is( $row_fin->{margin}, 60, 'returning all includes margin with finance_read' );
     ok( !exists $row_fin->{secret_rank}, 'returning all still omits secret_rank without rank_read' );
 
     my $ins_fin_explicit = $eng_fin->write->insert
-      ->assignments( id => 203, customer_id => 1, status => 'open', total => 210, margin => 65, secret_rank => 5 )
+      ->assignments( id => 203, customer_id => 1, status => 'open', total => 210, margin => 65 )
       ->returning( 'id', 'margin' )
       ->execute;
     is( $ins_fin_explicit->values->{margin}, 65, 'explicit returning includes margin with finance_read' );

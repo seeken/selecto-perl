@@ -597,14 +597,30 @@ subtest 'write filter groups, retry_key transactional storage, and host action_r
         'not around in with empty list refused'
     );
 
-    # retry_key refused when unconfigured (no auto-created table!)
+    # retry_key length validation (< 16 chars refused) and unconfigured table -> unsupported_feature
+    my $rk1 = '5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44';
     is(
         err_code {
             $plain_handler->write(
                 $eng,
                 {
                     operation   => 'insert',
-                    retry_key   => 'rk-1',
+                    retry_key   => 'short-key',
+                    assignments => { id => 10, code => 'A-10', status => 'open', amount => 10 },
+                    returning   => ['id'],
+                }
+            );
+        },
+        'invalid_api_write',
+        'retry_key shorter than 16 chars refused with invalid_api_write'
+    );
+    is(
+        err_code {
+            $plain_handler->write(
+                $eng,
+                {
+                    operation   => 'insert',
+                    retry_key   => $rk1,
                     assignments => { id => 10, code => 'A-10', status => 'open', amount => 10 },
                     returning   => ['id'],
                 }
@@ -614,36 +630,77 @@ subtest 'write filter groups, retry_key transactional storage, and host action_r
         'retry_key refused when retry_key_table is unconfigured'
     );
 
-    # retry_key with host-configured table stores in same tx, replays same request, refuses conflict
+    # retry_key with host-configured table: repeated: true, live re-read, actor isolation, retry_key_reused (422)
     my $rk_handler = Selecto::API::EngineHandler->new( retry_key_table => 'host_retry_keys' );
+    my $eng_alice = Selecto::Engine->new(
+        domain  => $dom,
+        adapter => $adapter,
+        scope   => { tenant => 10 },
+        context => { actor => 'alice' },
+    );
+    my $eng_bob = Selecto::Engine->new(
+        domain  => $dom,
+        adapter => $adapter,
+        scope   => { tenant => 10 },
+        context => { actor => 'bob' },
+    );
     my $req = {
         operation   => 'insert',
-        retry_key   => 'rk-1',
+        retry_key   => $rk1,
         assignments => { id => 10, code => 'A-10', status => 'open', amount => 10 },
+        returning   => [ 'id', 'status' ],
+    };
+    my $first = $rk_handler->write( $eng_alice, $req );
+    ok( !$first->{repeated}, 'first write does not set repeated' );
+    $dbh->do("UPDATE orders SET status = 'updated_live' WHERE id = 10");
+    my $again = $rk_handler->write( $eng_alice, $req );
+    ok( $again->{repeated}, 'same retry_key sets repeated => true' );
+    is( $again->{values}{status}, 'updated_live', 'retry_key replay re-reads live row values instead of stale cache' );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM orders WHERE id = 10'), 1, 'row inserted only once' );
+
+    # Different actor (bob) with same retry_key runs his own write (does NOT get alice answer!)
+    my $bob_req = {
+        operation   => 'insert',
+        retry_key   => $rk1,
+        assignments => { id => 11, code => 'A-11', status => 'open', amount => 20 },
         returning   => ['id'],
     };
-    my $first = $rk_handler->write( $eng, $req );
-    my $again = $rk_handler->write( $eng, $req );
-    is_deeply( $again, $first, 'same retry_key replays stored answer without duplicate insert' );
-    is( $dbh->selectrow_array('SELECT COUNT(*) FROM orders WHERE id = 10'), 1, 'row inserted only once' );
+    my $bob_res = $rk_handler->write( $eng_bob, $bob_req );
+    ok( !$bob_res->{repeated}, 'bob using alice retry_key executes his own write' );
+    is( $bob_res->{values}{id}, 11, 'bob gets his own inserted row id' );
+
+    # Alice reusing retry_key with different body -> retry_key_reused (422)
     is(
         err_code {
             $rk_handler->write(
-                $eng,
+                $eng_alice,
                 {
                     operation   => 'insert',
-                    retry_key   => 'rk-1',
-                    assignments => { id => 11, code => 'A-11', status => 'open', amount => 20 },
+                    retry_key   => $rk1,
+                    assignments => { id => 12, code => 'A-12', status => 'open', amount => 30 },
                     returning   => ['id'],
                 }
             );
         },
-        'retry_key_conflict',
-        'same retry_key with different payload refused with retry_key_conflict'
+        'retry_key_reused',
+        'same retry_key with different payload refused with retry_key_reused'
     );
+
+    # API maps retry_key_reused to HTTP 422
+    my $api = Selecto::API->new( domain => $dom );
+    my $rk_http = $api->request(
+        { method => 'POST', path => $api->base_path . '/write', body => {} },
+        { write => sub { [ error => { code => 'retry_key_reused', message => 'reused', details => {} } ] } }
+    );
+    is( $rk_http->{status}, 422, 'retry_key_reused maps to HTTP 422' );
 
     # Host command refusal rolls back DB writes and throws action_refused with domain message
     my $plan = $eng->plan_action( { action => 'reserve', inputs => { qty => 99 } } );
+    is(
+        err_code { $eng->execute_action($plan) },
+        'unsupported_feature',
+        'host action without command_handler refuses with unsupported_feature'
+    );
     eval {
         $eng->execute_action(
             $plan,
@@ -659,7 +716,6 @@ subtest 'write filter groups, retry_key transactional storage, and host action_r
     is( $dbh->selectrow_array('SELECT COUNT(*) FROM orders WHERE id = 99'), 0, 'host refusal rolls back writes in same tx' );
 
     # API surface returns 422 with message + reason for action_refused, and retryable: false for DB-omitted 422
-    my $api = Selecto::API->new( domain => $dom );
     my $ref_resp = $api->request(
         { method => 'POST', path => $api->base_path . '/write', body => {} },
         { write => sub { [ error => { code => 'action_refused', message => $err->message, details => $err->details } ] } }
@@ -685,5 +741,679 @@ subtest 'write filter groups, retry_key transactional storage, and host action_r
     is( $db_omit->{status}, 422, 'DB-omitted write maps to HTTP 422' );
     like( $db_omit->{body}, qr/"retryable":false/, 'proven DB-omitted 422 write includes retryable: false' );
 };
+
+# ---------------------------------------------------------------------------
+# 8. Adversarial review regressions (all 12 Claude SEL-202 findings)
+# ---------------------------------------------------------------------------
+subtest 'adversarial review regressions: upsert RF/transitions, host target/counts_as, Format 1/2 QueryGuard, can_<action> 3VL, site scopes, assoc RF, generated-PK child insert, filter types & hidden write filters' => sub {
+    my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
+    my $adapter = Selecto::SQLite->new( dbh => $dbh );
+
+    # 8a. Upsert required_filters (single & composite PK) + upsert transitions + native hidden/write_only filter refusal + write filter type checks
+    $dbh->do('CREATE TABLE items_rf (tenant_id INTEGER NOT NULL, id INTEGER NOT NULL, code TEXT NOT NULL, live INTEGER NOT NULL, status TEXT, memo TEXT, secret TEXT, pin TEXT, PRIMARY KEY (tenant_id, id), UNIQUE (tenant_id, code))');
+    $dbh->do("INSERT INTO items_rf VALUES (1, 1, 'HIDDEN', 0, 'open', 'top-secret-memo', 's1', '1234')");
+    $dbh->do("INSERT INTO items_rf VALUES (1, 2, 'SHOWN', 1, 'closed', 'visible-memo', 's2', '5678')");
+
+    my $dom_rf = Selecto::Domain->parse(
+        {
+            schema_version => 3,
+            name           => 'items_rf',
+            required_filters => [ [ 'eq', 'live', 1 ] ],
+            source         => {
+                source_table => 'items_rf',
+                primary_key  => [ 'tenant_id', 'id' ],
+                rows         => { tenant => 'tenant_id' },
+                columns      => {
+                    tenant_id => { type => 'bigint' },
+                    id        => { type => 'bigint', write => ['insert'] },
+                    code      => { type => 'string', write => ['insert'] },
+                    live      => { type => 'integer', write => [ 'insert', 'update' ] },
+                    status    => {
+                        type        => 'string',
+                        write       => [ 'insert', 'update' ],
+                        transitions => { open => ['closed'], closed => [] },
+                    },
+                    memo   => { type => 'string', write => [ 'insert', 'update' ] },
+                    secret => { type => 'string', hidden => $T },
+                    pin    => { type => 'string', write => [ 'insert', 'update' ], write_only => $T },
+                },
+            },
+            writes => {
+                insert => { returning => 'all' },
+                update => { returning => 'all' },
+                upsert => { conflict_targets => [ ['code'], [ 'tenant_id', 'code' ] ], returning => 'all' },
+            },
+        }
+    );
+    my $eng_rf = Selecto::Engine->new( domain => $dom_rf, adapter => $adapter, scope => { tenant => 1 } );
+    my $h_rf   = Selecto::API::EngineHandler->new;
+
+    # Upsert cannot touch/revive hidden row OR leak its memo on composite PK!
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_rf,
+                {
+                    operation       => 'upsert',
+                    conflict_target => ['code'],
+                    assignments     => { id => 99, code => 'HIDDEN', live => 1, status => 'open' },
+                    returning       => ['memo'],
+                }
+            );
+        },
+        'database_unique_violation',
+        'composite-PK upsert refuses hidden conflicting row with database_unique_violation (no memo leak)'
+    );
+    is( $dbh->selectrow_array("SELECT live FROM items_rf WHERE code = 'HIDDEN'"), 0, 'hidden row unchanged after refused upsert' );
+
+    # Upsert cannot insert a new hidden row (even without returning!)
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_rf,
+                {
+                    operation       => 'upsert',
+                    conflict_target => ['code'],
+                    assignments     => { id => 3, code => 'NEW-HIDDEN', live => 0, status => 'open' },
+                }
+            );
+        },
+        'write_scope_violation',
+        'composite-PK upsert refuses inserting new row outside required_filters without returning'
+    );
+    is( $dbh->selectrow_array("SELECT COUNT(*) FROM items_rf WHERE code = 'NEW-HIDDEN'"), 0, 'new hidden row rolled back' );
+
+    # Upsert cannot move a shown row out of required_filters
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_rf,
+                {
+                    operation       => 'upsert',
+                    conflict_target => ['code'],
+                    assignments     => { id => 2, code => 'SHOWN', live => 0, status => 'closed' },
+                }
+            );
+        },
+        'write_scope_violation',
+        'composite-PK upsert refuses moving shown row out of required_filters'
+    );
+    is( $dbh->selectrow_array("SELECT live FROM items_rf WHERE code = 'SHOWN'"), 1, 'shown row stayed live=1' );
+
+    # Upsert enforces transitions (closed -> open refused!)
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_rf,
+                {
+                    operation       => 'upsert',
+                    conflict_target => ['code'],
+                    assignments     => { id => 2, code => 'SHOWN', live => 1, status => 'open' },
+                }
+            );
+        },
+        'invalid_action_transition',
+        'upsert enforces transitions (closed -> open refused)'
+    );
+    is( $dbh->selectrow_array("SELECT status FROM items_rf WHERE code = 'SHOWN'"), 'closed', 'status stayed closed' );
+
+    # Native write refuses filtering by hidden or write_only column
+    is(
+        err_code {
+            my $cmd = $eng_rf->write_command(
+                operation   => 'update',
+                assignments => { memo => 'x' },
+                predicate   => $E->eq( 'secret', 's2' ),
+            );
+            $eng_rf->execute_write($cmd);
+        },
+        'hidden_field',
+        'native write refuses filter on hidden column'
+    );
+    is(
+        err_code {
+            my $cmd = $eng_rf->write_command(
+                operation   => 'update',
+                assignments => { memo => 'x' },
+                predicate   => $E->eq( 'pin', '5678' ),
+            );
+            $eng_rf->execute_write($cmd);
+        },
+        'hidden_field',
+        'native write refuses filter on write_only column'
+    );
+
+    # Write filter type validation (starts_with on bigint, between text on bigint)
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_rf,
+                {
+                    operation   => 'update',
+                    assignments => { memo => 'x' },
+                    filters     => [ { field => 'id', op => 'starts_with', value => '2' } ],
+                }
+            );
+        },
+        'invalid_api_write',
+        'write filter refuses starts_with on bigint'
+    );
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_rf,
+                {
+                    operation   => 'update',
+                    assignments => { memo => 'x' },
+                    filters     => [ { field => 'id', op => 'between', value => 'abc', end => 5 } ],
+                }
+            );
+        },
+        'invalid_api_write',
+        'write filter refuses text bound in between on bigint'
+    );
+
+    # 8b. command_handler & event_handler enforce target/tenant/site/if/required_filters/counts_as
+    $dbh->do('CREATE TABLE jobs (id INTEGER PRIMARY KEY, tenant_id INTEGER, site_id INTEGER, live INTEGER, status TEXT, hold TEXT)');
+    $dbh->do("INSERT INTO jobs VALUES (1, 1, 1, 1, 'open', NULL), (2, 2, 1, 1, 'open', 'ok'), (3, 1, 2, 1, 'open', 'ok'), (4, 1, 1, 0, 'open', 'ok'), (5, 1, 1, 1, 'closed', 'ok'), (6, 1, 1, 1, 'open', 'x'), (7, 1, 1, 1, 'open', 'ok')");
+
+    my $dom_jobs = Selecto::Domain->parse(
+        {
+            schema_version   => 3,
+            name             => 'jobs',
+            required_filters => [ [ 'eq', 'live', 1 ] ],
+            source           => {
+                source_table => 'jobs',
+                primary_key  => 'id',
+                rows         => { tenant => 'tenant_id', site => 'site_id' },
+                columns      => {
+                    id        => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    site_id   => { type => 'integer' },
+                    live      => { type => 'integer' },
+                    status    => { type => 'string', transitions => { open => ['closed'], closed => [] } },
+                    hold      => { type => 'string' },
+                },
+            },
+            actions => {
+                run_job => {
+                    targets => { max => 1 },
+                    if      => [ [ 'eq', 'status', 'open' ], [ 'not', [ 'eq', 'hold', 'x' ] ] ],
+                    host    => { command => 'jobs.run', counts_as => 'update' },
+                },
+            },
+        }
+    );
+    my $called = 0;
+    my $eng_jobs = Selecto::Engine->new(
+        domain          => $dom_jobs,
+        adapter         => $adapter,
+        scope           => { tenant => 1, site => 1 },
+        command_handler => sub { $called++; return { ok => 1 } },
+    );
+
+    # can_run_job 3VL NULL check: row 1 has hold = NULL -> NOT(NULL = 'x') is UNKNOWN -> FALSE (0)!
+    my $can_rows = $eng_jobs->all( $eng_jobs->query->select( 'id', 'can_run_job' )->order_by('id') )->{rows};
+    my %can_map  = map { ( $_->[0] => ( $_->[1] ? 1 : 0 ) ) } @$can_rows;
+    is( $can_map{1}, 0, 'can_<action> is 0 (false) for NOT(hold = x) when hold IS NULL (3VL)' );
+    is( $can_map{6}, 0, 'can_<action> is 0 when hold = x' );
+    is( $can_map{7}, 1, 'can_<action> is 1 when status=open and hold=ok' );
+
+    for my $bad (
+        [ 2,   'other tenant' ],
+        [ 3,   'other site' ],
+        [ 4,   'outside required_filters' ],
+        [ 5,   'failing if (closed)' ],
+        [ 1,   'failing if (NULL under NOT)' ],
+        [ 999, 'non-existent target' ],
+      )
+    {
+        my ( $tid, $label ) = @$bad;
+        $called = 0;
+        my $p = $eng_jobs->plan_action( { action => 'run_job', target => $tid } );
+        is( err_code { $eng_jobs->execute_action($p) }, 'cardinality_mismatch', "host command refuses $label" );
+        is( $called, 0, "command_handler NOT invoked for $label" );
+    }
+
+    # counts_as update post-check rolls back if handler moves row outside required_filters
+    my $p_ok = $eng_jobs->plan_action( { action => 'run_job', target => 7 } );
+    is(
+        err_code {
+            $eng_jobs->execute_action(
+                $p_ok,
+                command_handler => sub {
+                    $dbh->do('UPDATE jobs SET live = 0 WHERE id = 7');
+                    return { ok => 1 };
+                },
+            );
+        },
+        'write_scope_violation',
+        'counts_as update rolls back when handler moves row outside required_filters'
+    );
+    is( $dbh->selectrow_array('SELECT live FROM jobs WHERE id = 7'), 1, 'rolled back live=1' );
+
+    # 8c. Format 1/2 QueryGuard backwards compatibility
+    require Selecto::Domain::Publication;
+    my $dom_v1 = Selecto::Domain::Publication->parse(
+        {
+            schema_version => 2,
+            name           => 'legacy_orders',
+            source         => {
+                source_table => 'leg_orders',
+                primary_key  => 'id',
+                columns      => {
+                    id    => { type => 'integer' },
+                    label => { type => 'string', sortable => $F },
+                },
+                associations => {
+                    lines => {
+                        queryable => 'lines',
+                        field     => 'lines',
+                        owner_key => 'id',
+                        related_key => 'order_id',
+                    },
+                },
+            },
+            schemas => {
+                lines => {
+                    source_table => 'leg_lines',
+                    primary_key  => 'id',
+                    columns      => {
+                        id       => { type => 'integer' },
+                        order_id => { type => 'integer' },
+                        qty      => { type => 'integer', selectable => $F, filterable => $F, sortable => $F },
+                        note     => { type => 'string' },
+                    },
+                },
+            },
+            joins => {
+                lines => { type => 'left' },
+            },
+        }
+    );
+    $dbh->do('CREATE TABLE leg_orders (id INTEGER PRIMARY KEY, label TEXT)');
+    $dbh->do('CREATE TABLE leg_lines (id INTEGER PRIMARY KEY, order_id INTEGER, qty INTEGER, note TEXT)');
+    $dbh->do("INSERT INTO leg_orders VALUES (1, 'L1')");
+    $dbh->do("INSERT INTO leg_lines VALUES (10, 1, 5, 'n')");
+    my $eng_v1 = Selecto::Engine->new( domain => $dom_v1, adapter => $adapter );
+    my $q_v1 = $eng_v1->query
+      ->select( 'id', $E->related_collection( 'lines', ['qty'], filters => [ [ 'qty', 5 ] ], order_by => [ [ 'qty', 'asc' ] ] ) )
+      ->order_by( $E->coalesce( $E->field('label'), $E->literal('') ) );
+    is( err_code { $eng_v1->all($q_v1) }, 'ok', 'Format 1/2 domain keeps backwards-compatible related_collection & order_by(coalesce)' );
+
+    # 8d. tenants: "all" + secondary scope site:1 in related_collection & association_aggregate + assoc required_filters
+    $dbh->do('CREATE TABLE sites_orders (id INTEGER PRIMARY KEY, tenant_id INTEGER, site_id INTEGER)');
+    $dbh->do('CREATE TABLE sites_lines (id INTEGER PRIMARY KEY, tenant_id INTEGER, site_id INTEGER, order_id INTEGER, amt INTEGER, active INTEGER)');
+    $dbh->do('INSERT INTO sites_orders VALUES (1, 10, 1)');
+    $dbh->do('INSERT INTO sites_lines VALUES (1, 10, 1, 1, 1, 1), (2, 10, 2, 1, 10, 1), (3, 10, 1, 1, 100, 0)');
+
+    my $dom_sites = Selecto::Domain->parse(
+        {
+            schema_version   => 3,
+            name             => 'sites_orders',
+            tenants          => 'all',
+            required_filters => [ [ 'eq', 'lines.active', 1 ] ],
+            source           => {
+                source_table => 'sites_orders',
+                primary_key  => 'id',
+                rows         => { tenant => 'tenant_id', site => 'site_id' },
+                columns      => {
+                    id        => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    site_id   => { type => 'integer' },
+                    line_sum  => {
+                        type     => 'integer',
+                        computed => { kind => 'association_aggregate', association => 'lines', function => 'sum', field => 'amt' },
+                    },
+                },
+                associations => {
+                    lines => {
+                        to          => 'lines',
+                        on          => { id => 'order_id' },
+                        join        => 'left',
+                        cardinality => 'many',
+                    },
+                },
+            },
+            schemas => {
+                lines => {
+                    source_table => 'sites_lines',
+                    primary_key  => 'id',
+                    rows         => { tenant => 'tenant_id', site => 'site_id' },
+                    columns      => {
+                        id        => { type => 'integer' },
+                        tenant_id => { type => 'integer' },
+                        site_id   => { type => 'integer' },
+                        order_id  => { type => 'integer' },
+                        amt       => { type => 'integer' },
+                        active    => { type => 'integer' },
+                    },
+                },
+            },
+        }
+    );
+    my $eng_sites = Selecto::Engine->new( domain => $dom_sites, adapter => $adapter, scope => { site => 1 } );
+    my $sres = $eng_sites->all(
+        $eng_sites->query->select( 'id', 'line_sum', $E->related_collection( 'lines', ['amt'] ) )
+    )->{rows};
+    is( $sres->[0][1], 1, 'association_aggregate under tenants:all + site:1 + assoc required_filter returns sum=1 (not 11 or 101)' );
+    my $col_items = ref( $sres->[0][2] ) eq 'ARRAY' ? $sres->[0][2] : JSON::PP::decode_json( $sres->[0][2] );
+    is_deeply( $col_items, [ { amt => 1 } ], 'related_collection under tenants:all + site:1 + assoc required_filter excludes site 2 and active=0' );
+
+    # 8e. Generated-PK insert with child rows (rows below) enforces post-write required_filters and rolls back both!
+    $dbh->do('CREATE TABLE gen_parents (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER, live INTEGER)');
+    $dbh->do('CREATE TABLE gen_children (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, label TEXT)');
+    my $dom_gen = Selecto::Domain->parse(
+        {
+            schema_version   => 3,
+            name             => 'gen_parents',
+            required_filters => [ [ 'eq', 'live', 1 ], [ 'exists', 'children', [ 'eq', 'label', 'kept' ] ] ],
+            source           => {
+                source_table => 'gen_parents',
+                primary_key  => 'id',
+                rows         => { tenant => 'tenant_id' },
+                columns      => {
+                    id        => { type => 'integer' },
+                    tenant_id => { type => 'integer' },
+                    live      => { type => 'integer', write => ['insert'] },
+                },
+                associations => {
+                    children => {
+                        to          => 'children',
+                        on          => { id => 'parent_id' },
+                        join        => 'left',
+                        cardinality => 'many',
+                        owned       => $T,
+                        write       => ['insert'],
+                        max_items   => 10,
+                    },
+                },
+            },
+            schemas => {
+                children => {
+                    source_table => 'gen_children',
+                    primary_key  => 'id',
+                    rows         => 'owned',
+                    columns      => {
+                        id        => { type => 'integer' },
+                        parent_id => { type => 'integer' },
+                        label     => { type => 'string', write => ['insert'] },
+                    },
+                },
+            },
+            writes => { insert => {} },
+        }
+    );
+    my $eng_gen = Selecto::Engine->new( domain => $dom_gen, adapter => $adapter, scope => { tenant => 1 } );
+    like(
+        err_code {
+            $h_rf->write(
+                $eng_gen,
+                {
+                    operation   => 'insert',
+                    assignments => { live => 0, children => [ { label => 'kept' } ] },
+                }
+            );
+        },
+        qr/\A(?:query_rule_violation|write_scope_violation)\z/,
+        'generated-PK insert with child rows violating root required_filters refused'
+    );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_parents'),  0, 'parent row rolled back (root RF)' );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_children'), 0, 'child row rolled back (root RF)' );
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_gen,
+                {
+                    operation   => 'insert',
+                    assignments => { live => 1, children => [ { label => 'orphan' } ] },
+                }
+            );
+        },
+        'write_scope_violation',
+        'generated-PK insert with child rows violating exists required_filters refused post-write'
+    );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_parents'),  0, 'parent row rolled back (exists RF)' );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_children'), 0, 'child row rolled back (exists RF)' );
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_gen,
+                {
+                    operation   => 'insert',
+                    assignments => { live => 1, children => [ { label => 'kept' } ] },
+                }
+            );
+        },
+        'ok',
+        'generated-PK insert with child rows satisfying required_filters succeeds'
+    );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_parents'),  1, 'valid parent row committed' );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_children'), 1, 'valid child row committed' );
+};
+
+# ---------------------------------------------------------------------------
+# 9. Live PostgreSQL adversarial suite (when SELECTO_PERL_TEST_POSTGRES_URL set)
+# ---------------------------------------------------------------------------
+if ( $ENV{SELECTO_PERL_TEST_POSTGRES_URL} ) {
+    subtest 'live PostgreSQL: upsert required_filters, concurrent retry_key race, FOR UPDATE host action & generated-PK child insert' => sub {
+        require Selecto::PostgreSQL;
+        require IO::Pipe;
+        my $url = $ENV{SELECTO_PERL_TEST_POSTGRES_URL};
+        my $connect_pg = sub {
+            my $u = $url;
+            $u =~ s{\Apostgres(?:ql)?://}{} or die "bad pg url";
+            my ( $auth, $rest ) = split( /\@/, $u, 2 );
+            my ( $user, $pass ) = split( /:/, $auth // '', 2 );
+            my ( $hp,   $db )   = split( m{/}, $rest // '', 2 );
+            $db =~ s/\?.*// if defined $db;
+            my ( $host, $port ) = split( /:/, $hp // '127.0.0.1', 2 );
+            $port ||= 5432;
+            my $dsn = "dbi:Pg:dbname=$db;host=$host;port=$port";
+            return DBI->connect( $dsn, $user, $pass, { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
+        };
+
+        my $dbh = $connect_pg->();
+        my $schema = 'sel202_pg_' . $$ . '_' . int( rand(100000) );
+        $dbh->do("CREATE SCHEMA $schema");
+        $dbh->do("SET search_path TO $schema");
+        my $cleanup = sub {
+            eval { $dbh->do("DROP SCHEMA IF EXISTS $schema CASCADE") };
+        };
+        my $adapter = Selecto::PostgreSQL->new( dbh => $dbh );
+        my $h       = Selecto::API::EngineHandler->new( retry_key_table => 'selecto_retry_keys' );
+
+        # 9a. Composite-PK upsert with required_filters + transitions on PG
+        $dbh->do("CREATE TABLE $schema.pg_items (tenant_id INT NOT NULL, id INT NOT NULL, code TEXT NOT NULL, live INT NOT NULL, status TEXT, memo TEXT, PRIMARY KEY (tenant_id, id), UNIQUE (tenant_id, code))");
+        $dbh->do("INSERT INTO $schema.pg_items VALUES (1, 1, 'HIDDEN', 0, 'open', 'secret-pg-memo'), (1, 2, 'SHOWN', 1, 'closed', 'ok-memo')");
+        my $dom_pg = Selecto::Domain->parse(
+            {
+                schema_version   => 3,
+                name             => 'pg_items',
+                required_filters => [ [ 'eq', 'live', 1 ] ],
+                source           => {
+                    source_table => 'pg_items',
+                    primary_key  => [ 'tenant_id', 'id' ],
+                    rows         => { tenant => 'tenant_id' },
+                    columns      => {
+                        tenant_id => { type => 'integer' },
+                        id        => { type => 'integer', write => ['insert'] },
+                        code      => { type => 'string',  write => ['insert'] },
+                        live      => { type => 'integer', write => [ 'insert', 'update' ] },
+                        status    => { type => 'string',  write => [ 'insert', 'update' ], transitions => { open => ['closed'], closed => [] } },
+                        memo      => { type => 'string',  write => [ 'insert', 'update' ] },
+                    },
+                },
+                writes => {
+                    insert => { returning => 'all' },
+                    update => { returning => 'all' },
+                    upsert => { conflict_targets => [ ['code'] ], returning => 'all' },
+                },
+            }
+        );
+        my $eng_pg = Selecto::Engine->new( domain => $dom_pg, adapter => $adapter, scope => { tenant => 1 }, context => { actor => 'alice' } );
+        is(
+            err_code {
+                $h->write( $eng_pg, { operation => 'upsert', conflict_target => ['code'], assignments => { id => 99, code => 'HIDDEN', live => 1, status => 'open' }, returning => ['memo'] } );
+            },
+            'database_unique_violation',
+            'PG composite-PK upsert refuses hidden conflicting row without memo leak'
+        );
+        is( $dbh->selectrow_array("SELECT live FROM $schema.pg_items WHERE code = 'HIDDEN'"), 0, 'PG hidden row unchanged' );
+        is(
+            err_code {
+                $h->write( $eng_pg, { operation => 'upsert', conflict_target => ['code'], assignments => { id => 3, code => 'NEW-H', live => 0, status => 'open' } } );
+            },
+            'write_scope_violation',
+            'PG composite-PK upsert refuses new row outside required_filters without returning'
+        );
+        is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_items WHERE code = 'NEW-H'"), 0, 'PG new hidden row rolled back' );
+        is(
+            err_code {
+                $h->write( $eng_pg, { operation => 'upsert', conflict_target => ['code'], assignments => { id => 2, code => 'SHOWN', live => 1, status => 'open' } } );
+            },
+            'invalid_action_transition',
+            'PG upsert enforces transitions (closed -> open refused)'
+        );
+
+        # 9b. Concurrent 2-process retry_key race on PG (pg_advisory_xact_lock serialization!)
+        $dbh->do("CREATE TABLE $schema.selecto_retry_keys (scope_key TEXT NOT NULL, retry_key TEXT NOT NULL, request_hash TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY (scope_key, retry_key))");
+        $dbh->do("CREATE TABLE $schema.pg_rk_items (id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, tenant_id INT NOT NULL, note TEXT NOT NULL)");
+        my $dom_rk = Selecto::Domain->parse(
+            {
+                schema_version => 3,
+                name           => 'pg_rk_items',
+                source         => {
+                    source_table => 'pg_rk_items',
+                    primary_key  => 'id',
+                    rows         => { tenant => 'tenant_id' },
+                    columns      => {
+                        id        => { type => 'integer' },
+                        tenant_id => { type => 'integer' },
+                        note      => { type => 'string', write => ['insert'] },
+                    },
+                },
+                writes => { insert => { returning => [ 'id', 'note' ] } },
+            }
+        );
+
+        my $rk_val = 'pg-concurrent-retry-key-0001';
+        my @pipes;
+        my @pids;
+        my $go_pipe = IO::Pipe->new;
+        for my $worker ( 1, 2 ) {
+            my $out = IO::Pipe->new;
+            my $pid = fork();
+            die "fork failed: $!" unless defined $pid;
+            if ( $pid == 0 ) {
+                $dbh->{InactiveDestroy} = 1;
+                $out->writer;
+                $go_pipe->reader;
+                my $c_dbh = $connect_pg->();
+                $c_dbh->do("SET search_path TO $schema");
+                my $c_ad  = Selecto::PostgreSQL->new( dbh => $c_dbh );
+                my $c_eng = Selecto::Engine->new(
+                    domain  => $dom_rk,
+                    adapter => $c_ad,
+                    scope   => { tenant => 1 },
+                    context => { actor => 'alice' },
+                );
+                my $c_h = Selecto::API::EngineHandler->new( retry_key_table => 'selecto_retry_keys' );
+                # Wait for parent go signal so both hit PG simultaneously
+                my $sig = <$go_pipe>;
+                my $res = eval {
+                    $c_h->write(
+                        $c_eng,
+                        {
+                            operation   => 'insert',
+                            retry_key   => $rk_val,
+                            assignments => { note => 'race-once' },
+                            returning   => [ 'id', 'note' ],
+                        }
+                    );
+                };
+                my $err = $@;
+                my $payload = $err
+                  ? { error => ( blessed($err) && $err->can('code') ? $err->code : "$err" ), msg => "$err" }
+                  : { ok => 1, repeated => ( $res->{repeated} ? 1 : 0 ), id => $res->{values}{id} };
+                print $out Cpanel::JSON::XS->new->encode($payload) . "\n";
+                $c_dbh->disconnect;
+                exit 0;
+            }
+            $out->reader;
+            push @pipes, $out;
+            push @pids,  $pid;
+        }
+        $go_pipe->writer;
+        print $go_pipe "GO\nGO\n";
+        close $go_pipe;
+
+        my @results;
+        for my $i ( 0 .. $#pipes ) {
+            my $line = readline( $pipes[$i] );
+            close $pipes[$i];
+            waitpid( $pids[$i], 0 );
+            push @results, Cpanel::JSON::XS->new->decode($line);
+        }
+        is( scalar( grep { $_->{ok} } @results ), 2, 'PG concurrent retry_key: both workers succeed with zero raw unique violations' )
+          or diag( Cpanel::JSON::XS->new->encode( \@results ) );
+        is( scalar( grep { $_->{repeated} } @results ), 1, 'PG concurrent retry_key: exactly one worker got repeated=true' );
+        is( $results[0]{id}, $results[1]{id}, 'PG concurrent retry_key: both workers got the same created row id' );
+        is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_rk_items"), 1, 'PG concurrent retry_key: exactly 1 row inserted (no duplicate!)' );
+
+        # Actor isolation on PG: bob using same retry_key inserts his own row!
+        my $eng_bob = Selecto::Engine->new( domain => $dom_rk, adapter => $adapter, scope => { tenant => 1 }, context => { actor => 'bob' } );
+        my $bob_res = $h->write(
+            $eng_bob,
+            { operation => 'insert', retry_key => $rk_val, assignments => { note => 'race-once' }, returning => [ 'id', 'note' ] }
+        );
+        ok( !$bob_res->{repeated}, 'PG retry_key: bob is isolated from alice and executes his own write' );
+        is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_rk_items"), 2, 'PG retry_key: bob inserted second row' );
+
+        # 9c. Generated-PK insert with child rows violating exists required_filters on PG
+        $dbh->do("CREATE TABLE $schema.pg_gp (id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, tenant_id INT NOT NULL, live INT NOT NULL)");
+        $dbh->do("CREATE TABLE $schema.pg_gc (id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, parent_id INT NOT NULL REFERENCES $schema.pg_gp(id), label TEXT NOT NULL)");
+        my $dom_pgp = Selecto::Domain->parse(
+            {
+                schema_version   => 3,
+                name             => 'pg_gp',
+                required_filters => [ [ 'eq', 'live', 1 ], [ 'exists', 'children', [ 'eq', 'label', 'kept' ] ] ],
+                source           => {
+                    source_table => 'pg_gp',
+                    primary_key  => 'id',
+                    rows         => { tenant => 'tenant_id' },
+                    columns      => {
+                        id        => { type => 'integer' },
+                        tenant_id => { type => 'integer' },
+                        live      => { type => 'integer', write => ['insert'] },
+                    },
+                    associations => {
+                        children => { to => 'children', on => { id => 'parent_id' }, join => 'left', cardinality => 'many', owned => $T, write => ['insert'], max_items => 10 },
+                    },
+                },
+                schemas => {
+                    children => {
+                        source_table => 'pg_gc',
+                        primary_key  => 'id',
+                        rows         => 'owned',
+                        columns      => { id => { type => 'integer' }, parent_id => { type => 'integer' }, label => { type => 'string', write => ['insert'] } },
+                    },
+                },
+                writes => { insert => {} },
+            }
+        );
+        my $eng_pgp = Selecto::Engine->new( domain => $dom_pgp, adapter => $adapter, scope => { tenant => 1 } );
+        is(
+            err_code { $h->write( $eng_pgp, { operation => 'insert', assignments => { live => 1, children => [ { label => 'orphan' } ] } } ) },
+            'write_scope_violation',
+            'PG generated-PK child insert violating exists required_filters refused'
+        );
+        is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_gp"), 0, 'PG parent rolled back' );
+        is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_gc"), 0, 'PG child rolled back' );
+
+        $cleanup->();
+        $dbh->disconnect;
+    };
+}
 
 done_testing;

@@ -276,6 +276,13 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     $zero->('INPUT-only routing cannot erase unsupported required upsert predicate', 'query_enforcement_unsupported_operation', sub {
         $restricted->execute_write(upsert(4, 'mixed', target => ['id','tenant_id']));
     });
+    my $filtered = copy($raw); $filtered->{required_filters} = [['eq', 'allowed', 1]];
+    my $rf_engine = $engine->($filtered, {tenant_id => 7});
+    my $rf_before = $snapshot->();
+    my $rf_seen   = $observe->(sub { $rf_engine->execute_write(upsert(4, 'mixed', target => ['id','tenant_id'])) });
+    ok($rf_seen->{code} eq 'write_scope_violation' || $rf_seen->{code} eq 'database_unique_violation',
+        "declared required_filters refuses upsert that violates filter ($rf_seen->{code})");
+    is_deeply($snapshot->(), $rf_before, 'declared required_filters upsert refusal leaves all rows unchanged');
     my $compiled = Selecto::Write::Operation->new($raw)->upsert({id => 1, name => 'mixed'})
         ->conflict_target(['id','tenant_id'])->compile(context => {tenant_id => 7})->{command};
     my $accepted = $observe->(sub { $e->execute_write($compiled) });

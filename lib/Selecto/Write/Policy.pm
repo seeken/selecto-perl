@@ -564,10 +564,12 @@ sub _apply {
                 && _true( $field_spec->{write_once} )
                 && !_has_write_once_guard( $command->predicate, $field ) )
             {
+                my $guard = Selecto::Expression->is_null($field);
+                $guard->{_domain_authored} = 1;
                 $command = $command->_with(
                     predicate => Selecto::QueryEnforcement::combine(
                         $command->predicate,
-                        Selecto::Expression->is_null($field)
+                        $guard
                     )
                 );
             }

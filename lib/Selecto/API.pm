@@ -592,8 +592,8 @@ sub error_status ( $code, $details = undef ) {
       && ref($details) eq 'HASH'
       && !ref( $details->{issue} )
       && ( $details->{issue} // '' ) eq 'nested_delta_op_not_allowed';
-    return 409
-      if defined($code) && !ref($code) && $code eq 'retry_key_conflict';
+    return 422
+      if defined($code) && !ref($code) && $code eq 'retry_key_reused';
     return 412 if defined($code) && !ref($code) && $code eq 'stale_revision';
     return 428
       if defined($code) && !ref($code) && $code eq 'row_revision_required';

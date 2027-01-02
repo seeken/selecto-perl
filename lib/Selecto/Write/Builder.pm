@@ -190,18 +190,15 @@ sub filter {
           && @{ $v3_doc->{required_filters} };
         my $raw_f  = $evidence->{filters} // [];
         my $host_f = $evidence->{host}    // [];
-        my @kept;
+        my $predicate;
         for my $i ( 0 .. $#$raw_f ) {
-            next
-              if $v3_only_rf
-              && $host_f->[$i]
-              && !Selecto::Write::QueryEnforcement::_is_simple_root_filter(
-                $raw_f->[$i], \%stored );
-            push @kept, $raw_f->[$i];
+            next if $host_f->[$i];
+            my $expr = Selecto::Write::QueryEnforcement::_filters(
+                [ $raw_f->[$i] ], \%fields );
+            $predicate = Selecto::QueryEnforcement::combine( $predicate, $expr );
         }
-        my $predicate =
-          Selecto::Write::QueryEnforcement::_filters( \@kept, \%fields );
-        $s->{predicates} = [ @{ $s->{predicates} // [] }, $predicate ];
+        $s->{predicates} = [ @{ $s->{predicates} // [] }, $predicate ]
+          if defined $predicate;
         return $self;
     }
     return $self->filters( [@args] );
