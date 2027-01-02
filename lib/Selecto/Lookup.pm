@@ -434,7 +434,7 @@ sub execute {
             push @params, _scope_val( $one_caller, $sc );
             push @where,
               $adapter->_qualified( $alias, $scol ) . ' = '
-              . $adapter->placeholder( scalar @params );
+              . _marker( $adapter, \@params );
         }
     }
 
@@ -460,7 +460,7 @@ sub execute {
             push @params, '%' . $esc . '%';
             push @or_terms,
               $adapter->_like_sql( $col_sql,
-                $adapter->placeholder( scalar @params ), 1 );
+                _marker( $adapter, \@params ), 1 );
         }
         push @where, '(' . join( ' OR ', @or_terms ) . ')';
     }
@@ -470,7 +470,7 @@ sub execute {
         my @markers;
         for my $k (@req_keys) {
             push @params,  $k;
-            push @markers, $adapter->placeholder( scalar @params );
+            push @markers, _marker( $adapter, \@params );
         }
         push @where,
           $adapter->_in_list_sql( $adapter->_qualified( $alias, $key_col ),
@@ -521,7 +521,13 @@ sub execute {
     $sql .= ' ORDER BY ' . join( ', ', @order_sql ) if @order_sql;
     $sql .= " LIMIT $fetch_limit";
 
-    my $fetched  = $dbh->selectall_arrayref( $sql, {}, @params );
+    ( $sql, @params ) = _place_values( $adapter, $sql, \@params );
+
+    # The adapter sends the values as for a query: SQLite compares a computed
+    # column with a number, and never finds it equal to text.
+    my $sth = $dbh->prepare($sql);
+    $adapter->_execute_statement( $sth, \@params );
+    my $fetched  = $sth->fetchall_arrayref;
     my $has_more = ( @$fetched > $most ) ? JSON::PP::true : JSON::PP::false;
     splice @$fetched, $most if @$fetched > $most;
 
@@ -1847,7 +1853,38 @@ sub _bind_scalar {
     else {
         push @$params, $val;
     }
-    return $adapter->placeholder( scalar @$params );
+    return _marker( $adapter, $params );
+}
+
+# What stands for the last value of @$params. An adapter that numbers its
+# placeholders ("$1") says which value it means. With a plain "?" the order of
+# the text decides, and only the finished text has it: the conditions of a
+# second join are compiled after those of WHERE, and stand before them. Until
+# then a marker stands for the value, and _place_values puts the "?".
+sub _marker {
+    my ( $adapter, $params ) = @_;
+    my $placeholder = $adapter->placeholder( scalar @$params );
+    return $placeholder eq '?' ? "\x01$#{$params}\x01" : $placeholder;
+}
+
+# The finished SQL as the database takes it, and its values in that order.
+sub _place_values {
+    my ( $adapter, $sql, $params ) = @_;
+    return ( $sql, @$params ) if $adapter->placeholder(1) ne '?';
+    my @placed;
+    $sql =~ s{("[^"]*"|`[^`]*`|\x01(?:([0-9]+)\x01)?)}{
+        my ( $part, $number ) = ( $1, $2 );
+        if ( defined($number) && $number < @$params ) {
+            push @placed, $params->[$number];
+            $part = '?';
+        }
+        elsif ( index( $part, "\x01" ) >= 0 ) {
+            Selecto::Error->throw( 'invalid_query',
+                'statement has an unknown value or a control character' );
+        }
+        $part;
+    }gex;
+    return ( $sql, @placed );
 }
 
 sub _truth_sql {

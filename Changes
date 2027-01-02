@@ -1,6 +1,14 @@
 Revision history for Selecto
 
 Unreleased
+    - Security: Selecto::Lookup gives each value at its own place in the SQL on
+      databases with plain "?" (SQLite, MySQL, MariaDB). Before, a condition
+      that follows two associations, or one on a computed column, was compared
+      with the wrong values, or the lookup failed with a wrong number of them.
+      The choices could be wrong or empty. Every row offered was the caller's
+      own. PostgreSQL and DuckDB were not affected.
+    - Fixed: on SQLite a lookup found nothing if a condition compared a
+      computed column with true or false. It sends its values as a query does.
     - PostgreSQL reads "one row for each owner" (a to-one association to a
       derived table with per, order_by and limit 1) with a lateral join that
       finds the row of each owner, instead of a window over the whole table.
