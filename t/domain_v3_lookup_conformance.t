@@ -141,6 +141,20 @@ for my $case ( @{ $cases_doc->{cases} } ) {
     }
 }
 
+subtest 'a host condition does not stand in for a missing area scope' => sub {
+    my $expr = 'Selecto::Expression';
+    my $bound = $domain->with_required_predicate(
+        $expr->any($expr->eq('van_id', 1), $expr->eq('id', 1)));
+    my $ask = {format => 'selecto.lookup', format_version => 1, for => {column => 'van_id'}};
+    my $eng = Selecto::Engine->new(domain => $bound, adapter => $adapter, scope => {tenant => 7});
+    eval { Selecto::Lookup->execute($eng, $ask) };
+    my $err = $@;
+    is $err->code, 'missing_tenant_scope', 'tenant alone leaves the searched table area unbound';
+    eval { Selecto::Lookup->execute($eng->with_scope(area => 9), $ask) };
+    $err = $@;
+    is $err->code, 'operation_forbidden', 'even with both scopes the mixed condition must be enforced';
+};
+
 # Verify Selecto::Lookup->describe for lookup.domain and caller isolation
 {
     my $office = $callers->{office};

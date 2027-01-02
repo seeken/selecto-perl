@@ -68,6 +68,52 @@ sub _same_table {
     return lc($a) eq lc($b) ? 1 : 0;
 }
 
+# with_required_predicate is a host restriction, separate from the
+# document's required_filters. Keep its boolean tree intact and submit it
+# to the same admission and SQL paths as the caller's warrant. A conjunct
+# solely about another table has no effect on this lookup (remote-lookup-v1,
+# "By filters"). If one conjunct mixes the two, the lookup must be refused.
+sub _host_filter {
+    my ($expr) = @_;
+    _forbidden() unless blessed($expr) && $expr->isa('Selecto::Expression');
+    my ( $op, $args ) = ( $expr->kind, $expr->arguments );
+    if ( $op eq 'and' || $op eq 'or' ) {
+        _forbidden() unless @{ $args->[0] };
+        return [ $op, [ map { _host_filter($_) } @{ $args->[0] } ] ];
+    }
+    return [ $op, _host_filter( $args->[0] ) ] if $op eq 'not';
+    _forbidden() unless $op =~ /\A(?:eq|ne|gt|gte|lt|lte|in|not_in|is_null|not_null)\z/
+      && $args->[0]->kind eq 'field';
+    my $path = $args->[0]->arguments->[0];
+    return [ $op, $path ] if $op eq 'is_null' || $op eq 'not_null';
+    if ( $op eq 'in' || $op eq 'not_in' ) {
+        _forbidden() unless ref( $args->[1] ) eq 'ARRAY' && @{ $args->[1] };
+        _forbidden() if grep { !defined($_) || ref($_) && !Selecto::Domain::V3::Decode::is_bool($_) } @{ $args->[1] };
+        return [ $op, $path, $args->[1] ];
+    }
+    _forbidden() unless $args->[1]->kind eq 'literal';
+    my $value = $args->[1]->arguments->[0];
+    _forbidden() if !defined($value) || ref($value) && !Selecto::Domain::V3::Decode::is_bool($value);
+    return [ $op, $path, $value ];
+}
+
+# Both Domain->new(required_predicate => ...) and the immutable domain
+# builder set this marker. A document's own required_filters are handled
+# separately below, including any applicable may_leave rules.
+sub _has_host_filter {
+    my ($domain) = @_;
+    return $domain && $domain->{_host_required_predicate} && defined $domain->required_predicate;
+}
+
+sub _with_host_filter {
+    my ( $domain, $caller ) = @_;
+    return unless _has_host_filter($domain);
+    $caller->{filters} = [
+        @{ $caller->{filters} // [] },
+        _host_filter( $domain->required_predicate )
+    ];
+}
+
 # Execute a remote_lookup.v1 request against a Selecto::Engine (real DB SQL)
 #
 #   my $data = Selecto::Lookup->execute($engine, $request,
@@ -179,7 +225,7 @@ sub execute {
 
     # 5. Resolve target table, guarding paths, and all filter limits
     my ( $target_id, $by_paths, $limits ) =
-      _resolve_target( $d, $v3, $ask, $caller, $place );
+      _resolve_target( $d, $v3, $ask, $caller, $place, $domain );
 
     my $tbl    = $d->{tables}{$target_id};
     my $lookup = ref( $tbl->{lookup} ) eq 'HASH' ? $tbl->{lookup} : undef;
@@ -252,6 +298,7 @@ sub execute {
             $other_dom = Selecto::Domain->parse( $other->{raw} );
         }
 
+        _with_host_filter( $other_dom, $there_caller );
         push @both_callers, $there_caller;
         push @max_bounds,   $there_caller->{max_rows};
         $tbl        = $other_source;
@@ -608,6 +655,9 @@ sub Selecto::Lookup::Describer::describe {
         ),
     };
 
+    if ( _has_host_filter($domain) ) {
+        return undef unless eval { _with_host_filter( $domain, $caller ); 1 };
+    }
     my $with = ref( $caller_opts{with} ) eq 'HASH' ? $caller_opts{with} : {};
     my $ask  = { for => $for, ( %$with ? ( with => $with ) : () ) };
 
@@ -717,6 +767,8 @@ sub Selecto::Lookup::Describer::describe {
               && $allowed_col->($key_col);
 
             my $there_caller = _normalize_other_caller($raw_other_caller);
+            my $registered = $self->{others}{objects}{$other_name};
+            next unless eval { _with_host_filter( $registered, $there_caller ); 1 };
             my $other_source = $other->{tables}{source};
             my $other_lookup =
               ref( $other_source->{lookup} ) eq 'HASH'
@@ -791,11 +843,11 @@ sub Selecto::Lookup::Describer::_other_domains {
         || ( refaddr( $kept->{domains} ) // 0 ) != ( refaddr($domains) // 0 )
         || ( refaddr( $kept->{others} )  // 0 ) != ( refaddr($others)  // 0 ) )
     {
-        my ($known) =
+        my ( $known, $objects ) =
           _index_other_domains( $self->{state}, $self->{domain}, $domains,
             $others );
         $kept = $self->{others} =
-          { domains => $domains, others => $others, known => $known };
+          { domains => $domains, others => $others, known => $known, objects => $objects };
     }
     return $kept->{known};
 }
@@ -1419,7 +1471,7 @@ sub _resolve_column_place {
 }
 
 sub _resolve_target {
-    my ( $d, $v3, $ask, $caller, $p ) = @_;
+    my ( $d, $v3, $ask, $caller, $p, $domain ) = @_;
     my $with   = ref( $ask->{with} ) eq 'HASH' ? $ask->{with} : {};
     my $target = '';
     my @all_ways;
@@ -1627,6 +1679,16 @@ sub _resolve_target {
         my ( $way, $fits ) = _alone( $d, $f, \@all_ways );
         push @limits, { filter => $f, way => $way }
           if $fits && !$d->_lifted( $f, $leaves, $sets );
+    }
+
+    # A domain-level host predicate cannot supply a missing scope.
+    # Require the searched table's scopes before translating this filter.
+    if ( _has_host_filter($domain) ) {
+        for my $scope ( sort keys %{ $d->_scopes($target) } ) {
+            _refuse( 403, 'missing_tenant_scope', 'scope is required' )
+              unless defined _scope_val( $caller, $scope );
+        }
+        _with_host_filter( $domain, $caller );
     }
 
     # Caller warrant filters (no may_leave lifts them!)
