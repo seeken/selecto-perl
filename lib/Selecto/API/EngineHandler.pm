@@ -306,6 +306,27 @@ sub write ( $self, $engine, $body, $params = {} ) {
             }
         }
 
+        my $pre_update_pks;
+        if (   defined($retry_key)
+            && !$graph
+            && $command->operation eq 'update'
+            && defined( $command->predicate ) )
+        {
+            my $pks = $eng->domain->primary_keys;
+            if ( ref($pks) eq 'ARRAY' && @$pks ) {
+                my $pred = Selecto::QueryEnforcement::combine(
+                    $command->predicate,
+                    $command->scope_predicate,
+                );
+                my $q = Selecto::Query->new->select(@$pks)->where($pred);
+                my $rows = eval {
+                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
+                    $eng->all($q)->{rows};
+                };
+                $pre_update_pks = $rows if ref($rows) eq 'ARRAY' && @$rows;
+            }
+        }
+
         my $result;
         my $ok = eval {
             $result =
@@ -320,8 +341,12 @@ sub write ( $self, $engine, $body, $params = {} ) {
           unless $ok;
 
         my $row_pks =
-          defined($retry_key)
-          ? _retry_key_pks_from_result( $eng, $graph ? $command->nodes->[0]{command} : $command, $result, $body )
+            defined($retry_key)
+          ? (
+                $pre_update_pks
+                ? $pre_update_pks
+                : _retry_key_pks_from_result( $eng, $graph ? $command->nodes->[0]{command} : $command, $result, $body )
+            )
           : [];
 
         if ( @injected_pks && $result && $result->can('values') ) {
@@ -461,7 +486,7 @@ sub _write_with_retry_key ( $self, $engine, $body, $params, $retry_key, $execute
                                 for my $pk (@$pks) {
                                     $q = $q->order_by( $pk, 'asc' );
                                 }
-                                my $res = eval { $engine->all($q) };
+                                my $res = $engine->all($q);
                                 if ( ref($res) eq 'HASH' && ref( $res->{rows} ) eq 'ARRAY' ) {
                                     for my $r ( @{ $res->{rows} } ) {
                                         my %h = map { ( $ret_cols->[$_] => $r->[$_] ) } 0 .. $#$ret_cols;
@@ -3078,7 +3103,7 @@ sub _assert_write_filter_value_type ( $raw, $col_type, $field ) {
             { field => $field }
         );
     }
-    if ( $t eq 'string' || $t eq 'text' ) {
+    if ( $t eq 'string' || $t eq 'text' || $t eq 'citext' ) {
         Selecto::Error->throw(
             'invalid_api_write',
             "filter value for $t field $field must be a string",
@@ -3147,11 +3172,16 @@ sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
     my $operand = Selecto::Expression->field($field);
 
     if ( $operator =~ /\A(?:starts_with|ends_with|text_contains)(?:_ci)?\z/ ) {
+        my $is_text_type =
+          $col_type =~ /\A(?:string|text|citext)\z/
+          || ( !$is_v3
+            && $col_type =~
+            /\A(?:varchar|char|character(?:\s+varying)?)(?:\s*\(\d+\))?\z/ );
         Selecto::Error->throw(
             'invalid_api_write',
             "$operator is only valid on text fields",
             { field => $field, op => $operator }
-        ) unless $col_type =~ /\A(?:string|text)\z/;
+        ) unless $is_text_type;
     }
     if ( $operator =~ /\A(?:gt|gte|lt|lte|between)\z/ ) {
         Selecto::Error->throw(
@@ -3786,9 +3816,11 @@ sub _query_filter_expression ( $self, $filter, $operator, $definition,
     $operand )
 {
     if ( $operator =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        my $qtype = lc( $definition->{type} // '' );
         Selecto::Error->throw( 'invalid_api_query',
             "$operator requires a text field" )
-          unless ( $definition->{type} // '' ) =~ /\A(?:string|text)\z/;
+          unless $qtype =~
+          /\A(?:string|text|citext|varchar|char|character(?:\s+varying)?)(?:\s*\(\d+\))?\z/;
         return Selecto::Expression->can($operator)->(
             'Selecto::Expression', $operand,
             _literal_value( $filter->{value}, 'text filter value' ),

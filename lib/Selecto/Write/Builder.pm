@@ -178,16 +178,6 @@ sub filter {
             $args[0] );
         my $domain = $s->{engine}->domain;
         my %fields = map { $_ => 1 } keys %{ $domain->fields };
-        my %stored = map { $_ => 1 } grep {
-            my $m = $domain->_field_metadata_view($_);
-            !( ref($m) eq 'HASH' && ref( $m->{computed} ) eq 'HASH' )
-        } keys %fields;
-        my $v3_doc = $domain->can('as_document') ? $domain->as_document : undef;
-        my $v3_only_rf =
-             !$domain->{_host_required_predicate}
-          && ref($v3_doc) eq 'HASH'
-          && ref( $v3_doc->{required_filters} ) eq 'ARRAY'
-          && @{ $v3_doc->{required_filters} };
         my $raw_f  = $evidence->{filters} // [];
         my $host_f = $evidence->{host}    // [];
         my $predicate;

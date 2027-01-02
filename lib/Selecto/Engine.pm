@@ -8732,6 +8732,139 @@ sub _execute_action {
     );
 }
 
+sub _v3_values_match {
+    my ( $kind, $left, $right ) = @_;
+    return 1 if !defined($left) && !defined($right);
+    return 0 unless defined($left) && defined($right);
+    my $k = lc( $kind // 'string' );
+    require Selecto::Domain::V3::Values;
+    return 1 if Selecto::Domain::V3::Values::alike( $k, $left, $right );
+    if ( $k eq 'uuid' || $k eq 'citext' ) {
+        return !ref($left) && !ref($right) && lc("$left") eq lc("$right") ? 1 : 0;
+    }
+    if ( $k eq 'integer' || $k eq 'bigint' ) {
+        if (   !ref($left)
+            && !ref($right)
+            && "$left" =~ /\A-?(?:0|[1-9][0-9]*)\z/
+            && "$right" =~ /\A-?(?:0|[1-9][0-9]*)\z/ )
+        {
+            return "$left" eq "$right" ? 1 : 0;
+        }
+    }
+    if ( $k eq 'boolean' ) {
+        my $b = sub {
+            my ($v) = @_;
+            return ${$v} ? 1 : 0 if JSON::PP::is_bool($v);
+            return ( "$v" eq '0' || lc("$v") eq 'f' || lc("$v") eq 'false' || !length("$v") ) ? 0 : 1;
+        };
+        return $b->($left) == $b->($right) ? 1 : 0;
+    }
+    return !ref($left) && !ref($right) && "$left" eq "$right" ? 1 : 0;
+}
+
+sub _verify_v3_host_row_rules_and_refs {
+    my ( $self, $domain, $adapter, $plan, $counts_as, $after, $changed ) = @_;
+    return unless ref($after) eq 'HASH' && ref($changed) eq 'HASH' && %$changed;
+
+    # 1. Enforce Data Rules on every column set/changed by the host command.
+    if ( my $rules = $domain->rules ) {
+        my $fields = $domain->fields // {};
+        my $coerce = sub {
+            my ( $col, $v ) = @_;
+            return unless defined $v;
+            my $t = lc( $fields->{$col} // 'string' );
+            if ( $t eq 'boolean' ) {
+                return JSON::PP::is_bool($v)
+                  ? $v
+                  : ( ( "$v" eq '0' || lc("$v") eq 'f' || lc("$v") eq 'false' || !length("$v") )
+                    ? JSON::PP::false
+                    : JSON::PP::true );
+            }
+            if ( ( $t eq 'integer' || $t eq 'bigint' )
+                && !ref($v)
+                && "$v" =~ /\A-?(?:0|[1-9][0-9]*)\z/
+                && length("$v") <= 15 )
+            {
+                return 0 + $v;
+            }
+            if ( $t eq 'float'
+                && !ref($v)
+                && "$v" =~ /\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/ )
+            {
+                return 0 + $v;
+            }
+            return $v;
+        };
+        my %cand =
+          map { ( $_ => scalar( $coerce->( $_, $after->{$_} ) ) ) } keys %$after;
+        my %chg_vals =
+          map { ( $_ => scalar( $coerce->( $_, $changed->{$_} ) ) ) }
+          keys %$changed;
+        my %written_set = map { ( $_ => 1 ) } keys %$changed;
+
+        require Selecto::WriteRules;
+        if ( @{ $rules->applicable_paths( 'input', $counts_as ) } ) {
+            Selecto::WriteRules->evaluate(
+                $rules, 'input', $counts_as, \%chg_vals,
+                domain => $domain,
+            );
+        }
+        for my $stage (qw(candidate transaction)) {
+            next
+              unless @{
+                $rules->applicable_paths( $stage, $counts_as, undef,
+                    \%written_set )
+              };
+            Selecto::WriteRules->evaluate(
+                $rules, $stage, $counts_as, \%cand,
+                domain                    => $domain,
+                authoritative_transaction => 1,
+                written_fields            => \%written_set,
+            );
+        }
+    }
+
+    # 2. Enforce refers_to foreign-key & scope guards on set/changed columns.
+    my $fk_op  = $counts_as eq 'upsert' ? 'update' : $counts_as;
+    my $fk_cmd = Selecto::Write::Command->new(
+        operation   => $fk_op,
+        relation    => $domain->table,
+        assignments => { %$changed },
+    );
+    my $fk_req = eval { $self->required_write_guard($fk_op) };
+    my $guards = _foreign_key_guards(
+        _domain_references($domain),
+        $fk_cmd,
+        $self->_reference_tenant_sets(
+            $self->_trusted_tenant_sets($fk_req), $fk_req
+        ),
+        $self->_reference_limit($fk_req),
+        engine_scopes => $self->{scope},
+    );
+    if ( ref($guards) eq 'ARRAY' && @$guards ) {
+        my @params;
+        my $guard_sql = $adapter->_compile_foreign_key_guards(
+            $fk_cmd->with_foreign_key_guards($guards), \@params );
+        if ( defined $guard_sql ) {
+            my $held;
+            my $ok = eval {
+                ($held) = $adapter->dbh->selectrow_array(
+                    "SELECT CASE WHEN $guard_sql THEN 1 ELSE 0 END",
+                    {}, @params
+                );
+                1;
+            };
+            die $adapter->normalize_error($@) unless $ok;
+            Selecto::Error->throw(
+                'database_foreign_key_violation',
+                'host command wrote a reference outside caller scope',
+                { action => $plan->action }
+            ) unless $held;
+        }
+    }
+    return;
+}
+
 sub _execute_checked_action {
     my ( $self, $plan, $decision, $confirmed, %options ) = @_;
     return Selecto::DataRules->_with_proof_budget(
@@ -8880,7 +9013,9 @@ sub _execute_checked_action {
                         };
                         if ( $adapter->name eq 'postgresql' ) {
                             $stmt = Selecto::Statement->new(
-                                sql          => $stmt->sql . ' FOR UPDATE',
+                                sql => $stmt->sql
+                                  . ' FOR UPDATE OF '
+                                  . $adapter->_sql_name('s0'),
                                 params       => $stmt->params,
                                 columns      => $stmt->columns,
                                 adapter_name => $stmt->adapter_name,
@@ -9002,11 +9137,13 @@ sub _execute_checked_action {
                                     my $want = ( $self->{scope} // {} )->{$sn};
                                     next unless defined $want;
                                     my $got  = $after{$scol};
+                                    my $skind = $domain->fields->{$scol} // 'string';
                                     Selecto::Error->throw(
                                         'internal_failure',
                                         "host command moved row outside scope $sn",
                                         { action => $plan->action, scope => $sn }
-                                    ) unless defined($got) && "$got" eq "$want";
+                                    ) unless defined($got)
+                                      && _v3_values_match( $skind, $got, $want );
                                 }
                                 my $k      = _pk_tuple_key( [ map { $after{$_} } @$pks ] );
                                 my $before = $before_by_key{$k};
@@ -9016,17 +9153,14 @@ sub _execute_checked_action {
                                     { action => $plan->action }
                                 ) unless ref($before) eq 'HASH';
 
+                                my %row_changed;
                                 for my $col (@stored_cols) {
                                     my $kind = $domain->fields->{$col} // 'string';
                                     my ( $b, $a ) = ( $before->{$col}, $after{$col} );
-                                    my $same =
-                                        ( !defined($b) && !defined($a) ) ? 1
-                                      : ( defined($b) && defined($a)
-                                          && Selecto::Domain::V3::Values::alike( $kind, $b, $a ) )
-                                      ? 1
-                                      : 0;
+                                    my $same = _v3_values_match( $kind, $b, $a );
                                     next if $same;
                                     $changed_cols{$col} = 1;
+                                    $row_changed{$col}  = $a;
                                     if ( ref( $fspecs->{$col} ) eq 'HASH'
                                         && $fspecs->{$col}{required}
                                         && !defined($a) )
@@ -9074,6 +9208,10 @@ sub _execute_checked_action {
                                         ) unless $ok;
                                     }
                                 }
+                                $self->_verify_v3_host_row_rules_and_refs(
+                                    $domain, $adapter, $plan, 'update',
+                                    \%after, \%row_changed
+                                ) if keys %row_changed;
                             }
 
                             if ( $self->_has_v3_required_filters ) {
@@ -9092,47 +9230,79 @@ sub _execute_checked_action {
                             }
                         }
                         elsif ( $counts_as eq 'insert' || $counts_as eq 'upsert' ) {
-                            my @out_tuples;
-                            if ( ref($res) eq 'HASH' ) {
-                                my @raw_list;
-                                if ( ref( $res->{ids} ) eq 'ARRAY' ) {
-                                    @raw_list = @{ $res->{ids} };
-                                }
-                                elsif ( ref( $res->{targets} ) eq 'ARRAY' ) {
-                                    @raw_list = @{ $res->{targets} };
-                                }
-                                elsif ( ref( $res->{rows} ) eq 'ARRAY' ) {
-                                    @raw_list = @{ $res->{rows} };
-                                }
-                                elsif ( ref( $res->{values} ) eq 'HASH' ) {
-                                    @raw_list = ( $res->{values} );
-                                }
-                                for my $it (@raw_list) {
-                                    if ( ref($it) eq 'HASH' ) {
-                                        my @t;
-                                        for my $pk (@$pks) {
-                                            my $v = $it->{$pk};
-                                            if ( !defined($v) ) {
-                                                for my $sn ( keys %$scopes ) {
-                                                    $v = ( $self->{scope} // {} )->{$sn}
-                                                      if $scopes->{$sn} eq $pk;
-                                                }
-                                            }
-                                            push @t, $v if defined $v;
-                                        }
-                                        push @out_tuples, \@t
-                                          if @t == @$pks;
-                                    }
-                                    elsif ( defined($it) && @$pks == 1 ) {
-                                        push @out_tuples, [$it];
-                                    }
-                                }
+                            Selecto::Error->throw(
+                                'internal_failure',
+                                "host command with counts_as $counts_as must return a hash with rows/keys",
+                                { action => $plan->action }
+                            ) unless ref($res) eq 'HASH';
+
+                            my $raw_list;
+                            my $has_explicit_list = 0;
+                            for my $k (qw(rows keys ids targets)) {
+                                next unless exists $res->{$k};
                                 Selecto::Error->throw(
                                     'internal_failure',
-                                    "host command with counts_as $counts_as must report written primary keys",
+                                    "host command with counts_as $counts_as must return an array for $k",
                                     { action => $plan->action }
-                                ) if !@out_tuples && ( $res->{affected_rows} // 0 ) > 0;
+                                ) unless ref( $res->{$k} ) eq 'ARRAY';
+                                $raw_list          = $res->{$k};
+                                $has_explicit_list = 1;
+                                last;
                             }
+                            if ( !$has_explicit_list && exists $res->{values} ) {
+                                Selecto::Error->throw(
+                                    'internal_failure',
+                                    "host command with counts_as $counts_as must return a hash for values",
+                                    { action => $plan->action }
+                                ) unless ref( $res->{values} ) eq 'HASH';
+                                $raw_list          = [ $res->{values} ];
+                                $has_explicit_list = 1;
+                            }
+                            Selecto::Error->throw(
+                                'internal_failure',
+                                "host command with counts_as $counts_as must report written rows or keys",
+                                { action => $plan->action }
+                            ) unless $has_explicit_list;
+
+                            my @out_tuples;
+                            for my $it (@$raw_list) {
+                                if ( ref($it) eq 'HASH' ) {
+                                    my @t;
+                                    for my $pk (@$pks) {
+                                        my $v = $it->{$pk};
+                                        if ( !defined($v) ) {
+                                            for my $sn ( keys %$scopes ) {
+                                                $v = ( $self->{scope} // {} )->{$sn}
+                                                  if $scopes->{$sn} eq $pk;
+                                            }
+                                        }
+                                        Selecto::Error->throw(
+                                            'internal_failure',
+                                            "host command with counts_as $counts_as returned incomplete primary key ($pk)",
+                                            { action => $plan->action, field => $pk }
+                                        ) unless defined($v)
+                                          && ( !ref($v) || JSON::PP::is_bool($v) );
+                                        push @t, $v;
+                                    }
+                                    push @out_tuples, \@t;
+                                }
+                                elsif ( defined($it) && !ref($it) && @$pks == 1 ) {
+                                    push @out_tuples, [$it];
+                                }
+                                else {
+                                    Selecto::Error->throw(
+                                        'internal_failure',
+                                        "host command with counts_as $counts_as returned invalid primary key entry",
+                                        { action => $plan->action }
+                                    );
+                                }
+                            }
+                            Selecto::Error->throw(
+                                'internal_failure',
+                                "host command with counts_as $counts_as reported affected_rows without keys",
+                                { action => $plan->action }
+                            ) if !@out_tuples && ( $res->{affected_rows} // 0 ) > 0;
+
                             if (@out_tuples) {
                                 my $pk_pred = _pk_tuple_predicate( $pks, \@out_tuples );
                                 my $q_raw   = Selecto::Query->new->select(@stored_cols)->where($pk_pred);
@@ -9146,6 +9316,9 @@ sub _execute_checked_action {
                                     "host command with counts_as $counts_as reported missing row",
                                     { action => $plan->action }
                                 ) unless scalar(@$rows) == scalar(@out_tuples);
+                                my $writes_view = $domain->_writes_view // {};
+                                my $fspecs      = $writes_view->{fields} // {};
+                                require Selecto::Domain::V3::Values;
                                 for my $r (@$rows) {
                                     my %after =
                                       map { ( $stored_cols[$_] => $r->[$_] ) }
@@ -9154,13 +9327,31 @@ sub _execute_checked_action {
                                         my $scol = $scopes->{$sn};
                                         my $want = ( $self->{scope} // {} )->{$sn};
                                         next unless defined $want;
-                                        my $got = $after{$scol};
+                                        my $got   = $after{$scol};
+                                        my $skind = $domain->fields->{$scol} // 'string';
                                         Selecto::Error->throw(
                                             'internal_failure',
                                             "host command wrote row outside scope $sn",
                                             { action => $plan->action, scope => $sn }
-                                        ) unless defined($got) && "$got" eq "$want";
+                                        ) unless defined($got)
+                                          && _v3_values_match( $skind, $got, $want );
                                     }
+                                    for my $col (@stored_cols) {
+                                        if ( ref( $fspecs->{$col} ) eq 'HASH'
+                                            && $fspecs->{$col}{required}
+                                            && !defined( $after{$col} ) )
+                                        {
+                                            Selecto::Error->throw(
+                                                'missing_required_write_fields',
+                                                "host command left required field $col null",
+                                                { fields => [$col] }
+                                            );
+                                        }
+                                    }
+                                    $self->_verify_v3_host_row_rules_and_refs(
+                                        $domain, $adapter, $plan, $counts_as,
+                                        \%after, \%after
+                                    );
                                 }
                                 if ( $self->_has_v3_required_filters ) {
                                     my $q_vis = Selecto::Query->new->select( $pks->[0] )->where($pk_pred);
@@ -10202,7 +10393,6 @@ sub _validate_graph_node {
         'a graph binding cannot assign a host-bound field' )
       if grep { exists( $host_fields->{ $_->{field} } ) } @$bindings;
     my $prior_v3_defaults = $V3_DEFAULT_FILLS{$command};
-    my $prior_added_req   = $V3_ADDED_REQUIRED{$command};
     $command = _without_governed_metadata($command);
     my $added = $nested_engine->_added_scope($command);
     $command = Selecto::Write::HostFields->apply(

@@ -1190,6 +1190,272 @@ subtest 'adversarial review regressions: upsert RF/transitions, host target/coun
     );
     is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_parents'),  1, 'valid parent row committed' );
     is( $dbh->selectrow_array('SELECT COUNT(*) FROM gen_children'), 1, 'valid child row committed' );
+
+    # 8f. Re-review findings: host counts_as insert/upsert key list, post-host rules & refers_to,
+    #     citext/varchar write filters, retry_key update filter-change replay & error propagation,
+    #     and can_<action> 3VL NULL for starts_with / between / col-to-col eq.
+    $dbh->do('CREATE TABLE hc_customers (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, name TEXT)');
+    $dbh->do("INSERT INTO hc_customers VALUES (1, 1, 'T1 Cust'), (2, 2, 'T2 Cust')");
+    $dbh->do('CREATE TABLE hc_orders (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, customer_id INTEGER, qty INTEGER, lim INTEGER, code TEXT, st TEXT)');
+    $dbh->do("INSERT INTO hc_orders VALUES (1, 1, 1, 10, NULL, NULL, 'open'), (2, 1, 1, NULL, 5, 'ab', 'open'), (3, 1, 1, 5, 5, 'ab', 'open')");
+
+    my $dom_hc = Selecto::Domain->parse(
+        {
+            schema_version => 3,
+            name           => 'hc_orders',
+            source         => {
+                source_table => 'hc_orders',
+                primary_key  => 'id',
+                rows         => { tenant => 'tenant_id' },
+                columns      => {
+                    id          => { type => 'integer', write => ['insert'] },
+                    tenant_id   => { type => 'integer' },
+                    customer_id => { type => 'integer', write => [ 'insert', 'update' ], refers_to => 'customers' },
+                    qty         => {
+                        type  => 'integer',
+                        write => [ 'insert', 'update' ],
+                        rules => [ { when => { not_null => $T }, between => { min => 1, max => 100 }, message => 'qty 1..100' } ],
+                    },
+                    lim  => { type => 'integer', write => [ 'insert', 'update' ] },
+                    code => { type => 'citext',  write => [ 'insert', 'update' ] },
+                    st   => { type => 'string',  write => [ 'insert', 'update' ] },
+                },
+            },
+            schemas => {
+                customers => {
+                    source_table => 'hc_customers',
+                    primary_key  => 'id',
+                    rows         => { tenant => 'tenant_id' },
+                    columns      => {
+                        id        => { type => 'integer' },
+                        tenant_id => { type => 'integer' },
+                        name      => { type => 'string' },
+                    },
+                },
+            },
+            writes => {
+                update => { returning => [ 'code', 'st' ] },
+            },
+            actions => {
+                make_order => {
+                    host => { command => 'orders.make', counts_as => 'insert' },
+                },
+                upsert_order => {
+                    host => { command => 'orders.upsert', counts_as => 'upsert' },
+                },
+                edit_order => {
+                    targets => { max => 1 },
+                    host    => { command => 'orders.edit', counts_as => 'update' },
+                },
+                act_starts  => { targets => { max => 1 }, if => [ [ 'starts_with', 'code', 'a' ] ], update => { st => 'done' } },
+                act_between => { targets => { max => 1 }, if => [ [ 'between', 'qty', 1, 20 ] ],   update => { st => 'done' } },
+                act_colcmp  => { targets => { max => 1 }, if => [ [ 'eq', 'qty', [ 'field', 'lim' ] ] ], update => { st => 'done' } },
+            },
+        }
+    );
+    my $eng_hc = Selecto::Engine->new( domain => $dom_hc, adapter => $adapter, scope => { tenant => 1 }, context => { actor => 'alice' } );
+
+    # 8f-1. Host counts_as insert/upsert MUST explicitly report complete PKs
+    for my $bad_ret (
+        [ 'undef',             sub { undef } ],
+        [ 'empty hash {}',     sub { +{} } ],
+        [ 'incomplete PK row', sub { +{ rows => [ { st => 'open' } ] } } ],
+      )
+    {
+        my ( $lbl, $ret_fn ) = @$bad_ret;
+        for my $aname (qw(make_order upsert_order)) {
+            my $p = $eng_hc->plan_action( { action => $aname } );
+            is(
+                err_code {
+                    $eng_hc->execute_action(
+                        $p,
+                        command_handler => sub {
+                            $dbh->do("INSERT INTO hc_orders VALUES (99, 2, 2, 5, 5, 'x', 'open')");
+                            return $ret_fn->();
+                        },
+                    );
+                },
+                'internal_failure',
+                "host $aname returning $lbl refused with internal_failure"
+            );
+            is( $dbh->selectrow_array('SELECT COUNT(*) FROM hc_orders WHERE id = 99'), 0, "host $aname rolled back t2 row on $lbl" );
+        }
+    }
+    # Explicit empty list [] is allowed for insert/upsert when 0 rows written
+    is(
+        err_code {
+            $eng_hc->execute_action(
+                $eng_hc->plan_action( { action => 'make_order' } ),
+                command_handler => sub { return { rows => [] } },
+            );
+        },
+        'ok',
+        'host counts_as insert with explicit empty rows:[] succeeds'
+    );
+
+    # 8f-2. Post-host-command column rules (qty=-3) and refers_to (t2 customer_id=2)
+    is(
+        err_code {
+            $eng_hc->execute_action(
+                $eng_hc->plan_action( { action => 'make_order' } ),
+                command_handler => sub {
+                    $dbh->do("INSERT INTO hc_orders VALUES (91, 1, 1, -3, 5, 'x', 'open')");
+                    return { rows => [ { id => 91 } ] };
+                },
+            );
+        },
+        'data_rule_failed',
+        'host counts_as insert refuses column rule violation (qty=-3)'
+    );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM hc_orders WHERE id = 91'), 0, 'rolled back qty=-3 insert' );
+
+    is(
+        err_code {
+            $eng_hc->execute_action(
+                $eng_hc->plan_action( { action => 'make_order' } ),
+                command_handler => sub {
+                    $dbh->do("INSERT INTO hc_orders VALUES (92, 1, 2, 5, 5, 'x', 'open')");
+                    return { rows => [ { id => 92 } ] };
+                },
+            );
+        },
+        'database_foreign_key_violation',
+        'host counts_as insert refuses cross-tenant refers_to (customer_id=2 of t2)'
+    );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM hc_orders WHERE id = 92'), 0, 'rolled back cross-tenant insert' );
+
+    is(
+        err_code {
+            $eng_hc->execute_action(
+                $eng_hc->plan_action( { action => 'edit_order', target => 1 } ),
+                command_handler => sub {
+                    $dbh->do('UPDATE hc_orders SET qty = -3 WHERE id = 1');
+                    return { ok => 1 };
+                },
+            );
+        },
+        'data_rule_failed',
+        'host counts_as update refuses column rule violation (qty=-3)'
+    );
+    is( $dbh->selectrow_array('SELECT qty FROM hc_orders WHERE id = 1'), 10, 'rolled back qty=-3 update' );
+
+    is(
+        err_code {
+            $eng_hc->execute_action(
+                $eng_hc->plan_action( { action => 'edit_order', target => 1 } ),
+                command_handler => sub {
+                    $dbh->do('UPDATE hc_orders SET customer_id = 2 WHERE id = 1');
+                    return { ok => 1 };
+                },
+            );
+        },
+        'database_foreign_key_violation',
+        'host counts_as update refuses cross-tenant refers_to (customer_id=2 of t2)'
+    );
+    is( $dbh->selectrow_array('SELECT customer_id FROM hc_orders WHERE id = 1'), 1, 'rolled back cross-tenant update' );
+
+    # 8f-3. Write filter text operators accepted on citext (Format 3) and varchar (Format 2)
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_hc,
+                {
+                    operation   => 'update',
+                    assignments => { st => 'checked' },
+                    filters     => [
+                        { field => 'id',   op => 'eq',          value => 3 },
+                        { field => 'code', op => 'starts_with', value => 'a' },
+                    ],
+                }
+            );
+        },
+        'ok',
+        'Format 3 write filter accepts starts_with on citext column'
+    );
+    $dbh->do("UPDATE hc_orders SET st = 'open' WHERE id = 3");
+
+    my $dom_v2_vc = Selecto::Domain::Publication->parse(
+        {
+            schema_version => 2,
+            name           => 'v2_vc',
+            source         => {
+                source_table => 'v2_vc',
+                primary_key  => 'id',
+                columns      => {
+                    id   => { type => 'integer' },
+                    name => { type => 'varchar', write => ['update'] },
+                    note => { type => 'string',  write => ['update'] },
+                },
+            },
+            writes => {
+                operations => { update => { enabled => $T, require_filter => $T } },
+                fields     => { note => { updatable => $T }, name => { updatable => $T } },
+            },
+        }
+    );
+    $dbh->do('CREATE TABLE v2_vc (id INTEGER PRIMARY KEY, name TEXT, note TEXT)');
+    $dbh->do("INSERT INTO v2_vc VALUES (1, 'alpha', 'old')");
+    my $eng_v2_vc = Selecto::Engine->new( domain => $dom_v2_vc, adapter => $adapter );
+    is(
+        err_code {
+            $h_rf->write(
+                $eng_v2_vc,
+                {
+                    operation   => 'update',
+                    assignments => { note => 'new' },
+                    filters     => [
+                        { field => 'id',   op => 'eq',          value => 1 },
+                        { field => 'name', op => 'starts_with', value => 'al' },
+                    ],
+                }
+            );
+        },
+        'ok',
+        'Format 2 write filter accepts starts_with on varchar column'
+    );
+
+    # 8f-4. retry_key replay on update whose filter no longer matches + error propagation on replay read failure
+    $dbh->do('CREATE TABLE hc_retry_keys (scope_key TEXT NOT NULL, retry_key TEXT NOT NULL, request_hash TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY (scope_key, retry_key))');
+    my $h_rk = Selecto::API::EngineHandler->new( retry_key_table => 'hc_retry_keys' );
+    my $rk_upd_req = {
+        operation   => 'update',
+        retry_key   => 'update-filter-change-key-01',
+        assignments => { st => 'closed' },
+        filters     => [
+            { field => 'id', op => 'eq', value => 3 },
+            { field => 'st', op => 'eq', value => 'open' },
+        ],
+        returning => [ 'code', 'st' ],
+    };
+    my $r_first = $h_rk->write( $eng_hc, Selecto::Domain::V3::Decode->copy($rk_upd_req) );
+    ok( !$r_first->{repeated}, 'first update with retry_key succeeds' );
+    is_deeply( $r_first->{values}, { code => 'ab', st => 'closed' }, 'first update returns code & st' );
+    my $r_again = $h_rk->write( $eng_hc, Selecto::Domain::V3::Decode->copy($rk_upd_req) );
+    ok( $r_again->{repeated}, 'replay of filter-mutating update sets repeated=true' );
+    is_deeply( $r_again->{values}, { code => 'ab', st => 'closed' }, 'replay returns live updated row even though st=open no longer matches and PK omitted from returning' );
+    is_deeply( $r_again->{rows}, [ { code => 'ab', st => 'closed' } ], 'replay rows array populated' );
+
+    # Replay read DB error must propagate (not be swallowed into rows:[])
+    $dbh->do('DROP TABLE hc_orders');
+    my $replay_err = err_code { $h_rk->write( $eng_hc, Selecto::Domain::V3::Decode->copy($rk_upd_req) ) };
+    isnt( $replay_err, 'ok', 'retry_key replay propagates DB error instead of swallowing into rows:[]' );
+
+    # 8f-5. can_<action> 3VL NULL for starts_with, between, and col-to-col eq
+    $dbh->do('CREATE TABLE hc_orders (id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, customer_id INTEGER, qty INTEGER, lim INTEGER, code TEXT, st TEXT)');
+    $dbh->do("INSERT INTO hc_orders VALUES (1, 1, 1, 10, NULL, NULL, 'open'), (2, 1, 1, NULL, 5, 'ab', 'open'), (3, 1, 1, 5, 5, 'ab', 'open')");
+    my $can_q = $eng_hc->all(
+        $eng_hc->query->select( 'id', 'can_act_starts', 'can_act_between', 'can_act_colcmp' )->order_by('id')
+    )->{rows};
+    # Row 1: code=NULL, qty=10, lim=NULL -> starts=0, between=1, colcmp=0 (never undef!)
+    ok( defined( $can_q->[0][1] ) && !$can_q->[0][1], 'can_<action> starts_with on NULL code is defined false (0)' );
+    ok( defined( $can_q->[0][2] ) &&  $can_q->[0][2], 'can_<action> between on qty=10 is true (1)' );
+    ok( defined( $can_q->[0][3] ) && !$can_q->[0][3], 'can_<action> col-to-col eq with lim=NULL is defined false (0)' );
+    # Row 2: code='ab', qty=NULL, lim=5 -> starts=1, between=0, colcmp=0
+    ok( defined( $can_q->[1][1] ) &&  $can_q->[1][1], 'can_<action> starts_with on code=ab is true (1)' );
+    ok( defined( $can_q->[1][2] ) && !$can_q->[1][2], 'can_<action> between on qty=NULL is defined false (0)' );
+    ok( defined( $can_q->[1][3] ) && !$can_q->[1][3], 'can_<action> col-to-col eq with qty=NULL is defined false (0)' );
+    # Row 3: code='ab', qty=5, lim=5 -> all 1
+    ok( $can_q->[2][1] && $can_q->[2][2] && $can_q->[2][3], 'can_<action> all true when non-null and matching' );
 };
 
 # ---------------------------------------------------------------------------
@@ -1410,6 +1676,119 @@ if ( $ENV{SELECTO_PERL_TEST_POSTGRES_URL} ) {
         );
         is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_gp"), 0, 'PG parent rolled back' );
         is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_gc"), 0, 'PG child rolled back' );
+
+        # 9d. PostgreSQL host-action regressions: uppercase UUID tenant scope + LEFT JOIN required_filters (FOR UPDATE OF s0) + post-host rules & refers_to
+        my $t1_uuid = '11111111-2222-3333-4444-555555555555';
+        my $t2_uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+        $dbh->do("CREATE TABLE $schema.pg_custs (id INT PRIMARY KEY, tenant_id UUID NOT NULL, vip INT)");
+        $dbh->do("INSERT INTO $schema.pg_custs VALUES (1, '$t1_uuid', 1), (2, '$t2_uuid', 1)");
+        $dbh->do("CREATE TABLE $schema.pg_jobs (id INT PRIMARY KEY, tenant_id UUID NOT NULL, customer_id INT, qty INT NOT NULL, status TEXT NOT NULL)");
+        $dbh->do("INSERT INTO $schema.pg_jobs VALUES (1, '$t1_uuid', 1, 10, 'open'), (2, '$t1_uuid', NULL, 20, 'open')");
+
+        my $dom_pg_ha = Selecto::Domain->parse(
+            {
+                schema_version   => 3,
+                name             => 'pg_jobs',
+                required_filters => [ [ 'or', [ [ 'is_null', 'customer.vip' ], [ 'eq', 'customer.vip', 1 ] ] ] ],
+                source           => {
+                    source_table => 'pg_jobs',
+                    primary_key  => 'id',
+                    rows         => { tenant => 'tenant_id' },
+                    columns      => {
+                        id          => { type => 'integer', write => ['insert'] },
+                        tenant_id   => { type => 'uuid' },
+                        customer_id => { type => 'integer', write => [ 'insert', 'update' ] },
+                        qty         => {
+                            type  => 'integer',
+                            write => [ 'insert', 'update' ],
+                            rules => [ { when => { not_null => $T }, between => { min => 1, max => 100 }, message => 'qty 1..100' } ],
+                        },
+                        status => { type => 'string', write => [ 'insert', 'update' ] },
+                    },
+                    associations => {
+                        customer => { to => 'custs', on => { customer_id => 'id' }, join => 'left', cardinality => 'one' },
+                    },
+                },
+                schemas => {
+                    custs => {
+                        source_table => 'pg_custs',
+                        primary_key  => 'id',
+                        rows         => { tenant => 'tenant_id' },
+                        columns      => { id => { type => 'integer' }, tenant_id => { type => 'uuid' }, vip => { type => 'integer' } },
+                    },
+                },
+                actions => {
+                    edit_job => { targets => { max => 1 }, host => { command => 'pg_jobs.edit', counts_as => 'update' } },
+                    add_job  => { host => { command => 'pg_jobs.add', counts_as => 'insert' } },
+                },
+            }
+        );
+        my $eng_pg_ha = Selecto::Engine->new(
+            domain  => $dom_pg_ha,
+            adapter => $adapter,
+            scope   => { tenant => uc($t1_uuid) },
+        );
+        # Uppercase UUID scope + LEFT JOIN required_filters + FOR UPDATE OF s0!
+        is(
+            err_code {
+                $eng_pg_ha->execute_action(
+                    $eng_pg_ha->plan_action( { action => 'edit_job', target => 2 } ),
+                    command_handler => sub {
+                        $dbh->do("UPDATE $schema.pg_jobs SET status = 'done' WHERE id = 2");
+                        return { ok => 1 };
+                    },
+                );
+            },
+            'ok',
+            'PG host action succeeds with uppercase UUID tenant scope AND LEFT JOIN required_filters (FOR UPDATE OF s0)'
+        );
+        is( $dbh->selectrow_array("SELECT status FROM $schema.pg_jobs WHERE id = 2"), 'done', 'PG host update committed' );
+
+        # PG host insert with uppercase UUID scope succeeds with explicit key list
+        is(
+            err_code {
+                $eng_pg_ha->execute_action(
+                    $eng_pg_ha->plan_action( { action => 'add_job' } ),
+                    command_handler => sub {
+                        $dbh->do("INSERT INTO $schema.pg_jobs VALUES (3, '$t1_uuid', 1, 50, 'open')");
+                        return { rows => [ { id => 3 } ] };
+                    },
+                );
+            },
+            'ok',
+            'PG host counts_as insert succeeds with uppercase UUID tenant scope and explicit rows list'
+        );
+
+        # PG host insert refuses column rule violation (qty=-3) and cross-tenant refers_to (customer_id=2)
+        is(
+            err_code {
+                $eng_pg_ha->execute_action(
+                    $eng_pg_ha->plan_action( { action => 'add_job' } ),
+                    command_handler => sub {
+                        $dbh->do("INSERT INTO $schema.pg_jobs VALUES (4, '$t1_uuid', 1, -3, 'open')");
+                        return { rows => [ { id => 4 } ] };
+                    },
+                );
+            },
+            'data_rule_failed',
+            'PG host counts_as insert refuses qty=-3 rule violation'
+        );
+        is( $dbh->selectrow_array("SELECT COUNT(*) FROM $schema.pg_jobs WHERE id = 4"), 0, 'PG qty=-3 rolled back' );
+
+        is(
+            err_code {
+                $eng_pg_ha->execute_action(
+                    $eng_pg_ha->plan_action( { action => 'edit_job', target => 1 } ),
+                    command_handler => sub {
+                        $dbh->do("UPDATE $schema.pg_jobs SET customer_id = 2 WHERE id = 1");
+                        return { ok => 1 };
+                    },
+                );
+            },
+            'database_foreign_key_violation',
+            'PG host counts_as update refuses cross-tenant refers_to'
+        );
+        is( $dbh->selectrow_array("SELECT customer_id FROM $schema.pg_jobs WHERE id = 1"), 1, 'PG cross-tenant update rolled back' );
 
         $cleanup->();
         $dbh->disconnect;

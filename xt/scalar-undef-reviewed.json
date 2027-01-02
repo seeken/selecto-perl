@@ -1,11 +1,11 @@
 {
   "lib/Selecto/API/EngineHandler.pm": {
     "reason": "Field-identity callback has no simple identity for derived selections; aggregate/selection admission records hidden fields then returns an absent entry pending the caller's consolidated refusal.",
-    "sha256": "0610e4db4fd5031a8904a9d56488870b4992902a82a95297ce309347e35434af",
+    "sha256": "dc6553a4cade8dc3d9cc87c79c6c654cde12b0e6598d61afdda6ad7596a097bc",
     "sites": [
-      "1797:17",
-      "4267:13",
-      "4398:13"
+      "1822:17",
+      "4299:13",
+      "4430:13"
     ]
   },
   "lib/Selecto/API/Explorer.pm": {
@@ -260,13 +260,13 @@
   },
   "lib/Selecto/Engine.pm": {
     "reason": "Missing accepted-command receipts, absent required host predicate/tenant bounds, and absent relationship metadata yield optional scalar results. Existing refusal checks remain distinct from absence.",
-    "sha256": "999d8788aa18e1d804454ad3cf84460d979b6ff88fa2e6d63ab20143e66bd650",
+    "sha256": "aae77e1002d0d5ddc1ca20547a14fe53bf23dadeb58b787242b3ec5da7ca4ecc",
     "sites": [
       "193:5",
       "196:5",
       "4102:5",
       "5174:5",
-      "10491:5"
+      "10681:5"
     ]
   },
   "lib/Selecto/InsertAdmission.pm": {

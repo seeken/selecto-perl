@@ -371,15 +371,9 @@ sub _derive_v3_action_prerequisites {
 
 sub _v3_pred_needs_non_null {
     my ( $node, $guarded_cols ) = @_;
-    return 0 unless ref($node) eq 'ARRAY' && @$node && !ref( $node->[0] );
+    return 1 unless ref($node) eq 'ARRAY' && @$node && !ref( $node->[0] );
     my $op = $node->[0];
-    return 1 if $op eq 'not' || $op eq 'or';
-    if ( $op eq 'ne' || $op eq 'not_in' ) {
-        my $col = $node->[1];
-        return 1
-          unless defined($col) && !ref($col) && ( $guarded_cols // {} )->{$col};
-        return 0;
-    }
+    return 0 if $op eq 'is_null' || $op eq 'not_null' || $op eq 'exists';
     if ( $op eq 'and' && ref( $node->[1] ) eq 'ARRAY' ) {
         my %guarded = %{ $guarded_cols // {} };
         for my $sub ( @{ $node->[1] } ) {
@@ -396,8 +390,34 @@ sub _v3_pred_needs_non_null {
         for my $sub ( @{ $node->[1] } ) {
             return 1 if _v3_pred_needs_non_null( $sub, \%guarded );
         }
+        return 0;
     }
-    return 0;
+    # Only comparisons whose left operand is guaranteed non-null AND whose right
+    # operand(s) are non-null literals can avoid SQL 3VL NULL without CASE WHEN.
+    if ( $op =~ /\A(?:eq|ne|lt|lte|gt|gte)\z/ && @$node == 3 ) {
+        my ( $col, $rhs ) = @{$node}[ 1, 2 ];
+        return 0
+          if defined($col)
+          && !ref($col)
+          && ( $guarded_cols // {} )->{$col}
+          && defined($rhs)
+          && ( !ref($rhs) || JSON::PP::is_bool($rhs) );
+        return 1;
+    }
+    if ( ( $op eq 'in' || $op eq 'not_in' ) && @$node == 3 ) {
+        my ( $col, $rhs ) = @{$node}[ 1, 2 ];
+        if (   defined($col)
+            && !ref($col)
+            && ( $guarded_cols // {} )->{$col}
+            && ref($rhs) eq 'ARRAY' )
+        {
+            return 0
+              unless grep { !defined($_) || ( ref($_) && !JSON::PP::is_bool($_) ) }
+              @$rhs;
+        }
+        return 1;
+    }
+    return 1;
 }
 
 sub _v3_if_to_pred_clauses {
