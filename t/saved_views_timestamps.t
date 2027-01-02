@@ -93,6 +93,27 @@ subtest 'timestamp declarations and discovery' => sub {
     ok($owner_api->domain->{source}{columns}{name}{read_only}, 'context value_from is also described as read-only');
 };
 
+subtest 'v3 row scopes are engine-owned in both discovery formats' => sub {
+    my $raw = declaration();
+    $raw->{source}{rows} = { tenant => 'owner_id', site => 'site_id' };
+    for my $col (qw(owner_id site_id)) {
+        $raw->{source}{columns}{$col} = { type => 'integer' };
+        push @{$raw->{source}{field_order}}, $col;
+    }
+    my $json = JSON::PP->new->canonical;
+    my $original = $json->encode($raw);
+    my $loaded = Selecto::Domain->parse($raw);
+    my $api = Selecto::API->new(domain => $loaded);
+    my %fields = map { $_->{path} => $_ } @{$api->openapi_document->{'x-selecto'}{fields}};
+    for my $col (qw(owner_id site_id created_on modified_on)) {
+        ok $api->domain->{source}{columns}{$col}{read_only}, "$col read-only in description";
+        ok $fields{$col}{read_only}, "$col read-only in OpenAPI";
+    }
+    ok !$fields{name}{read_only}, 'ordinary writable field retains its permissions';
+    is $json->encode($loaded->as_document), $original, 'authored version unchanged';
+    is $json->encode($raw), $original, 'source declarations unchanged';
+};
+
 subtest 'all supported SQL dialects compile database clocks' => sub {
     my $domain = Selecto::Domain->parse(declaration());
     for my $name (qw(sqlite postgresql mysql mariadb)) {

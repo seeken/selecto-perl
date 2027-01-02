@@ -38,6 +38,16 @@ has debug_sql      => 0;
 has publish_domain => 0;
 has resources      => 0;
 
+# Host values and the columns enforcing v3 row scopes are supplied by
+# the engine. Describe the same fields as read-only on both API surfaces.
+sub _read_only_fields ($domain) {
+    my %fields = %{ $domain->_writes_view->{host_bound_fields} // {} };
+    if ( $domain->schema_version == 3 ) {
+        $fields{$_} = 1 for values %{ $domain->scopes };
+    }
+    return \%fields;
+}
+
 sub new ( $class, @args ) {
     my $self = $class->SUPER::new(@args);
     Selecto::Error->throw( 'invalid_api_host',
@@ -70,11 +80,7 @@ sub new ( $class, @args ) {
     $self->{_source_domain} = $domain;
     canonical_json($contract);
     $self->domain($contract);
-    my $bindings =
-      ref( $contract->{writes} ) eq 'HASH'
-      ? $contract->{writes}{host_bound_fields} // {}
-      : {};
-
+    my $bindings = _read_only_fields($domain);
     for my $field ( keys %$bindings ) {
         $contract->{source}{columns}{$field}{read_only} = JSON::PP::true;
     }
@@ -952,6 +958,7 @@ sub _openapi (
 # unit?}] (unit as Selecto::Analytics::UnitRegistry normalizes it, other than a
 # plain scalar). Internal and redacted fields are never listed.
 sub _public_fields ($domain) {
+    my $read_only = _read_only_fields($domain);
     my $fields       = $domain->fields;
     my $associations = $domain->associations;
     my @paths        = (
@@ -976,10 +983,7 @@ sub _public_fields ($domain) {
             path => $path,
             type => "$type",
             (
-                exists(
-                    ( $domain->_writes_view->{host_bound_fields} // {} )
-                    ->{$path}
-                ) ? ( read_only => JSON::PP::true ) : ()
+                exists $read_only->{$path} ? ( read_only => JSON::PP::true ) : ()
             ),
             (
                 defined( $metadata->{label} )
