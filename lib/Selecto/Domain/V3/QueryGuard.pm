@@ -265,7 +265,7 @@ sub _check_selection {
     my $kind = $expr->kind;
     my $args = $expr->arguments;
     if ( $kind eq 'related_collection' || $kind eq 'related_rows' ) {
-        my $ap     = length($prefix) ? "$prefix$args->[0]" : "$args->[0]";
+        my $ap     = "$args->[0]";    # the whole path, in a nested collection too
         my $fields = $args->[1] // [];
         my $opts   = ref( $args->[2] ) eq 'HASH' ? $args->[2] : {};
         if ( $domain->association_is_hidden($ap) ) {
@@ -277,13 +277,8 @@ sub _check_selection {
         }
         for my $entry (@$fields) {
             if ( ref($entry) eq 'HASH' && blessed( $entry->{expression} ) ) {
-                my $sub_prefix =
-                  ( $entry->{expression}->kind eq 'related_collection'
-                      || $entry->{expression}->kind eq 'related_rows' )
-                  ? "$ap."
-                  : '';
                 _check_selection( $domain, $entry->{expression},
-                    $query_sources, $caps, $sub_prefix );
+                    $query_sources, $caps );
             }
             elsif ( defined($entry) && !ref($entry) ) {
                 _check_field_access( $domain, "$ap.$entry", $query_sources,

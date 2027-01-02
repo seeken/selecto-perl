@@ -1,6 +1,11 @@
 Revision history for Selecto
 
 Unreleased
+    - Security: a collection inside a collection, such as the serials of the
+      lines of an order, is held to hidden columns, capabilities of columns,
+      hidden associations and "selectable" again. Only the development version
+      of 2 January 2027 showed them. A write_only column is not shown there
+      either.
     - Security: Selecto::Lookup gives each value at its own place in the SQL on
       databases with plain "?" (SQLite, MySQL, MariaDB). Before, a condition
       that follows two associations, or one on a computed column, was compared

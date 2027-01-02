@@ -834,5 +834,6 @@ t/fixtures/write/host.cases.json
 t/fixtures/write/limits.cases.json
 t/fixtures/write/write.cases.json
 t/column_capability.t
+t/v3_nested_collection_guard.t
 t/v3_security_invariants.t
 t/v3_tenant_isolation.t
