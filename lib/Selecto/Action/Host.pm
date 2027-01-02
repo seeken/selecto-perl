@@ -548,6 +548,7 @@ sub _same {
     } // 0
       if _is_json( $domain, $field );
     my $type = $domain->fields->{$field} // 'string';
+    return 0 if $type eq 'citext';
     return $left == $right
       if $type eq 'float' && looks_like_number($left) && looks_like_number($right);
     return Selecto::Domain::V3::Values::alike( $type, $left, $right );

@@ -302,6 +302,40 @@ for my $name ( sort keys %open ) {
         refused( $dbh, 'invalid_api_write', sub { $ask->( 'p', $ann, retry_key => $_ ) }, 'the key ' . $J->encode($_) )
           for 'short', 'key with spaces 0123', 'k' x 129, [ 'key-4567-0123456789' ];
     };
+
+    subtest "$name: case-only citext change is detected by host command update" => sub {
+        my $citext_part = {
+            columns => {
+                note => {
+                    type  => 'citext',
+                    write => [qw(insert update)],
+                    rules => [ { pattern => '[A-Z]+', stage => 'input', when => { not_null => $T } } ],
+                },
+            },
+        };
+        my ( $dbh, $run ) = $host->( $ship, [q{UPDATE orders SET note = 'ab' WHERE id = 1}], part => $citext_part );
+        $dbh->do(q{UPDATE orders SET note = 'AB' WHERE id = 1});
+        refused( $dbh, 'data_rule_failed', sub { $run->( target => 1 ) }, 'AB -> ab on citext runs input pattern rule and rolls back' );
+
+        # Unchanged identical case succeeds even with uppercase pattern rule
+        ( $dbh, $run ) = $host->( $ship, [q{UPDATE orders SET note = 'AB' WHERE id = 1}], part => $citext_part );
+        $dbh->do(q{UPDATE orders SET note = 'AB' WHERE id = 1});
+        is( code( sub { $run->( target => 1 ) } ), 'OK', 'AB -> AB unchanged on citext succeeds' );
+
+        # Candidate-stage rule on citext is also not silently bypassed on AB -> ab
+        my $cand_part = {
+            columns => {
+                note => {
+                    type      => 'citext',
+                    write     => [qw(insert update)],
+                    normalize => ['uppercase'],
+                },
+            },
+        };
+        ( $dbh, $run ) = $host->( $ship, [q{UPDATE orders SET note = 'ab' WHERE id = 1}], part => $cand_part );
+        $dbh->do(q{UPDATE orders SET note = 'AB' WHERE id = 1});
+        refused( $dbh, 'required_data_rule_pending', sub { $run->( target => 1 ) }, 'AB -> ab on normalized citext is not skipped as unchanged' );
+    };
 }
 
 done_testing;
