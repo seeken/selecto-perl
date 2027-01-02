@@ -3988,7 +3988,10 @@ sub field_behavior {
 sub field_is_public {
     my ( $self, $path ) = @_;
     my $metadata = $self->_field_metadata_view($path);
-    return $metadata->{internal} || $metadata->{hidden} ? 0 : 1;
+    return $metadata->{internal}
+      || $metadata->{hidden}
+      || $metadata->{redacted}
+      || $metadata->{write_only} ? 0 : 1;
 }
 
 sub _normalize_fields {

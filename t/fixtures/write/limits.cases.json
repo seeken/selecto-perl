@@ -1,0 +1,2321 @@
+{
+ "format": "selecto.write-cases",
+ "format_version": 1,
+ "profile": "remote_write.v1",
+ "note": "Limits that a request of remote_write.v1 may not pass: filters with every kind of operator, references by refers_to, rows below that the caller may not see, what an action may do, and what a command of the host leaves behind. It is read like host.cases.json, and has no description. It needs two things more in the tables: orders has agent_id, and there is a table remarks with id, order_id, tenant_id, text and agent_id. The two cases about a delete above such rows, and those of a full list, hold also where a foreign key of remarks says on delete cascade. A host without commands passes over the actions remove and put.",
+ "domain": {
+  "schema_version": 3,
+  "name": "orders",
+  "source": {
+   "source_table": "orders",
+   "primary_key": "id",
+   "rows": {
+    "tenant": "tenant_id"
+   },
+   "columns": {
+    "id": {
+     "type": "bigint",
+     "write": [
+      "insert"
+     ]
+    },
+    "tenant_id": {
+     "type": "bigint"
+    },
+    "customer_id": {
+     "type": "bigint",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "required": true
+    },
+    "agent_id": {
+     "type": "bigint",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "refers_to": "customers"
+    },
+    "number": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ]
+    },
+    "kind": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "sale"
+    },
+    "status": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "open",
+     "transitions": {
+      "open": [
+       "packed",
+       "closed"
+      ],
+      "packed": [
+       "closed"
+      ],
+      "closed": []
+     }
+    },
+    "note": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "new"
+    },
+    "carrier": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ]
+    }
+   },
+   "associations": {
+    "customer": {
+     "to": "customers",
+     "on": {
+      "customer_id": "id"
+     },
+     "cardinality": "one",
+     "join": "left"
+    },
+    "remarks": {
+     "to": "remarks",
+     "on": {
+      "id": "order_id"
+     },
+     "cardinality": "many",
+     "join": "left",
+     "owned": true,
+     "where": [
+      [
+       "not",
+       [
+        "starts_with",
+        "text",
+        "~"
+       ]
+      ]
+     ],
+     "write": [
+      "insert",
+      "update",
+      "delete"
+     ],
+     "left_out": "delete"
+    }
+   }
+  },
+  "schemas": {
+   "customers": {
+    "source_table": "customers",
+    "primary_key": "id",
+    "rows": {
+     "tenant": "tenant_id"
+    },
+    "columns": {
+     "id": {
+      "type": "bigint"
+     },
+     "tenant_id": {
+      "type": "bigint"
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   },
+   "remarks": {
+    "source_table": "remarks",
+    "primary_key": "id",
+    "rows": {
+     "tenant": "tenant_id"
+    },
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "order_id": {
+      "type": "bigint"
+     },
+     "tenant_id": {
+      "type": "bigint"
+     },
+     "text": {
+      "type": "string",
+      "write": [
+       "insert",
+       "update"
+      ]
+     },
+     "agent_id": {
+      "type": "bigint",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "refers_to": "customers"
+     }
+    }
+   }
+  },
+  "default_selected": [
+   "id",
+   "number"
+  ],
+  "required_filters": [
+   [
+    "starts_with",
+    "number",
+    "A-"
+   ],
+   [
+    "or",
+    [
+     [
+      "eq",
+      "kind",
+      "sale"
+     ],
+     [
+      "eq",
+      "kind",
+      "return"
+     ]
+    ]
+   ],
+   [
+    "not",
+    [
+     "eq",
+     "note",
+     "void"
+    ]
+   ],
+   [
+    "exists",
+    "customer",
+    [
+     "ne",
+     "name",
+     "Nobody"
+    ]
+   ]
+  ],
+  "writes": {
+   "insert": {
+    "returning": [
+     "id",
+     "number"
+    ]
+   },
+   "update": {
+    "returning": [
+     "id",
+     "note"
+    ],
+    "bulk": true
+   },
+   "delete": {},
+   "upsert": {
+    "conflict_targets": [
+     [
+      "number"
+     ]
+    ],
+    "returning": [
+     "id",
+     "number"
+    ]
+   }
+  },
+  "actions": {
+   "assign": {
+    "label": "Assign",
+    "targets": {
+     "max": 1
+    },
+    "inputs": {
+     "agent": {
+      "required": true
+     }
+    },
+    "update": {
+     "agent_id": [
+      "input",
+      "agent"
+     ]
+    }
+   },
+   "remind": {
+    "label": "Remind",
+    "targets": {
+     "max": 1
+    },
+    "inputs": {
+     "who": {
+      "type": "bigint",
+      "refers_to": "customers",
+      "required": true
+     }
+    },
+    "update": {
+     "note": "reminded"
+    }
+   },
+   "finish": {
+    "label": "Finish",
+    "targets": {
+     "max": 1
+    },
+    "if": [
+     [
+      "starts_with",
+      "note",
+      "ok"
+     ]
+    ],
+    "update": {
+     "status": "closed"
+    }
+   },
+   "settle": {
+    "label": "Settle",
+    "targets": {
+     "max": 1
+    },
+    "if": [
+     [
+      "or",
+      [
+       [
+        "eq",
+        "note",
+        "paid"
+       ],
+       [
+        "eq",
+        "note",
+        "free"
+       ]
+      ]
+     ]
+    ],
+    "update": {
+     "status": "closed"
+    }
+   },
+   "send": {
+    "label": "Send",
+    "targets": {
+     "max": 1
+    },
+    "if": [
+     [
+      "not",
+      [
+       "eq",
+       "carrier",
+       "none"
+      ]
+     ]
+    ],
+    "update": {
+     "status": "closed"
+    }
+   },
+   "greet": {
+    "label": "Greet",
+    "targets": {
+     "max": 1
+    },
+    "if": [
+     [
+      "exists",
+      "remarks"
+     ]
+    ],
+    "update": {
+     "status": "closed"
+    }
+   },
+   "rename": {
+    "label": "Rename",
+    "targets": {
+     "max": 1
+    },
+    "inputs": {
+     "number": {
+      "required": true
+     }
+    },
+    "update": {
+     "number": [
+      "input",
+      "number"
+     ]
+    }
+   },
+   "record": {
+    "label": "Record",
+    "inputs": {
+     "id": {},
+     "number": {
+      "required": true
+     },
+     "customer": {
+      "required": true
+     },
+     "kind": {
+      "default": "sale"
+     },
+     "remarks": {
+      "type": "collection",
+      "item": {
+       "id": {},
+       "text": {},
+       "agent_id": {}
+      }
+     }
+    },
+    "upsert": {
+     "id": [
+      "input",
+      "id"
+     ],
+     "number": [
+      "input",
+      "number"
+     ],
+     "customer_id": [
+      "input",
+      "customer"
+     ],
+     "kind": [
+      "input",
+      "kind"
+     ]
+    },
+    "conflict_target": [
+     "number"
+    ],
+    "collection_patches": {
+     "remarks": {
+      "target": "remarks",
+      "from_input": "remarks"
+     }
+    }
+   },
+   "open": {
+    "label": "Open",
+    "inputs": {
+     "id": {},
+     "number": {
+      "required": true
+     },
+     "customer": {
+      "required": true
+     },
+     "remarks": {
+      "type": "collection",
+      "item": {
+       "id": {},
+       "text": {},
+       "agent_id": {}
+      }
+     }
+    },
+    "insert": {
+     "id": [
+      "input",
+      "id"
+     ],
+     "number": [
+      "input",
+      "number"
+     ],
+     "customer_id": [
+      "input",
+      "customer"
+     ]
+    },
+    "collection_patches": {
+     "remarks": {
+      "target": "remarks",
+      "from_input": "remarks"
+     }
+    }
+   },
+   "remove": {
+    "label": "Remove",
+    "targets": {
+     "max": 1
+    },
+    "host": {
+     "command": "orders.remove",
+     "counts_as": "delete"
+    }
+   },
+   "put": {
+    "label": "Put",
+    "inputs": {},
+    "host": {
+     "command": "orders.put",
+     "counts_as": "upsert"
+    }
+   }
+  }
+ },
+ "rows": {
+  "orders": [
+   {
+    "id": 12,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-12",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 15,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-15",
+    "kind": "sale",
+    "status": "open",
+    "note": "ok now",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": "ups",
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 16,
+    "tenant_id": 1,
+    "customer_id": 2,
+    "agent_id": null,
+    "number": "A-16",
+    "kind": "sale",
+    "status": "open",
+    "note": "paid",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 17,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "X-17",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 18,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-18",
+    "kind": "draft",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 19,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-19",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 21,
+    "tenant_id": 1,
+    "customer_id": 4,
+    "agent_id": null,
+    "number": "A-21",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 22,
+    "tenant_id": 1,
+    "customer_id": 3,
+    "agent_id": null,
+    "number": "A-22",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 23,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-23",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 24,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-24",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 25,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "agent_id": null,
+    "number": "A-25",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 20,
+    "tenant_id": 2,
+    "customer_id": 3,
+    "agent_id": null,
+    "number": "A-20",
+    "kind": "sale",
+    "status": "open",
+    "note": "new",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   }
+  ],
+  "customers": [
+   {
+    "id": 1,
+    "tenant_id": 1,
+    "name": "Oak"
+   },
+   {
+    "id": 2,
+    "tenant_id": 1,
+    "name": "Elm"
+   },
+   {
+    "id": 4,
+    "tenant_id": 1,
+    "name": "Nobody"
+   },
+   {
+    "id": 3,
+    "tenant_id": 2,
+    "name": "Ash"
+   }
+  ],
+  "products": [],
+  "lines": [],
+  "visits": [],
+  "serials": [],
+  "checks": [],
+  "photos": [],
+  "remarks": [
+   {
+    "id": 60,
+    "order_id": 12,
+    "tenant_id": 1,
+    "text": "call",
+    "agent_id": null
+   },
+   {
+    "id": 61,
+    "order_id": 16,
+    "tenant_id": 1,
+    "text": "~secret",
+    "agent_id": null
+   },
+   {
+    "id": 62,
+    "order_id": 23,
+    "tenant_id": 1,
+    "text": null,
+    "agent_id": null
+   },
+   {
+    "id": 63,
+    "order_id": 24,
+    "tenant_id": 2,
+    "text": "hers",
+    "agent_id": null
+   }
+  ]
+ },
+ "callers": {
+  "office": {
+   "tenant": 1,
+   "user": "ann"
+  },
+  "other": {
+   "tenant": 2
+  }
+ },
+ "commands": {
+  "orders.remove": {
+   "note": "Does nothing.",
+   "set": {}
+  },
+  "orders.put": {
+   "insert": {
+    "id": 40,
+    "tenant_id": [
+     "context",
+     "tenant"
+    ],
+    "customer_id": 1,
+    "number": "A-40",
+    "kind": "sale",
+    "status": "open",
+    "note": "new"
+   }
+  }
+ },
+ "handlers": {},
+ "streams": [],
+ "cases": [
+  {
+   "id": "withheld_by_starts_with",
+   "why": "The number does not begin with A-. So the order is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "carrier": "ups"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 17
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "delete_withheld_by_starts_with",
+   "why": "Nor can it be deleted.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 17
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "target_withheld_by_starts_with",
+   "why": "Nor is it a target.",
+   "caller": "office",
+   "to": "actions/rename",
+   "request": {
+    "targets": [
+     {
+      "id": 17
+     }
+    ],
+    "inputs": {
+     "number": "A-90"
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "withheld_by_or",
+   "why": "draft is neither of the two kinds. So the order is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "carrier": "ups"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 18
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "delete_withheld_by_or",
+   "why": "Nor can it be deleted.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 18
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "target_withheld_by_or",
+   "why": "Nor is it a target.",
+   "caller": "office",
+   "to": "actions/rename",
+   "request": {
+    "targets": [
+     {
+      "id": 18
+     }
+    ],
+    "inputs": {
+     "number": "A-90"
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "withheld_by_not",
+   "why": "The note is empty. Nobody can say that it is another one than void. So the order is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "carrier": "ups"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 19
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "delete_withheld_by_not",
+   "why": "Nor can it be deleted.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 19
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "target_withheld_by_not",
+   "why": "Nor is it a target.",
+   "caller": "office",
+   "to": "actions/rename",
+   "request": {
+    "targets": [
+     {
+      "id": 19
+     }
+    ],
+    "inputs": {
+     "number": "A-90"
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "withheld_by_exists",
+   "why": "The exists asks for a customer with another name than Nobody. So the order is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "carrier": "ups"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 21
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "delete_withheld_by_exists",
+   "why": "Nor can it be deleted.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 21
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "target_withheld_by_exists",
+   "why": "Nor is it a target.",
+   "caller": "office",
+   "to": "actions/rename",
+   "request": {
+    "targets": [
+     {
+      "id": 21
+     }
+    ],
+    "inputs": {
+     "number": "A-90"
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "withheld_by_exists_of_another",
+   "why": "The customer is one of another tenant, so the order has none. So the order is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "carrier": "ups"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 22
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "delete_withheld_by_exists_of_another",
+   "why": "Nor can it be deleted.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 22
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "target_withheld_by_exists_of_another",
+   "why": "Nor is it a target.",
+   "caller": "office",
+   "to": "actions/rename",
+   "request": {
+    "targets": [
+     {
+      "id": 22
+     }
+    ],
+    "inputs": {
+     "number": "A-90"
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "meets_all",
+   "why": "This order meets every filter.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "carrier": "ups"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "carrier": "ups"
+     }
+    ]
+   }
+  },
+  {
+   "id": "leaves_by_starts_with",
+   "why": "The write would take the order out of the domain.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "number": "X-12"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "leaves_by_not",
+   "why": "So would this. An empty note is not known to be another one than void.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": null
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "leaves_by_exists",
+   "why": "And this: for the domain the customer 4 is none.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "customer_id": 4
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "leaves_by_action",
+   "why": "An action may not do it either.",
+   "caller": "office",
+   "to": "actions/rename",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "number": "X-12"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "leaves_by_upsert_action",
+   "why": "Nor one that changes a row that is there.",
+   "caller": "office",
+   "to": "actions/record",
+   "request": {
+    "inputs": {
+     "number": "A-12",
+     "customer": 1,
+     "kind": "draft"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "new_outside_by_action",
+   "why": "Nor one that makes a row.",
+   "caller": "office",
+   "to": "actions/open",
+   "request": {
+    "inputs": {
+     "id": 40,
+     "number": "X-40",
+     "customer": 1
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "new_outside",
+   "why": "Nor does a write that makes a row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "X-40"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "new_outside_without_id",
+   "why": "Here the database gives the id, and the answer does not ask for it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "customer_id": 1,
+     "number": "X-40"
+    },
+    "returning": [
+     "number"
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "new_outside_by_exists",
+   "why": "The customer 4 is none for the domain.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 4,
+     "number": "A-40"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "upsert_new_outside",
+   "why": "Nor an upsert that makes one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "X-40"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "upsert_withheld_by_or",
+   "why": "The order with this number is 18, which a filter withholds. It is not changed. The write fails like an insert.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-18",
+     "kind": "sale"
+    }
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "upsert_withheld_by_action",
+   "why": "Nor does an action change it.",
+   "caller": "office",
+   "to": "actions/record",
+   "request": {
+    "inputs": {
+     "id": 40,
+     "number": "A-18",
+     "customer": 1,
+     "kind": "sale"
+    }
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "agent_of_another",
+   "why": "The customer 3 is of another tenant. agent_id leads there by refers_to only.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "agent_id": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation",
+   "details": {
+    "constraint": "foreign_key",
+    "fields": [
+     "agent_id"
+    ]
+   }
+  },
+  {
+   "id": "agent_not_there",
+   "why": "A customer who is not there has the same answer.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "agent_id": 99
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation",
+   "details": {
+    "constraint": "foreign_key",
+    "fields": [
+     "agent_id"
+    ]
+   }
+  },
+  {
+   "id": "agent_of_own",
+   "why": "One of the caller's.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "agent_id": 2
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "agent_id": 2
+     }
+    ]
+   }
+  },
+  {
+   "id": "agent_of_another_new",
+   "why": "In a new row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "agent_id": 3
+    }
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation",
+   "details": {
+    "constraint": "foreign_key",
+    "fields": [
+     "agent_id"
+    ]
+   }
+  },
+  {
+   "id": "agent_of_another_upsert",
+   "why": "In an upsert of a row that is there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-12",
+     "agent_id": 3
+    }
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation",
+   "details": {
+    "constraint": "foreign_key",
+    "fields": [
+     "agent_id"
+    ]
+   }
+  },
+  {
+   "id": "agent_of_another_below",
+   "why": "In a row below.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "remarks": {
+      "create": [
+       {
+        "id": 70,
+        "text": "x",
+        "agent_id": 3
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "agent_of_another_by_action",
+   "why": "An action sets it.",
+   "caller": "office",
+   "to": "actions/assign",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "agent": 3
+    }
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "agent_of_own_by_action",
+   "why": "And may set one of the caller's.",
+   "caller": "office",
+   "to": "actions/assign",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "agent": 2
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "agent_id": 2
+     }
+    ]
+   }
+  },
+  {
+   "id": "input_refers_to_another",
+   "why": "The input goes to no column. It is checked all the same.",
+   "caller": "office",
+   "to": "actions/remind",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "who": 3
+    }
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "input_refers_to_own",
+   "why": "With a customer of the caller's the action runs.",
+   "caller": "office",
+   "to": "actions/remind",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "who": 2
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "note": "reminded"
+     }
+    ]
+   }
+  },
+  {
+   "id": "delete_above_withheld",
+   "why": "The where of the association withholds the remark 61. The order stays.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 16
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "delete_above_withheld_empty",
+   "why": "The remark 62 has no text. Nobody can say that it does not begin with ~, so it is withheld too. The order stays.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 23
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "delete_above_of_another",
+   "why": "The remark 63 is of another tenant. A cascade of the database would delete it. The order stays.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 24
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "delete_above_own",
+   "why": "Here the remark goes with its order.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "delete",
+    "affected_rows": 1
+   },
+   "gone": {
+    "orders": [
+     12
+    ],
+    "remarks": [
+     60
+    ]
+   }
+  },
+  {
+   "id": "below_withheld_changed",
+   "why": "A withheld remark is not there for a change.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "remarks": {
+      "update": [
+       {
+        "id": 61,
+        "text": "x"
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 16
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch",
+   "details": {
+    "association": "remarks",
+    "list": "update",
+    "index": 0
+   }
+  },
+  {
+   "id": "below_withheld_deleted",
+   "why": "Nor for a delete.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "remarks": {
+      "delete": [
+       {
+        "id": 62
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 23
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch",
+   "details": {
+    "association": "remarks",
+    "list": "delete",
+    "index": 0
+   }
+  },
+  {
+   "id": "below_of_another_changed",
+   "why": "Nor is one of another tenant.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "remarks": {
+      "update": [
+       {
+        "id": 63,
+        "text": "x"
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 24
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch",
+   "details": {
+    "association": "remarks",
+    "list": "update",
+    "index": 0
+   }
+  },
+  {
+   "id": "below_list_passes_withheld",
+   "why": "A full list passes over it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x",
+     "remarks": []
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 16
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "remarks": [
+     {
+      "id": 61,
+      "text": "~secret"
+     }
+    ]
+   },
+   "without": [
+    "below"
+   ]
+  },
+  {
+   "id": "below_list_passes_another",
+   "why": "And over one of another tenant.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x",
+     "remarks": []
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 24
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "remarks": [
+     {
+      "id": 63,
+      "text": "hers"
+     }
+    ]
+   },
+   "without": [
+    "below"
+   ]
+  },
+  {
+   "id": "below_list_deletes",
+   "why": "One that the list could name goes.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x",
+     "remarks": []
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "gone": {
+    "remarks": [
+     60
+    ]
+   },
+   "without": [
+    "below"
+   ]
+  },
+  {
+   "id": "below_new_withheld",
+   "why": "A new one has to meet the where.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "remarks": {
+      "create": [
+       {
+        "id": 70,
+        "text": "~x"
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "below_becomes_withheld",
+   "why": "And so does one that is changed.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "remarks": {
+      "update": [
+       {
+        "id": 60,
+        "text": "~x"
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "if_finish",
+   "why": "The note does not begin with ok.",
+   "caller": "office",
+   "to": "actions/finish",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "if_finish_holds",
+   "why": "Here it holds.",
+   "caller": "office",
+   "to": "actions/finish",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 15,
+      "status": "closed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "if_settle",
+   "why": "The note is neither of the two.",
+   "caller": "office",
+   "to": "actions/settle",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "if_settle_holds",
+   "why": "Here it holds.",
+   "caller": "office",
+   "to": "actions/settle",
+   "request": {
+    "targets": [
+     {
+      "id": 16
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 16,
+      "status": "closed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "if_send",
+   "why": "The carrier is empty. Nobody can say that it is another one than none.",
+   "caller": "office",
+   "to": "actions/send",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "if_send_holds",
+   "why": "Here it holds.",
+   "caller": "office",
+   "to": "actions/send",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 15,
+      "status": "closed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "if_greet",
+   "why": "The only remark is one of another tenant.",
+   "caller": "office",
+   "to": "actions/greet",
+   "request": {
+    "targets": [
+     {
+      "id": 24
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "if_greet_holds",
+   "why": "Here it holds.",
+   "caller": "office",
+   "to": "actions/greet",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "status": "closed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "open_with_remarks",
+   "why": "The remarks come with the new order.",
+   "caller": "office",
+   "to": "actions/open",
+   "request": {
+    "inputs": {
+     "id": 40,
+     "number": "A-40",
+     "customer": 1,
+     "remarks": [
+      {
+       "id": 70,
+       "text": "x"
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "tenant_id": 1
+     }
+    ],
+    "remarks": [
+     {
+      "id": 70,
+      "order_id": 40,
+      "tenant_id": 1
+     }
+    ]
+   },
+   "without": [
+    "below"
+   ]
+  },
+  {
+   "id": "record_with_remarks",
+   "why": "The order is there, and the list is a full list.",
+   "caller": "office",
+   "to": "actions/record",
+   "request": {
+    "inputs": {
+     "number": "A-12",
+     "customer": 1,
+     "remarks": [
+      {
+       "id": 70,
+       "text": "x"
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "created": false
+   },
+   "after": {
+    "remarks": [
+     {
+      "id": 70,
+      "order_id": 12
+     }
+    ]
+   },
+   "gone": {
+    "remarks": [
+     60
+    ]
+   },
+   "without": [
+    "below"
+   ]
+  },
+  {
+   "id": "open_with_agent_of_another",
+   "why": "A remark of an action may not name the customer of another tenant.",
+   "caller": "office",
+   "to": "actions/open",
+   "request": {
+    "inputs": {
+     "id": 40,
+     "number": "A-40",
+     "customer": 1,
+     "remarks": [
+      {
+       "id": 70,
+       "text": "x",
+       "agent_id": 3
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "remove_nothing",
+   "why": "The command counts as a delete and has deleted nothing. That is a fault of the command.",
+   "caller": "office",
+   "to": "actions/remove",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "remove_moves",
+   "why": "It has moved the order to another tenant. That is no delete.",
+   "caller": "office",
+   "to": "actions/remove",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 500,
+   "error": "internal_failure",
+   "command": {
+    "set": {
+     "tenant_id": 2
+    }
+   }
+  },
+  {
+   "id": "put_new",
+   "why": "The command says which row it has made.",
+   "caller": "office",
+   "to": "actions/put",
+   "request": {
+    "inputs": {}
+   },
+   "data": {
+    "operation": "command",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "tenant_id": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "put_elsewhere",
+   "why": "The row that it names is one of another tenant.",
+   "caller": "office",
+   "to": "actions/put",
+   "request": {
+    "inputs": {}
+   },
+   "status": 500,
+   "error": "internal_failure",
+   "command": {
+    "insert": {
+     "id": 40,
+     "tenant_id": 2,
+     "customer_id": 3,
+     "number": "A-40",
+     "kind": "sale",
+     "status": "open",
+     "note": "new"
+    }
+   }
+  },
+  {
+   "id": "put_outside",
+   "why": "The row is not in the domain.",
+   "caller": "office",
+   "to": "actions/put",
+   "request": {
+    "inputs": {}
+   },
+   "status": 422,
+   "error": "invalid_api_write",
+   "command": {
+    "insert": {
+     "id": 40,
+     "tenant_id": 1,
+     "customer_id": 1,
+     "number": "X-40",
+     "kind": "sale",
+     "status": "open",
+     "note": "new"
+    }
+   }
+  },
+  {
+   "id": "put_agent_of_another",
+   "why": "The row names the customer of another tenant.",
+   "caller": "office",
+   "to": "actions/put",
+   "request": {
+    "inputs": {}
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation",
+   "command": {
+    "insert": {
+     "id": 40,
+     "tenant_id": 1,
+     "customer_id": 1,
+     "agent_id": 3,
+     "number": "A-40",
+     "kind": "sale",
+     "status": "open",
+     "note": "new"
+    }
+   }
+  }
+ ]
+}

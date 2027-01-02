@@ -393,20 +393,38 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
 
     # A required postcondition can fail in the adapter or in the engine.
     # Keep the checking phase, trigger and matched counts private.
-    if (  !$debug
+    my $raw_details = ref( $error->{details} ) eq 'HASH' ? $error->{details} : {};
+    if (   !$debug
         && $operation eq 'write'
         && @{ $self->domain->{required_filters} // [] } )
     {
-        my $raw = ref( $error->{details} ) eq 'HASH' ? $error->{details} : {};
         if (   $code eq 'write_scope_violation'
             || $code eq 'query_rule_violation'
-            && ( $raw->{truth_value} // '' ) eq 'false_or_unknown'
+            && ( $raw_details->{truth_value} // '' ) eq 'false_or_unknown'
             || $code eq 'required_data_rule_pending'
-            && ( $raw->{reason} // '' ) eq 'trigger' )
+            && ( $raw_details->{reason} // '' ) eq 'trigger' )
         {
             $code    = 'write_scope_violation';
             $details = {};
         }
+    }
+    if (   $code eq 'action_refused'
+        && defined( $raw_details->{reason} )
+        && !ref( $raw_details->{reason} ) )
+    {
+        $details->{reason} = "$raw_details->{reason}";
+    }
+    my $status = _error_integer(
+        $error, 'status', error_status( $code, $error->{details} )
+    );
+    if (   $code eq 'cardinality_mismatch'
+        && $status == 422
+        && $raw_details->{db_omitted}
+        && exists( $raw_details->{retryable} )
+        && JSON::PP::is_bool( $raw_details->{retryable} )
+        && !${ $raw_details->{retryable} } )
+    {
+        $details->{retryable} = JSON::PP::false;
     }
 
     # The same answer from every host: a 422 or 503 of its own would invite the
@@ -418,11 +436,9 @@ sub _dispatch ( $self, $operation, $params, $body, $request, $handlers ) {
         { transaction_state => 'unknown' },
     ) if $code eq 'transaction_outcome_unknown';
     return $self->_bounded_error_response(
-        _error_integer(
-            $error, 'status', error_status( $code, $error->{details} )
-        ),
+        $status,
         $code,
-        $debug
+        ( $debug || $code eq 'action_refused' )
         ? _error_string(
             $error, 'message', 'Canonical API operation rejected'
           )
@@ -576,6 +592,8 @@ sub error_status ( $code, $details = undef ) {
       && ref($details) eq 'HASH'
       && !ref( $details->{issue} )
       && ( $details->{issue} // '' ) eq 'nested_delta_op_not_allowed';
+    return 409
+      if defined($code) && !ref($code) && $code eq 'retry_key_conflict';
     return 412 if defined($code) && !ref($code) && $code eq 'stale_revision';
     return 428
       if defined($code) && !ref($code) && $code eq 'row_revision_required';

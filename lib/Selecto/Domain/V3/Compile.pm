@@ -334,20 +334,7 @@ sub _derive_v3_action_prerequisites {
 
         my @clauses;
         for my $cond (@$if_list) {
-            next unless ref($cond) eq 'ARRAY' && @$cond >= 2;
-            my $op   = $cond->[0];
-            my $col  = $cond->[1];
-            my $copy = Selecto::Domain::V3::Decode->copy($cond);
-            $copy->[0] = 'ne' if !ref($op) && $op eq 'neq';
-            if (   !ref($op)
-                && !ref($col)
-                && $op =~ /\A(?:eq|lt|lte|gt|gte|in)\z/ )
-            {
-                push @clauses, [ 'not_null', $col ], $copy;
-            }
-            else {
-                push @clauses, $copy;
-            }
+            push @clauses, _v3_if_to_pred_clauses($cond);
         }
         next unless @clauses;
         my $expr = [ 'and', \@clauses ];
@@ -375,6 +362,47 @@ sub _derive_v3_action_prerequisites {
         };
     }
     return;
+}
+
+sub _v3_if_to_pred_clauses {
+    my ($cond) = @_;
+    return () unless ref($cond) eq 'ARRAY' && @$cond >= 2 && !ref( $cond->[0] );
+    my $op = $cond->[0];
+    if ( $op eq 'and' ) {
+        return () unless ref( $cond->[1] ) eq 'ARRAY';
+        my @subs = map { _v3_if_to_pred_clauses($_) } @{ $cond->[1] };
+        return @subs ? ( [ 'and', \@subs ] ) : ();
+    }
+    if ( $op eq 'or' ) {
+        return () unless ref( $cond->[1] ) eq 'ARRAY';
+        my @subs;
+        for my $item ( @{ $cond->[1] } ) {
+            my @c = _v3_if_to_pred_clauses($item);
+            next unless @c;
+            push @subs, @c == 1 ? $c[0] : [ 'and', \@c ];
+        }
+        return @subs ? ( [ 'or', \@subs ] ) : ();
+    }
+    if ( $op eq 'not' ) {
+        my @c = _v3_if_to_pred_clauses( $cond->[1] );
+        return () unless @c;
+        return ( [ 'not', @c == 1 ? $c[0] : [ 'and', \@c ] ] );
+    }
+    if ( $op eq 'exists' ) {
+        my $copy = Selecto::Domain::V3::Decode->copy($cond);
+        if ( @$copy >= 3 && defined( $copy->[2] ) ) {
+            my @c = _v3_if_to_pred_clauses( $copy->[2] );
+            $copy->[2] = @c == 1 ? $c[0] : [ 'and', \@c ] if @c;
+        }
+        return ($copy);
+    }
+    my $col  = $cond->[1];
+    my $copy = Selecto::Domain::V3::Decode->copy($cond);
+    $copy->[0] = 'ne' if $op eq 'neq';
+    if ( !ref($col) && $op =~ /\A(?:eq|lt|lte|gt|gte|in)\z/ ) {
+        return ( [ 'not_null', $col ], $copy );
+    }
+    return ($copy);
 }
 
 sub _runtime_relation {
@@ -599,7 +627,7 @@ sub _runtime_association {
 
     if ( ref( $a->{where} ) eq 'ARRAY' && @{ $a->{where} } ) {
         $assoc{v3_where} = Selecto::Domain::V3::Decode->copy( $a->{where} );
-        my $conds = _v3_where_to_conditions( $a->{where} );
+        my $conds = _v3_where_to_conditions( $a->{where}, $to_tbl );
         $assoc{conditions} = $conds if @$conds;
     }
 
@@ -624,8 +652,28 @@ my %_FLIP_COND_OP = (
     gte => 'lte',
 );
 
+sub _computed_literal_value {
+    my ( $tbl, $col_name ) = @_;
+    return ( 0, undef )
+      unless ref($tbl) eq 'HASH'
+      && ref( $tbl->{columns} ) eq 'HASH'
+      && ref( $tbl->{columns}{$col_name} ) eq 'HASH';
+    my $comp = $tbl->{columns}{$col_name}{computed};
+    return ( 0, undef )
+      unless ref($comp) eq 'HASH' && ( $comp->{kind} // '' ) eq 'expression';
+    my $expr = $comp->{expression};
+    if (   ref($expr) eq 'ARRAY'
+        && @$expr >= 2
+        && !ref( $expr->[0] )
+        && $expr->[0] eq 'literal' )
+    {
+        return ( 1, Selecto::Domain::V3::Decode->copy( $expr->[1] ) );
+    }
+    return ( 0, undef );
+}
+
 sub _v3_where_to_conditions {
-    my ($where) = @_;
+    my ( $where, $tgt_tbl ) = @_;
     return [] unless ref($where) eq 'ARRAY';
     my @out;
     for my $w (@$where) {
@@ -638,12 +686,15 @@ sub _v3_where_to_conditions {
                 && ( $w->[2][0] // '' ) eq 'this'
                 && !ref( $w->[2][1] ) )
             {
+                my ( $is_lit, $lit_val ) =
+                  _computed_literal_value( $tgt_tbl, $w->[1] );
                 push @out,
                   {
                     left  => $w->[2][1],
                     op    => $_FLIP_COND_OP{$op},
                     right => $w->[1],
                     open  => 0,
+                    ( $is_lit ? ( right_literal => $lit_val ) : () ),
                   };
             }
             elsif ( ref( $w->[1] ) eq 'ARRAY'
@@ -652,12 +703,15 @@ sub _v3_where_to_conditions {
                 && !ref( $w->[1][1] )
                 && !ref( $w->[2] ) )
             {
+                my ( $is_lit, $lit_val ) =
+                  _computed_literal_value( $tgt_tbl, $w->[2] );
                 push @out,
                   {
                     left  => $w->[1][1],
                     op    => ( $op eq 'neq' ? 'ne' : $op ),
                     right => $w->[2],
                     open  => 0,
+                    ( $is_lit ? ( right_literal => $lit_val ) : () ),
                   };
             }
         }
@@ -825,7 +879,15 @@ sub _compile_writes {
             satisfied_by => ['trusted_context'],
         };
     }
-    elsif ( $tbl->{shared} ) {
+    for my $sname ( sort keys %{ $tbl->{scopes} // {} } ) {
+        next if $sname eq 'tenant';
+        $w{scope}{$sname} = {
+            required     => JSON::PP::true,
+            field        => $tbl->{scopes}{$sname},
+            satisfied_by => ['trusted_context'],
+        };
+    }
+    if ( $tbl->{shared} && !keys %{ $w{scope} // {} } ) {
         $w{scope}{shared} = JSON::PP::true;
     }
     if (   ref( $v3_writes->{update} ) eq 'HASH'

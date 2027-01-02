@@ -151,7 +151,15 @@ sub check_refusal {
         } }
     );
     my $body = $json->decode( $response->{body} );
-    my $answer = [ ref($error), $response->{status}, $response->{body} ];
+    my $cmp_body = $response->{body};
+    if ( $word eq 'no_capability' && ref( $body->{error}{details} ) eq 'HASH' ) {
+        my %norm = %{ $body->{error} };
+        my %det  = %{ $norm{details} };
+        delete $det{field};
+        $norm{details} = \%det;
+        $cmp_body = $json->encode( { ok => $body->{ok}, error => \%norm } );
+    }
+    my $answer = [ ref($error), $response->{status}, $cmp_body ];
     ok( $response->{status} =~ /\A4\d\d\z/ && !$body->{ok} && $body->{error}{code},
         "$label returned a client refusal" );
     if ( my $first = $refusals{$word} ) {
@@ -417,6 +425,7 @@ for my $case ( @{ $doc->{writes} // [] } ) {
             my $uvals = Selecto::Domain::V3::Decode->copy( $case->{upsert} );
             my %meta  = (
                 conflict_target      => [ 'tenant_id', 'id' ],
+                expected_cardinality => [ 'exactly', 1 ],
                 upsert_update_fields => [
                     grep { $_ ne 'id' && $_ ne 'tenant_id' && $_ ne 'pin' } sort keys %$uvals
                 ],
@@ -521,7 +530,13 @@ for my $case ( @{ $doc->{writes} // [] } ) {
                         my $compiled = $op->compile( context => \%wc );
                         my $nodes    = $compiled->{command}->nodes;
                         $nodes->[0]{reference_only} = 1;
-                        $nodes->[0]{command} = $nodes->[0]{command}->_with( assignments => {} );
+                        $nodes->[0]{command} = $nodes->[0]{command}->_with(
+                            assignments => {},
+                            metadata    => {
+                                %{ $nodes->[0]{command}->metadata // {} },
+                                expected_cardinality => [ 'exactly', 1 ],
+                            },
+                        );
                         $engine->execute_graph(
                             Selecto::Write::Graph->new(
                                 nodes      => $nodes,

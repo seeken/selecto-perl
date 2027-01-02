@@ -1,0 +1,9136 @@
+{
+ "format": "selecto.write-cases",
+ "format_version": 1,
+ "profile": "remote_write.v1",
+ "note": "What a request of remote_write.v1 gives. Every case begins with rows, in which source stands under the name orders, and is asked by its caller: the tenant, the user, the capabilities, and what the host narrows (read_only, max_rows, fields). to is the route behind <api-base>/. form says that the schema refuses the request already. revision: the host first asks as the caller, or as by, for the revision of the row of; then changes this row; and sends the text in the body, or in the header If-Match. if_match is such a header as it stands. revisions: the same for several rows, each in a table and put into the request as row_revision at a place. The rows change after all texts are there. yes: a preview of the same request, or of to, was asked for; then the rows have changed; and by agreed to its token. used says that the action was carried out with this yes before, and then the rows were put back. first: a request was sent before, and stored if nothing refuses it: the same, or request, by the same caller, or by caller; then the rows have changed. After a refusal the rows are as they were after first. data is that of the answer, all of it but the token, the members in without, and the outcomes of advisory rules: advice has the path and the code of each. rules has the same for a refusal. details are those that have to be there. after has rows that are stored at the end, with some of their columns, and gone the keys of rows that are not. After a refusal and a preview every row is as before. description is what the caller office is told of writes and actions. The order of names in a list, and of the actions, says nothing.",
+ "domain": {
+  "schema_version": 3,
+  "name": "orders",
+  "source": {
+   "source_table": "orders",
+   "primary_key": "id",
+   "rows": {
+    "tenant": "tenant_id"
+   },
+   "row_revision": {
+    "columns": [
+     "status",
+     "note"
+    ]
+   },
+   "columns": {
+    "id": {
+     "type": "bigint",
+     "write": [
+      "insert"
+     ]
+    },
+    "tenant_id": {
+     "type": "bigint"
+    },
+    "customer_id": {
+     "type": "bigint",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "required": true
+    },
+    "number": {
+     "type": "string",
+     "write": [
+      "insert"
+     ]
+    },
+    "kind": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "sale"
+    },
+    "status": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "open",
+     "transitions": {
+      "open": [
+       "packed",
+       "closed"
+      ],
+      "packed": [
+       "closed"
+      ],
+      "closed": []
+     }
+    },
+    "note": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "rules": [
+      {
+       "when": {
+        "not_null": true
+       },
+       "length": {
+        "max": 20
+       },
+       "message": "At most 20 characters."
+      }
+     ]
+    },
+    "boxes": {
+     "type": "integer",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "rules": [
+      {
+       "when": {
+        "not_null": true
+       },
+       "between": {
+        "min": 1,
+        "max": 10
+       },
+       "enforcement": "advisory",
+       "message": "More than usual."
+      }
+     ]
+    },
+    "made_by": {
+     "type": "string",
+     "write": [
+      "insert"
+     ]
+    },
+    "signed_by": {
+     "type": "string",
+     "write": [
+      "insert",
+      "fill"
+     ]
+    },
+    "pin": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "write_only": true
+    },
+    "margin": {
+     "type": "decimal",
+     "hidden": true
+    },
+    "close_reason": {
+     "type": "string"
+    },
+    "carrier": {
+     "type": "string"
+    },
+    "archived": {
+     "type": "boolean",
+     "write": [
+      "update"
+     ],
+     "default": false
+    }
+   },
+   "associations": {
+    "customer": {
+     "on": {
+      "customer_id": "id"
+     },
+     "cardinality": "one",
+     "join": "left",
+     "to": "customers"
+    },
+    "lines": {
+     "on": {
+      "id": "order_id"
+     },
+     "cardinality": "many",
+     "join": "left",
+     "to": "lines",
+     "owned": true,
+     "write": [
+      "insert",
+      "update",
+      "delete"
+     ],
+     "left_out": "delete",
+     "max_items": 3,
+     "unique_by": [
+      [
+       "product_id"
+      ]
+     ]
+    },
+    "visits": {
+     "on": {
+      "id": "order_id"
+     },
+     "cardinality": "many",
+     "join": "left",
+     "to": "visits",
+     "owned": true,
+     "write": [
+      "insert"
+     ]
+    }
+   }
+  },
+  "schemas": {
+   "customers": {
+    "source_table": "customers",
+    "primary_key": "id",
+    "rows": {
+     "tenant": "tenant_id"
+    },
+    "columns": {
+     "id": {
+      "type": "bigint"
+     },
+     "tenant_id": {
+      "type": "bigint"
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   },
+   "products": {
+    "source_table": "products",
+    "primary_key": "id",
+    "rows": "shared",
+    "columns": {
+     "id": {
+      "type": "bigint"
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   },
+   "lines": {
+    "source_table": "order_lines",
+    "primary_key": "id",
+    "rows": "owned",
+    "row_revision": {
+     "columns": [
+      "quantity"
+     ]
+    },
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "order_id": {
+      "type": "bigint"
+     },
+     "product_id": {
+      "type": "bigint",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "required": true
+     },
+     "quantity": {
+      "type": "integer",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "rules": [
+       {
+        "when": {
+         "not_null": true
+        },
+        "between": {
+         "min": 1,
+         "max": 100
+        },
+        "message": "One to a hundred."
+       }
+      ]
+     }
+    },
+    "associations": {
+     "product": {
+      "on": {
+       "product_id": "id"
+      },
+      "cardinality": "one",
+      "join": "left",
+      "to": "products"
+     },
+     "serials": {
+      "on": {
+       "id": "line_id"
+      },
+      "cardinality": "many",
+      "join": "left",
+      "to": "serials",
+      "owned": true,
+      "write": [
+       "insert",
+       "update",
+       "delete"
+      ],
+      "left_out": "delete",
+      "max_items": 2,
+      "unique_by": [
+       [
+        "code"
+       ]
+      ]
+     },
+     "checks": {
+      "on": {
+       "id": "line_id"
+      },
+      "cardinality": "many",
+      "join": "left",
+      "to": "checks",
+      "owned": true,
+      "write": [
+       "insert",
+       "delete"
+      ]
+     }
+    }
+   },
+   "serials": {
+    "source_table": "line_serials",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "line_id": {
+      "type": "bigint"
+     },
+     "code": {
+      "type": "string",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "required": true,
+      "rules": [
+       {
+        "length": {
+         "max": 8
+        },
+        "message": "At most 8 characters."
+       }
+      ]
+     },
+     "seal": {
+      "type": "string",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "write_only": true
+     }
+    }
+   },
+   "checks": {
+    "source_table": "line_checks",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "line_id": {
+      "type": "bigint"
+     },
+     "result": {
+      "type": "string",
+      "write": [
+       "insert"
+      ]
+     }
+    }
+   },
+   "visits": {
+    "source_table": "visits",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "order_id": {
+      "type": "bigint"
+     },
+     "on_day": {
+      "type": "date",
+      "write": [
+       "insert"
+      ]
+     }
+    },
+    "associations": {
+     "photos": {
+      "on": {
+       "id": "visit_id"
+      },
+      "cardinality": "many",
+      "join": "left",
+      "to": "photos",
+      "owned": true,
+      "write": [
+       "insert"
+      ],
+      "min_items": 1
+     }
+    }
+   },
+   "photos": {
+    "source_table": "visit_photos",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "visit_id": {
+      "type": "bigint"
+     },
+     "title": {
+      "type": "string",
+      "write": [
+       "insert"
+      ]
+     }
+    }
+   }
+  },
+  "default_selected": [
+   "id",
+   "number",
+   "status"
+  ],
+  "required_filters": [
+   [
+    "in",
+    "kind",
+    [
+     "sale",
+     "return"
+    ]
+   ],
+   [
+    "eq",
+    "archived",
+    false
+   ]
+  ],
+  "writes": {
+   "insert": {
+    "returning": "all"
+   },
+   "update": {
+    "returning": [
+     "id",
+     "status",
+     "note",
+     "boxes"
+    ],
+    "bulk": true,
+    "may_leave": [
+     "archived"
+    ]
+   },
+   "delete": {
+    "returning": [
+     "id",
+     "number"
+    ]
+   },
+   "upsert": {
+    "conflict_targets": [
+     [
+      "number"
+     ]
+    ],
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   }
+  },
+  "capabilities": {
+   "orders.close": {
+    "operations": [
+     "execute"
+    ]
+   }
+  },
+  "actions": {
+   "close": {
+    "label": "Close orders",
+    "capability": "orders.close",
+    "targets": {
+     "max": 50
+    },
+    "if": [
+     [
+      "in",
+      "status",
+      [
+       "open",
+       "packed"
+      ]
+     ]
+    ],
+    "inputs": {
+     "reason": {
+      "label": "Why?",
+      "required": true
+     }
+    },
+    "update": {
+     "status": "closed",
+     "close_reason": [
+      "input",
+      "reason"
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ],
+    "confirmation": {
+     "required": true,
+     "message": "They get a letter.",
+     "show": [
+      "id",
+      "number",
+      "status",
+      "close_reason"
+     ]
+    }
+   },
+   "pack": {
+    "label": "Pack",
+    "if": [
+     [
+      "eq",
+      "status",
+      "open"
+     ]
+    ],
+    "inputs": {
+     "lines": {
+      "type": "collection",
+      "required": true,
+      "item": {
+       "id": {},
+       "product_id": {
+        "required": true
+       },
+       "quantity": {
+        "required": true
+       },
+       "serials": {
+        "type": "collection",
+        "item": {
+         "id": {},
+         "code": {
+          "required": true
+         },
+         "seal": {}
+        }
+       }
+      }
+     }
+    },
+    "update": {
+     "status": "packed"
+    },
+    "returning": [
+     "id",
+     "status"
+    ],
+    "collection_patches": {
+     "lines": {
+      "target": "lines",
+      "from_input": "lines"
+     }
+    }
+   },
+   "send": {
+    "label": "Send",
+    "if": [
+     [
+      "eq",
+      "status",
+      "packed"
+     ]
+    ],
+    "inputs": {
+     "how": {
+      "type": "string",
+      "default": "own"
+     }
+    },
+    "update": {
+     "status": "closed"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ],
+    "cases": [
+     {
+      "when": {
+       "how": "own"
+      },
+      "update": {
+       "carrier": "own"
+      }
+     },
+     {
+      "when": {
+       "how": "other"
+      },
+      "inputs": {
+       "carrier": {
+        "required": true
+       }
+      },
+      "update": {
+       "carrier": [
+        "input",
+        "carrier"
+       ]
+      }
+     }
+    ]
+   },
+   "record": {
+    "label": "Record",
+    "inputs": {
+     "id": {},
+     "number": {
+      "required": true
+     },
+     "customer": {
+      "required": true
+     },
+     "note": {}
+    },
+    "upsert": {
+     "id": [
+      "input",
+      "id"
+     ],
+     "number": [
+      "input",
+      "number"
+     ],
+     "customer_id": [
+      "input",
+      "customer"
+     ],
+     "note": [
+      "input",
+      "note"
+     ]
+    },
+    "conflict_target": [
+     "number"
+    ],
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   },
+   "set_pin": {
+    "label": "Set the PIN",
+    "inputs": {
+     "pin": {
+      "required": true
+     }
+    },
+    "update": {
+     "pin": [
+      "input",
+      "pin"
+     ]
+    },
+    "confirmation": {
+     "required": true
+    }
+   },
+   "hand_over": {
+    "label": "Hand over",
+    "inputs": {
+     "carrier": {
+      "required": true,
+      "lookup_source": "carriers"
+     }
+    },
+    "update": {
+     "carrier": [
+      "input",
+      "carrier"
+     ]
+    }
+   },
+   "drop": {
+    "label": "Drop",
+    "targets": {
+     "max": 2
+    },
+    "if": [
+     [
+      "eq",
+      "status",
+      "open"
+     ]
+    ],
+    "delete": true
+   }
+  }
+ },
+ "rows": {
+  "orders": [
+   {
+    "id": 12,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "number": "A-12",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": "ada",
+    "signed_by": null,
+    "pin": null,
+    "margin": "4.50",
+    "close_reason": null,
+    "carrier": null,
+    "archived": false
+   },
+   {
+    "id": 15,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "number": "A-15",
+    "kind": "sale",
+    "status": "packed",
+    "note": "Ring twice",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": "ben",
+    "pin": "4711",
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false
+   },
+   {
+    "id": 16,
+    "tenant_id": 1,
+    "customer_id": 2,
+    "number": "A-16",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false
+   },
+   {
+    "id": 17,
+    "tenant_id": 1,
+    "customer_id": 2,
+    "number": "A-17",
+    "kind": "draft",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false
+   },
+   {
+    "id": 20,
+    "tenant_id": 2,
+    "customer_id": 3,
+    "number": "B-20",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false
+   }
+  ],
+  "customers": [
+   {
+    "id": 1,
+    "tenant_id": 1,
+    "name": "Oak"
+   },
+   {
+    "id": 2,
+    "tenant_id": 1,
+    "name": "Elm"
+   },
+   {
+    "id": 3,
+    "tenant_id": 2,
+    "name": "Ash"
+   }
+  ],
+  "products": [
+   {
+    "id": 1,
+    "name": "Pen"
+   },
+   {
+    "id": 2,
+    "name": "Ink"
+   },
+   {
+    "id": 3,
+    "name": "Cup"
+   },
+   {
+    "id": 4,
+    "name": "Box"
+   }
+  ],
+  "lines": [
+   {
+    "id": 10,
+    "order_id": 12,
+    "product_id": 1,
+    "quantity": 2
+   },
+   {
+    "id": 11,
+    "order_id": 12,
+    "product_id": 4,
+    "quantity": 1
+   },
+   {
+    "id": 30,
+    "order_id": 20,
+    "product_id": 1,
+    "quantity": 5
+   }
+  ],
+  "visits": [
+   {
+    "id": 50,
+    "order_id": 15,
+    "on_day": "2026-12-01"
+   }
+  ],
+  "serials": [
+   {
+    "id": 70,
+    "line_id": 10,
+    "code": "S-1",
+    "seal": null
+   },
+   {
+    "id": 71,
+    "line_id": 10,
+    "code": "S-2",
+    "seal": "red"
+   },
+   {
+    "id": 72,
+    "line_id": 11,
+    "code": "S-3",
+    "seal": null
+   },
+   {
+    "id": 73,
+    "line_id": 30,
+    "code": "S-9",
+    "seal": null
+   }
+  ],
+  "checks": [
+   {
+    "id": 80,
+    "line_id": 10,
+    "result": "good"
+   }
+  ],
+  "photos": [
+   {
+    "id": 90,
+    "visit_id": 50,
+    "title": "Door"
+   }
+  ]
+ },
+ "callers": {
+  "office": {
+   "tenant": 1,
+   "user": "ann",
+   "capabilities": [
+    "orders.close"
+   ]
+  },
+  "office_reading": {
+   "tenant": 1,
+   "user": "ann",
+   "capabilities": [
+    "orders.close"
+   ],
+   "read_only": true
+  },
+  "office_narrow": {
+   "tenant": 1,
+   "user": "ann",
+   "fields": [
+    "id",
+    "number",
+    "status",
+    "customer_id"
+   ]
+  },
+  "colleague": {
+   "tenant": 1,
+   "user": "cem",
+   "capabilities": [
+    "orders.close"
+   ]
+  },
+  "guest": {
+   "tenant": 1
+  },
+  "reader": {
+   "tenant": 1,
+   "capabilities": [
+    "orders.close"
+   ],
+   "read_only": true
+  },
+  "small": {
+   "tenant": 1,
+   "capabilities": [
+    "orders.close"
+   ],
+   "max_rows": 1
+  },
+  "narrow": {
+   "tenant": 1,
+   "fields": [
+    "id",
+    "number",
+    "status",
+    "customer_id"
+   ]
+  },
+  "other": {
+   "tenant": 2
+  },
+  "nobody": {}
+ },
+ "description": {
+  "writes": {
+   "delete": {
+    "returning": [
+     "id",
+     "number"
+    ],
+    "row_revision": {
+     "required": false
+    }
+   },
+   "insert": {
+    "below": {
+     "lines": {
+      "create": {
+       "fields": [
+        "checks",
+        "id",
+        "product_id",
+        "quantity",
+        "serials"
+       ],
+       "required": [
+        "product_id"
+       ]
+      },
+      "max_items": 3,
+      "below": {
+       "serials": {
+        "create": {
+         "fields": [
+          "code",
+          "id",
+          "seal"
+         ],
+         "required": [
+          "code"
+         ]
+        },
+        "max_items": 2
+       },
+       "checks": {
+        "create": {
+         "fields": [
+          "id",
+          "result"
+         ]
+        }
+       }
+      }
+     },
+     "visits": {
+      "create": {
+       "fields": [
+        "id",
+        "on_day",
+        "photos"
+       ]
+      },
+      "below": {
+       "photos": {
+        "create": {
+         "fields": [
+          "id",
+          "title"
+         ]
+        },
+        "min_items": 1
+       }
+      }
+     }
+    },
+    "fields": [
+     "boxes",
+     "customer_id",
+     "id",
+     "kind",
+     "made_by",
+     "note",
+     "number",
+     "pin",
+     "signed_by",
+     "status"
+    ],
+    "required": [
+     "customer_id"
+    ],
+    "returning": [
+     "archived",
+     "boxes",
+     "carrier",
+     "close_reason",
+     "customer_id",
+     "id",
+     "kind",
+     "made_by",
+     "note",
+     "number",
+     "signed_by",
+     "status",
+     "tenant_id"
+    ]
+   },
+   "update": {
+    "below": {
+     "lines": {
+      "create": {
+       "fields": [
+        "checks",
+        "id",
+        "product_id",
+        "quantity",
+        "serials"
+       ],
+       "required": [
+        "product_id"
+       ]
+      },
+      "delete": true,
+      "identity": [
+       "id"
+      ],
+      "left_out": "delete",
+      "max_items": 3,
+      "update": {
+       "fields": [
+        "checks",
+        "product_id",
+        "quantity",
+        "serials"
+       ]
+      },
+      "below": {
+       "serials": {
+        "create": {
+         "fields": [
+          "code",
+          "id",
+          "seal"
+         ],
+         "required": [
+          "code"
+         ]
+        },
+        "update": {
+         "fields": [
+          "code",
+          "seal"
+         ]
+        },
+        "delete": true,
+        "identity": [
+         "id"
+        ],
+        "left_out": "delete",
+        "max_items": 2
+       },
+       "checks": {
+        "create": {
+         "fields": [
+          "id",
+          "result"
+         ]
+        },
+        "delete": true,
+        "identity": [
+         "id"
+        ]
+       }
+      },
+      "row_revision": {
+       "required": false
+      }
+     },
+     "visits": {
+      "create": {
+       "fields": [
+        "id",
+        "on_day",
+        "photos"
+       ]
+      },
+      "below": {
+       "photos": {
+        "create": {
+         "fields": [
+          "id",
+          "title"
+         ]
+        },
+        "min_items": 1
+       }
+      }
+     }
+    },
+    "bulk": true,
+    "fields": [
+     "archived",
+     "boxes",
+     "customer_id",
+     "kind",
+     "note",
+     "pin",
+     "signed_by",
+     "status"
+    ],
+    "fill": [
+     "signed_by"
+    ],
+    "returning": [
+     "boxes",
+     "id",
+     "note",
+     "status"
+    ],
+    "row_revision": {
+     "required": false
+    }
+   },
+   "upsert": {
+    "below": {
+     "lines": {
+      "create": {
+       "fields": [
+        "checks",
+        "id",
+        "product_id",
+        "quantity",
+        "serials"
+       ],
+       "required": [
+        "product_id"
+       ]
+      },
+      "delete": true,
+      "identity": [
+       "id"
+      ],
+      "left_out": "delete",
+      "max_items": 3,
+      "update": {
+       "fields": [
+        "id",
+        "product_id",
+        "quantity",
+        "serials"
+       ]
+      },
+      "below": {
+       "serials": {
+        "create": {
+         "fields": [
+          "code",
+          "id",
+          "seal"
+         ],
+         "required": [
+          "code"
+         ]
+        },
+        "update": {
+         "fields": [
+          "code",
+          "id",
+          "seal"
+         ]
+        },
+        "delete": true,
+        "identity": [
+         "id"
+        ],
+        "left_out": "delete",
+        "max_items": 2
+       },
+       "checks": {
+        "create": {
+         "fields": [
+          "id",
+          "result"
+         ]
+        }
+       }
+      }
+     }
+    },
+    "conflict_targets": [
+     [
+      "number"
+     ]
+    ],
+    "fields": [
+     "boxes",
+     "customer_id",
+     "id",
+     "kind",
+     "made_by",
+     "note",
+     "number",
+     "pin",
+     "signed_by",
+     "status"
+    ],
+    "fill": [
+     "signed_by"
+    ],
+    "kept": [
+     "id",
+     "made_by",
+     "number"
+    ],
+    "required": [
+     "customer_id"
+    ],
+    "returning": [
+     "id",
+     "note",
+     "number"
+    ]
+   }
+  },
+  "actions": [
+   {
+    "confirmation": {
+     "message": "They get a letter.",
+     "required": true
+    },
+    "does": "update",
+    "inputs": [
+     {
+      "label": "Why?",
+      "name": "reason",
+      "required": true,
+      "type": "string"
+     }
+    ],
+    "label": "Close orders",
+    "name": "close",
+    "returning": [
+     "id",
+     "status"
+    ],
+    "row_revision": {
+     "required": false
+    },
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "max": 50,
+     "min": 1
+    }
+   },
+   {
+    "does": "delete",
+    "inputs": [],
+    "label": "Drop",
+    "name": "drop",
+    "row_revision": {
+     "required": false
+    },
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "max": 2,
+     "min": 1
+    }
+   },
+   {
+    "does": "update",
+    "inputs": [
+     {
+      "label": "carrier",
+      "lookup_source": "carriers",
+      "name": "carrier",
+      "required": true,
+      "type": "string"
+     }
+    ],
+    "label": "Hand over",
+    "name": "hand_over",
+    "row_revision": {
+     "required": false
+    },
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "max": 1,
+     "min": 1
+    }
+   },
+   {
+    "does": "update",
+    "inputs": [
+     {
+      "below": {
+       "association": "lines",
+       "create": {
+        "fields": [
+         "id",
+         "product_id",
+         "quantity",
+         "serials"
+        ],
+        "required": [
+         "product_id",
+         "quantity"
+        ]
+       },
+       "delete": true,
+       "identity": [
+        "id"
+       ],
+       "left_out": "delete",
+       "max_items": 3,
+       "update": {
+        "fields": [
+         "product_id",
+         "quantity",
+         "serials"
+        ]
+       },
+       "below": {
+        "serials": {
+         "create": {
+          "fields": [
+           "code",
+           "id",
+           "seal"
+          ],
+          "required": [
+           "code"
+          ]
+         },
+         "update": {
+          "fields": [
+           "code",
+           "seal"
+          ]
+         },
+         "delete": true,
+         "identity": [
+          "id"
+         ],
+         "left_out": "delete",
+         "max_items": 2
+        }
+       },
+       "row_revision": {
+        "required": false
+       }
+      },
+      "item": [
+       {
+        "label": "id",
+        "name": "id",
+        "type": "bigint"
+       },
+       {
+        "label": "product_id",
+        "name": "product_id",
+        "required": true,
+        "type": "bigint"
+       },
+       {
+        "label": "quantity",
+        "name": "quantity",
+        "required": true,
+        "type": "integer"
+       },
+       {
+        "label": "serials",
+        "name": "serials",
+        "type": "collection",
+        "item": [
+         {
+          "label": "code",
+          "name": "code",
+          "required": true,
+          "type": "string"
+         },
+         {
+          "label": "id",
+          "name": "id",
+          "type": "bigint"
+         },
+         {
+          "label": "seal",
+          "name": "seal",
+          "type": "string"
+         }
+        ]
+       }
+      ],
+      "label": "lines",
+      "name": "lines",
+      "required": true,
+      "type": "collection"
+     }
+    ],
+    "label": "Pack",
+    "name": "pack",
+    "returning": [
+     "id",
+     "status"
+    ],
+    "row_revision": {
+     "required": false
+    },
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "max": 1,
+     "min": 1
+    }
+   },
+   {
+    "does": "upsert",
+    "identity": [
+     "number"
+    ],
+    "inputs": [
+     {
+      "label": "customer",
+      "name": "customer",
+      "required": true,
+      "type": "bigint"
+     },
+     {
+      "label": "id",
+      "name": "id",
+      "type": "bigint"
+     },
+     {
+      "label": "note",
+      "name": "note",
+      "type": "string"
+     },
+     {
+      "label": "number",
+      "name": "number",
+      "required": true,
+      "type": "string"
+     }
+    ],
+    "label": "Record",
+    "name": "record",
+    "returning": [
+     "id",
+     "note",
+     "number"
+    ]
+   },
+   {
+    "cases": [
+     {
+      "returning": [
+       "carrier",
+       "id"
+      ],
+      "when": {
+       "how": "own"
+      }
+     },
+     {
+      "inputs": [
+       {
+        "label": "carrier",
+        "name": "carrier",
+        "required": true,
+        "type": "string"
+       }
+      ],
+      "returning": [
+       "carrier",
+       "id"
+      ],
+      "when": {
+       "how": "other"
+      }
+     }
+    ],
+    "does": "update",
+    "inputs": [
+     {
+      "default": "own",
+      "label": "how",
+      "name": "how",
+      "type": "string"
+     }
+    ],
+    "label": "Send",
+    "name": "send",
+    "row_revision": {
+     "required": false
+    },
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "max": 1,
+     "min": 1
+    }
+   },
+   {
+    "confirmation": {
+     "required": true
+    },
+    "does": "update",
+    "inputs": [
+     {
+      "label": "pin",
+      "name": "pin",
+      "required": true,
+      "type": "string"
+     }
+    ],
+    "label": "Set the PIN",
+    "name": "set_pin",
+    "row_revision": {
+     "required": false
+    },
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "max": 1,
+     "min": 1
+    }
+   }
+  ],
+  "retry_key": {
+   "hours": 72
+  }
+ },
+ "cases": [
+  {
+   "id": "insert",
+   "why": "A new row, with what the domain gives a column that is not named.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40"
+    },
+    "returning": [
+     "id",
+     "kind",
+     "status",
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "kind": "sale",
+     "status": "open",
+     "note": null
+    },
+    "rows": [
+     {
+      "id": 40,
+      "kind": "sale",
+      "status": "open",
+      "note": null
+     }
+    ]
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "tenant_id": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "returning_absent",
+   "why": "Without returning there are no values.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40"
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1
+   }
+  },
+  {
+   "id": "returning_empty",
+   "why": "An empty list asks for none either.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40"
+    },
+    "returning": []
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1
+   }
+  },
+  {
+   "id": "update_empties",
+   "why": "null empties a column. The others stay.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": null
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ],
+    "returning": [
+     "id",
+     "status",
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 15,
+     "status": "packed",
+     "note": null
+    },
+    "rows": [
+     {
+      "id": 15,
+      "status": "packed",
+      "note": null
+     }
+    ]
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 15,
+      "note": null,
+      "signed_by": "ben"
+     }
+    ]
+   }
+  },
+  {
+   "id": "update_several",
+   "why": "Two rows, as many as the caller expects, in the order of their key.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       16,
+       12
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "note"
+    ],
+    "expected_count": 2
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 12,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "note": "x"
+     },
+     {
+      "id": 16,
+      "note": "x"
+     }
+    ]
+   }
+  },
+  {
+   "id": "delete",
+   "why": "A delete returns the row as it was. Its lines go too, and what they own, because each of these says delete.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ],
+    "returning": [
+     "id",
+     "number"
+    ]
+   },
+   "data": {
+    "operation": "delete",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "number": "A-12"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "number": "A-12"
+     }
+    ]
+   },
+   "gone": {
+    "orders": [
+     12
+    ],
+    "lines": [
+     10,
+     11
+    ],
+    "serials": [
+     70,
+     71,
+     72
+    ],
+    "checks": [
+     80
+    ]
+   }
+  },
+  {
+   "id": "tenant_sent",
+   "why": "The tenant may be sent along if it is the right one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "tenant_id": 1,
+     "customer_id": 1
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "tenant_id": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "tenant_other",
+   "why": "Another tenant is refused.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "tenant_id": 2,
+     "customer_id": 1
+    }
+   },
+   "status": 422,
+   "error": "tenant_mismatch"
+  },
+  {
+   "id": "fill_empty",
+   "why": "A fill column takes a value while it is empty.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "signed_by": "cy"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "signed_by": "cy"
+     }
+    ]
+   }
+  },
+  {
+   "id": "fill_filled",
+   "why": "And none afterwards.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "signed_by": "cy"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "details": {
+    "field": "signed_by"
+   },
+   "status": 403,
+   "error": "write_field_not_writable"
+  },
+  {
+   "id": "leaves",
+   "why": "may_leave lets the row go. It counts, and is not returned.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "archived": true
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ],
+    "returning": [
+     "id"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": null,
+    "rows": []
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "archived": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "leaves_not_allowed",
+   "why": "No may_leave names kind.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "kind": "draft"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "not_there",
+   "why": "No row has the number.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 99
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "row_of_another",
+   "why": "A row of another tenant is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 20
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "row_withheld",
+   "why": "Nor is one that a required filter withholds.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 17
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "too_many_rows",
+   "why": "Two rows are met, and one was expected.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       12,
+       16
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "null_finds_none",
+   "why": "A comparison with null finds no row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     },
+     {
+      "field": "note",
+      "op": "eq",
+      "value": null
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_any",
+   "why": "One of the conditions is enough.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "note",
+        "op": "starts_with",
+        "value": "Ring"
+       },
+       {
+        "field": "customer_id",
+        "op": "eq",
+        "value": 2
+       }
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 2
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 15,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 15,
+      "boxes": 3
+     },
+     {
+      "id": 16,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_any_within_limits",
+   "why": "The limits hold beside the group and not in it: neither the draft nor the order of the other tenant is met.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 17
+       },
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 20
+       },
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 12
+       }
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 1
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_any_beside",
+   "why": "A condition beside a group holds for all of it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "status",
+      "op": "eq",
+      "value": "open"
+     },
+     {
+      "any": [
+       {
+        "field": "customer_id",
+        "op": "eq",
+        "value": 1
+       },
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 15
+       }
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 1
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_not_any",
+   "why": "None of the two holds.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "not": {
+       "any": [
+        {
+         "field": "status",
+         "op": "eq",
+         "value": "packed"
+        },
+        {
+         "field": "id",
+         "op": "eq",
+         "value": 16
+        }
+       ]
+      }
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 1
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_nested",
+   "why": "A group in a group.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "all": [
+         {
+          "field": "status",
+          "op": "eq",
+          "value": "open"
+         },
+         {
+          "field": "customer_id",
+          "op": "eq",
+          "value": 2
+         }
+        ]
+       },
+       {
+        "all": [
+         {
+          "field": "status",
+          "op": "eq",
+          "value": "packed"
+         },
+         {
+          "not": {
+           "field": "note",
+           "op": "is_null"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 2
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 15,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 15,
+      "boxes": 3
+     },
+     {
+      "id": 16,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_text",
+   "why": "Any case, somewhere in the text, or no text.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "note",
+        "op": "text_contains_ci",
+        "value": "TWICE"
+       },
+       {
+        "field": "note",
+        "op": "is_null"
+       }
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 3
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 3,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     },
+     {
+      "id": 15,
+      "boxes": 3
+     },
+     {
+      "id": 16,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_text_is_literal",
+   "why": "A percent sign is a percent sign, so only the second condition finds a row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "note",
+        "op": "text_contains",
+        "value": "%"
+       },
+       {
+        "field": "number",
+        "op": "ends_with",
+        "value": "-16"
+       }
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 1
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 16,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 16,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_between",
+   "why": "Both ends included.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "between",
+      "value": 12,
+      "end": 15
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 2
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     },
+     {
+      "id": 15,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_not_in",
+   "why": "The draft is not met either.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "not_in",
+      "value": [
+       12
+      ]
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 2
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 15,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 15,
+      "boxes": 3
+     },
+     {
+      "id": 16,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_not_not",
+   "why": "Two times not is the condition itself.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "not": {
+       "not": {
+        "field": "id",
+        "op": "eq",
+        "value": 12
+       }
+      }
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 1
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_not_empty",
+   "why": "The note is empty, so neither the comparison nor its opposite holds.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     },
+     {
+      "not": {
+       "field": "note",
+       "op": "eq",
+       "value": "x"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_not_null",
+   "why": "A comparison with null finds no row, and its opposite does not either.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     },
+     {
+      "not": {
+       "field": "note",
+       "op": "eq",
+       "value": null
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_not_in_null",
+   "why": "With a null in the list nobody can say that a value is not in it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     },
+     {
+      "field": "id",
+      "op": "not_in",
+      "value": [
+       12,
+       16,
+       null
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_not_not_in_null",
+   "why": "Not outside of the list is in it, and there a null is passed over.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "not": {
+       "field": "id",
+       "op": "not_in",
+       "value": [
+        12,
+        null
+       ]
+      }
+     }
+    ],
+    "returning": [
+     "id",
+     "boxes"
+    ],
+    "expected_count": 1
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "boxes": 3
+    },
+    "rows": [
+     {
+      "id": 12,
+      "boxes": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "which_in_empty",
+   "why": "Nothing is in an empty list.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": []
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_not_in_empty",
+   "why": "Every row would be met.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "not_in",
+      "value": []
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_not_in_empty_group",
+   "why": "The same with not.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     },
+     {
+      "not": {
+       "field": "id",
+       "op": "in",
+       "value": []
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_not_in_empty_deep",
+   "why": "And from further out.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     },
+     {
+      "not": {
+       "any": [
+        {
+         "field": "id",
+         "op": "eq",
+         "value": 15
+        },
+        {
+         "field": "id",
+         "op": "in",
+         "value": []
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_not_not_in_empty",
+   "why": "Under two of them it is an in again, and finds none.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "not": {
+       "not": {
+        "field": "id",
+        "op": "in",
+        "value": []
+       }
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_group_empty",
+   "why": "A group has at least one condition.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     },
+     {
+      "all": []
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_two_in_one",
+   "why": "A condition is one thing.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 12
+       }
+      ],
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_association",
+   "why": "A field of an association is not taken.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "customer.name",
+        "op": "eq",
+        "value": "Oak"
+       }
+      ]
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_exists",
+   "why": "Nor is exists.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "exists": "lines"
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_period",
+   "why": "A write does not say in which time zone a day begins.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "number",
+      "op": "on",
+      "value": "2026-12"
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_array_null",
+   "why": "The list of an array has no null.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "note",
+      "op": "array_contains",
+      "value": [
+       "a",
+       null
+      ]
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_hidden",
+   "why": "A hidden column is not there, in a group neither.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 12
+       },
+       {
+        "field": "margin",
+        "op": "gt",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "field_not_public"
+  },
+  {
+   "id": "which_write_only",
+   "why": "What is never shown is not compared either.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "not": {
+       "field": "pin",
+       "op": "eq",
+       "value": "4711"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "field_not_public"
+  },
+  {
+   "id": "which_not_named",
+   "why": "Nor is a column that the host does not name for this caller.",
+   "caller": "narrow",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "status": "packed"
+    },
+    "filters": [
+     {
+      "any": [
+       {
+        "field": "id",
+        "op": "eq",
+        "value": 12
+       },
+       {
+        "field": "note",
+        "op": "is_null"
+       }
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "field_not_public"
+  },
+  {
+   "id": "which_wrong_type",
+   "why": "A number does not begin with a text.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "starts_with",
+      "value": "1"
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_wrong_type_null",
+   "why": "With null as the value it is as wrong. That no row would be found does not matter.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "starts_with",
+      "value": null
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_in_wrong_null",
+   "why": "A null in the list excuses no value beside it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       "x",
+       null
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_in_null_wrong",
+   "why": "And in the other order.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       null,
+       "x"
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_not_in_wrong_null",
+   "why": "Nor where the null alone decides that no row is found.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "not_in",
+      "value": [
+       "x",
+       null
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_not_in_null_wrong",
+   "why": "And in the other order.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "not_in",
+      "value": [
+       null,
+       "x"
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_between_wrong_null",
+   "why": "Each end is checked by itself.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "between",
+      "value": "x",
+      "end": null
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_between_null_wrong",
+   "why": "And the other one too.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "between",
+      "value": null,
+      "end": "x"
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "which_between_null",
+   "why": "No number is up to null.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     },
+     {
+      "field": "id",
+      "op": "between",
+      "value": 1,
+      "end": null
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_not_between_null",
+   "why": "The opposite finds none either, also not this order below 100.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     },
+     {
+      "not": {
+       "field": "id",
+       "op": "between",
+       "value": 100,
+       "end": null
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "which_too_deep",
+   "why": "More than ten groups one in another.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 3
+    },
+    "filters": [
+     {
+      "not": {
+       "not": {
+        "not": {
+         "not": {
+          "not": {
+           "not": {
+            "not": {
+             "not": {
+              "not": {
+               "not": {
+                "not": {
+                 "field": "id",
+                 "op": "eq",
+                 "value": 12
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "no_filters",
+   "why": "An update says which rows.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    }
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "nothing_to_do",
+   "why": "An update needs a value.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {},
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "filters_in_insert",
+   "why": "An insert has no filters.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "unknown_member",
+   "why": "No other member.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1
+    },
+    "tenant": 1
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "unknown_operator",
+   "why": "Only the nine operators.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "number",
+      "op": "contains",
+      "value": "A"
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "count_too_large",
+   "why": "1000 at most.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ],
+    "expected_count": 1001
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "delete_not_bulk",
+   "why": "delete has no bulk, so another number than 1 is not for the caller to say.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       12,
+       16
+      ]
+     }
+    ],
+    "expected_count": 2
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "value_wrong_type",
+   "why": "A value has the form of its type.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": "two"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "field": "boxes"
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "list_for_a_text",
+   "why": "A list is no value for a text.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": [
+      "x"
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "field": "note"
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "hidden",
+   "why": "A hidden column is not there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "margin": "1.00"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "field_not_public"
+  },
+  {
+   "id": "unknown_column",
+   "why": "So the answer is the same as for no column.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "profit": "1.00"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "field_not_public"
+  },
+  {
+   "id": "not_writable",
+   "why": "Only an action sets this one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "close_reason": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "field": "close_reason"
+   },
+   "status": 403,
+   "error": "write_field_not_writable"
+  },
+  {
+   "id": "missing_required",
+   "why": "An order needs a customer.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "number": "A-40"
+    }
+   },
+   "details": {
+    "fields": [
+     "customer_id"
+    ]
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "no_customer",
+   "why": "A reference to no row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "customer_id": 99
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "constraint": "foreign_key",
+    "fields": [
+     "customer_id"
+    ]
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "customer_of_another",
+   "why": "A row of another tenant has the same answer.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "customer_id": 3
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "constraint": "foreign_key",
+    "fields": [
+     "customer_id"
+    ]
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "taken",
+   "why": "The number is unique.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-12"
+    }
+   },
+   "details": {
+    "constraint": "unique"
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "no_step",
+   "why": "Nothing leads back from packed to open.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "status": "open"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "details": {
+    "field": "status"
+   },
+   "status": 422,
+   "error": "transition_not_declared"
+  },
+  {
+   "id": "rule",
+   "why": "A rule that does not hold.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "Much longer than this column may be"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "fields": [
+     "note"
+    ]
+   },
+   "rules": [
+    [
+     "note",
+     "invalid_length"
+    ]
+   ],
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "rule_advisory",
+   "why": "One that only advises: the row is written, and the answer says it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "boxes": 11
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "advice": [
+    [
+     "boxes",
+     "numeric_range"
+    ]
+   ],
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "boxes": 11
+     }
+    ]
+   }
+  },
+  {
+   "id": "write_only_not_returned",
+   "why": "A write_only column is never returned.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "pin": "1234"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ],
+    "returning": [
+     "pin"
+    ]
+   },
+   "status": 422,
+   "error": "field_not_public"
+  },
+  {
+   "id": "write_only",
+   "why": "It is set all the same.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "pin": "1234"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "pin": "1234"
+     }
+    ]
+   }
+  },
+  {
+   "id": "only_reads",
+   "why": "Who only reads writes nothing.",
+   "caller": "reader",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "no_tenant",
+   "why": "Nobody has said which tenant.",
+   "caller": "nobody",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 403,
+   "error": "missing_tenant_scope"
+  },
+  {
+   "id": "more_than_allowed",
+   "why": "The largest number of rows of the caller limits a write.",
+   "caller": "small",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       12,
+       16
+      ]
+     }
+    ],
+    "expected_count": 2
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "more_than_allowed_below",
+   "why": "Rows below count too.",
+   "caller": "small",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "quantity": 1
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "lines_new",
+   "why": "New rows below a new row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "lines": [
+      {
+       "id": 60,
+       "product_id": 1,
+       "quantity": 2
+      },
+      {
+       "id": 61,
+       "product_id": 2,
+       "quantity": 1
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 2,
+      "changed": 0,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "lines": [
+     {
+      "id": 60,
+      "order_id": 40
+     },
+     {
+      "id": 61,
+      "order_id": 40
+     }
+    ]
+   }
+  },
+  {
+   "id": "lines_changes",
+   "why": "Explicit changes.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "quantity": 1
+       }
+      ],
+      "update": [
+       {
+        "id": 10,
+        "quantity": 3
+       }
+      ],
+      "delete": [
+       {
+        "id": 11
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "after": {
+    "lines": [
+     {
+      "id": 10,
+      "product_id": 1,
+      "quantity": 3
+     },
+     {
+      "id": 60,
+      "order_id": 12
+     }
+    ]
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     72
+    ]
+   }
+  },
+  {
+   "id": "lines_full",
+   "why": "A full list. The line that it leaves out goes, and counts.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": [
+      {
+       "id": 10,
+       "quantity": 3
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     72
+    ]
+   }
+  },
+  {
+   "id": "lines_none",
+   "why": "An empty full list.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": []
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 0,
+      "deleted": 2
+     }
+    }
+   },
+   "gone": {
+    "lines": [
+     10,
+     11
+    ],
+    "serials": [
+     70,
+     71,
+     72
+    ],
+    "checks": [
+     80
+    ]
+   }
+  },
+  {
+   "id": "lines_no_full_list",
+   "why": "visits has no left_out.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "visits": [
+      {
+       "id": 60,
+       "on_day": "2026-12-29"
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "lines_changes_in_insert",
+   "why": "A new row has nothing below it that could change.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 1
+       }
+      ]
+     }
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "line_of_another",
+   "why": "A line of another order is not below this one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 30,
+        "quantity": 1
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines",
+    "list": "update",
+    "index": 0
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "line_twice",
+   "why": "One line is named once.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "quantity": 3
+       }
+      ],
+      "delete": [
+       {
+        "id": 10
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "lines_too_many",
+   "why": "max_items is 3.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2
+       },
+       {
+        "id": 61,
+        "product_id": 3
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines"
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "line_same_product",
+   "why": "unique_by.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 1
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines"
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "line_rule",
+   "why": "The place of the entry is a number, and the first is 0.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "quantity": 5
+       },
+       {
+        "id": 61,
+        "product_id": 3,
+        "quantity": 500
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines",
+    "list": "create",
+    "index": 1
+   },
+   "rules": [
+    [
+     "lines.quantity",
+     "numeric_range"
+    ]
+   ],
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "line_rule_in_list",
+   "why": "A list that stands alone has no name of its own.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "lines": [
+      {
+       "id": 60,
+       "product_id": 2,
+       "quantity": 500
+      }
+     ]
+    }
+   },
+   "details": {
+    "association": "lines",
+    "index": 0
+   },
+   "rules": [
+    [
+     "lines.quantity",
+     "numeric_range"
+    ]
+   ],
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "line_missing_product",
+   "why": "A required column below.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "lines": [
+      {
+       "id": 60,
+       "quantity": 5
+      }
+     ]
+    }
+   },
+   "details": {
+    "association": "lines",
+    "index": 0,
+    "fields": [
+     "lines.product_id"
+    ]
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "line_names_owner",
+   "why": "The key from the row above is never named.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "order_id": 12,
+        "product_id": 2
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "field": "lines.order_id"
+   },
+   "status": 403,
+   "error": "write_field_not_writable"
+  },
+  {
+   "id": "lines_for_two",
+   "why": "Rows below are for one row above.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": []
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       12,
+       16
+      ]
+     }
+    ],
+    "expected_count": 2
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "delete_keeps_visits",
+   "why": "visits does not say delete, so the order stays.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "deep_new",
+   "why": "An order, its line and the serial numbers of the line, all new.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "lines": [
+      {
+       "id": 60,
+       "product_id": 1,
+       "serials": [
+        {
+         "id": 100,
+         "code": "T-1"
+        },
+        {
+         "id": 101,
+         "code": "T-2"
+        }
+       ]
+      },
+      {
+       "id": 61,
+       "product_id": 2
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 2,
+      "changed": 0,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 2,
+      "changed": 0,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 100,
+      "line_id": 60,
+      "code": "T-1"
+     },
+     {
+      "id": 101,
+      "line_id": 60
+     }
+    ]
+   }
+  },
+  {
+   "id": "deep_changes",
+   "why": "A line that is there takes changes. It counts as changed, although only its serial numbers are.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "update": [
+          {
+           "id": 70,
+           "code": "T-1"
+          }
+         ],
+         "delete": [
+          {
+           "id": 71
+          }
+         ],
+         "create": [
+          {
+           "id": 100,
+           "code": "T-2"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "after": {
+    "lines": [
+     {
+      "id": 10,
+      "product_id": 1,
+      "quantity": 2
+     }
+    ],
+    "serials": [
+     {
+      "id": 70,
+      "code": "T-1"
+     },
+     {
+      "id": 100,
+      "line_id": 10
+     }
+    ]
+   },
+   "gone": {
+    "serials": [
+     71
+    ]
+   }
+  },
+  {
+   "id": "deep_new_line",
+   "why": "A new line of an order that is there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "serials": [
+         {
+          "id": 100,
+          "code": "T-1"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 1,
+      "changed": 0,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 1,
+      "changed": 0,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 100,
+      "line_id": 60
+     }
+    ]
+   }
+  },
+  {
+   "id": "deep_full",
+   "why": "A full list in a full list. What goes with a line that is left out counts too.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": [
+      {
+       "id": 10,
+       "serials": [
+        {
+         "id": 70
+        }
+       ]
+      },
+      {
+       "id": 60,
+       "product_id": 2,
+       "serials": [
+        {
+         "id": 100,
+         "code": "T-1"
+        }
+       ]
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 1
+     },
+     "lines.serials": {
+      "created": 1,
+      "changed": 0,
+      "deleted": 2
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 70,
+      "code": "S-1"
+     },
+     {
+      "id": 100,
+      "line_id": 60
+     }
+    ]
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     71,
+     72
+    ]
+   }
+  },
+  {
+   "id": "deep_full_in_changes",
+   "why": "A full list in an entry of update.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": [
+         {
+          "id": 71,
+          "code": "T-1"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 71,
+      "code": "T-1",
+      "seal": "red"
+     }
+    ]
+   },
+   "gone": {
+    "serials": [
+     70
+    ]
+   }
+  },
+  {
+   "id": "deep_empty",
+   "why": "An empty one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": []
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 0,
+      "changed": 0,
+      "deleted": 2
+     }
+    }
+   },
+   "gone": {
+    "serials": [
+     70,
+     71
+    ]
+   }
+  },
+  {
+   "id": "deep_not_named",
+   "why": "A line that does not name its serial numbers keeps them.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": [
+      {
+       "id": 10,
+       "quantity": 3
+      },
+      {
+       "id": 11
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 70,
+      "line_id": 10
+     },
+     {
+      "id": 71,
+      "line_id": 10
+     },
+     {
+      "id": 72,
+      "line_id": 11
+     }
+    ]
+   }
+  },
+  {
+   "id": "deep_each_line",
+   "why": "unique_by and max_items hold for each line by itself. Another line may have the same code.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 11,
+        "serials": {
+         "create": [
+          {
+           "id": 100,
+           "code": "S-1"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 1,
+      "changed": 0,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 100,
+      "line_id": 11,
+      "code": "S-1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "deep_same_code",
+   "why": "But not the same line.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "update": [
+          {
+           "id": 70,
+           "code": "S-2"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines.serials"
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "deep_too_many",
+   "why": "max_items is 2.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "create": [
+          {
+           "id": 100,
+           "code": "T-1"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines.serials",
+    "constraint": "max_items"
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "deep_of_other_line",
+   "why": "A serial number of another line of the same order is not below this one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "update": [
+          {
+           "id": 72,
+           "code": "T-1"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines.serials",
+    "list": "update",
+    "index": 0,
+    "within": [
+     {
+      "list": "update",
+      "index": 0
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "deep_of_another",
+   "why": "Nor is one of another tenant. The answer is the same.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "update": [
+          {
+           "id": 73,
+           "code": "T-1"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines.serials",
+    "list": "update",
+    "index": 0,
+    "within": [
+     {
+      "list": "update",
+      "index": 0
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "deep_line_not_there",
+   "why": "If the line is another tenant's, nothing is stored below it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 30,
+        "serials": {
+         "create": [
+          {
+           "id": 100,
+           "code": "T-1"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines",
+    "list": "update",
+    "index": 0
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "deep_twice",
+   "why": "A serial number is named once.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "update": [
+          {
+           "id": 70,
+           "code": "T-1"
+          }
+         ],
+         "delete": [
+          {
+           "id": 70
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "deep_in_deleted",
+   "why": "An entry of delete has nothing but the key.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "delete": [
+       {
+        "id": 10,
+        "serials": []
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "deep_changes_in_list",
+   "why": "An entry of a full list has a list.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": [
+      {
+       "id": 10,
+       "serials": {
+        "delete": [
+         {
+          "id": 70
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "deep_changes_in_new",
+   "why": "A new line has nothing below it that could change.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "serials": {
+         "create": [
+          {
+           "id": 100,
+           "code": "T-1"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "deep_missing",
+   "why": "Where the wrong entry stands.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2
+       },
+       {
+        "id": 61,
+        "product_id": 3,
+        "serials": [
+         {
+          "id": 100,
+          "code": "T-1"
+         },
+         {
+          "id": 101
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "lines.serials",
+    "index": 1,
+    "fields": [
+     "lines.serials.code"
+    ],
+    "within": [
+     {
+      "list": "create",
+      "index": 1
+     }
+    ]
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "deep_rule",
+   "why": "A rule of the serial numbers.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "lines": [
+      {
+       "id": 60,
+       "product_id": 1,
+       "serials": [
+        {
+         "id": 100,
+         "code": "T-123456789"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "details": {
+    "association": "lines.serials",
+    "index": 0,
+    "within": [
+     {
+      "index": 0
+     }
+    ]
+   },
+   "rules": [
+    [
+     "lines.serials.code",
+     "invalid_length"
+    ]
+   ],
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "deep_names_owner",
+   "why": "The key from the line is never named.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "create": [
+          {
+           "id": 100,
+           "code": "T-1",
+           "line_id": 10
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "field": "lines.serials.line_id"
+   },
+   "status": 403,
+   "error": "write_field_not_writable"
+  },
+  {
+   "id": "deep_no_left_out",
+   "why": "checks has no left_out. A new line and an explicit change need none.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "checks": [
+         {
+          "id": 110,
+          "result": "good"
+         }
+        ]
+       }
+      ],
+      "update": [
+       {
+        "id": 10,
+        "checks": {
+         "create": [
+          {
+           "id": 111,
+           "result": "bad"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 0
+     },
+     "lines.checks": {
+      "created": 2,
+      "changed": 0,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "checks": [
+     {
+      "id": 80,
+      "line_id": 10
+     },
+     {
+      "id": 110,
+      "line_id": 60
+     },
+     {
+      "id": 111,
+      "line_id": 10
+     }
+    ]
+   }
+  },
+  {
+   "id": "deep_no_full_list",
+   "why": "A full list does.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "checks": [
+         {
+          "id": 80
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "deep_no_full_list_new",
+   "why": "Line 60 is not there. The entry could have meant one that is, so the answer is the same.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": [
+      {
+       "id": 60,
+       "product_id": 2,
+       "checks": [
+        {
+         "id": 110
+        }
+       ]
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "deep_min_items",
+   "why": "A new visit needs a photo, and brings it.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "visits": {
+      "create": [
+       {
+        "id": 51,
+        "on_day": "2026-12-29",
+        "photos": [
+         {
+          "id": 120,
+          "title": "Gate"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "visits": {
+      "created": 1,
+      "changed": 0,
+      "deleted": 0
+     },
+     "visits.photos": {
+      "created": 1,
+      "changed": 0,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "photos": [
+     {
+      "id": 120,
+      "visit_id": 51
+     }
+    ]
+   }
+  },
+  {
+   "id": "deep_min_items_none",
+   "why": "Without one it is refused.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "visits": {
+      "create": [
+       {
+        "id": 51,
+        "on_day": "2026-12-29"
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "details": {
+    "association": "visits.photos",
+    "constraint": "min_items"
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "deep_way_closed",
+   "why": "photos says insert, and visits only insert: a visit that is there gets no other photo.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "visits": {
+      "update": [
+       {
+        "id": 50,
+        "photos": {
+         "create": [
+          {
+           "id": 120,
+           "title": "Gate"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "status": 403,
+   "error": "write_field_not_writable"
+  },
+  {
+   "id": "deep_all_or_nothing",
+   "why": "Both serial numbers have one code, so neither the order nor its line is stored.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "lines": [
+      {
+       "id": 60,
+       "product_id": 1,
+       "serials": [
+        {
+         "id": 100,
+         "code": "T-1"
+        },
+        {
+         "id": 101,
+         "code": "T-1"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "deep_upsert",
+   "why": "A row that is there. The lists are full lists on both levels.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-12",
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "serials": [
+        {
+         "id": 70,
+         "code": "T-1"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "created": false,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 1
+     },
+     "lines.serials": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 2
+     }
+    }
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     71,
+     72
+    ]
+   }
+  },
+  {
+   "id": "upsert_new",
+   "why": "No such number: a new row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "number": "A-40",
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "number": "A-40",
+      "note": "x"
+     }
+    ],
+    "created": true
+   }
+  },
+  {
+   "id": "upsert_there",
+   "why": "The row is there: it keeps its id and who made it, and the answer says so.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-12",
+     "note": "x",
+     "made_by": "eve"
+    },
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "number": "A-12",
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "number": "A-12",
+      "note": "x"
+     }
+    ],
+    "created": false,
+    "advice": [
+     {
+      "code": "kept",
+      "fields": [
+       "id",
+       "made_by"
+      ]
+     }
+    ]
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "made_by": "ada",
+      "note": "x"
+     }
+    ]
+   }
+  },
+  {
+   "id": "upsert_narrowed",
+   "why": "upsert_update_fields narrows what the row gets.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 2,
+     "number": "A-12",
+     "note": "x"
+    },
+    "upsert_update_fields": [
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "created": false
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "customer_id": 1,
+      "note": "x"
+     }
+    ]
+   }
+  },
+  {
+   "id": "upsert_fill_same",
+   "why": "A filled column takes the same value again.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-15",
+     "signed_by": "ben"
+    }
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "created": false
+   }
+  },
+  {
+   "id": "upsert_fill_other",
+   "why": "And no other one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-15",
+     "signed_by": "cy"
+    }
+   },
+   "details": {
+    "field": "signed_by"
+   },
+   "status": 403,
+   "error": "write_field_not_writable"
+  },
+  {
+   "id": "upsert_no_target",
+   "why": "conflict_target is always there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-12"
+    }
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "upsert_other_target",
+   "why": "It is one that the domain has.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "id"
+    ],
+    "assignments": {
+     "id": 12,
+     "customer_id": 1
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "upsert_as_insert",
+   "why": "What an insert needs is needed, also where the row is there.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "number": "A-12",
+     "note": "x"
+    }
+   },
+   "details": {
+    "fields": [
+     "customer_id"
+    ]
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "upsert_withheld",
+   "why": "The row with the key is one that the caller may not see. It fails like an insert.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-17"
+    }
+   },
+   "status": 422,
+   "error": "database_unique_violation"
+  },
+  {
+   "id": "upsert_lines",
+   "why": "A row that is there gets the list as a full list.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-12",
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 9
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "created": false,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     72
+    ]
+   }
+  },
+  {
+   "id": "upsert_revision",
+   "why": "An upsert takes no revision.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "upsert",
+    "conflict_target": [
+     "number"
+    ],
+    "assignments": {
+     "customer_id": 1,
+     "number": "A-12"
+    },
+    "row_revision": "x"
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "revision",
+   "why": "The text that a query returned.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   }
+  },
+  {
+   "id": "revision_header",
+   "why": "The same text in the header.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    },
+    "in": "header"
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   }
+  },
+  {
+   "id": "revision_stale",
+   "why": "Somebody else has changed the note.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    },
+    "then": {
+     "note": "Do not ring"
+    }
+   },
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "revision_stale_header",
+   "why": "The header has the same answer.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    },
+    "in": "header",
+    "then": {
+     "note": "Do not ring"
+    }
+   },
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "revision_other_column",
+   "why": "A column that the revision does not name.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    },
+    "then": {
+     "boxes": 2
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1
+   }
+  },
+  {
+   "id": "revision_not_readable",
+   "why": "A caller who may not read the note has no revision.",
+   "caller": "narrow",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "status": "closed"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    },
+    "by": "office"
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "revision_differs",
+   "why": "Header and body differ.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ],
+    "row_revision": "abc"
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    },
+    "in": "header"
+   },
+   "status": 422,
+   "error": "row_revision_mismatch"
+  },
+  {
+   "id": "if_match_any",
+   "why": "No star.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "if_match": "*",
+   "status": 422,
+   "error": "invalid_if_match"
+  },
+  {
+   "id": "if_match_weak",
+   "why": "No weak tag.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ]
+   },
+   "if_match": "W/\"abc\"",
+   "status": 422,
+   "error": "invalid_if_match"
+  },
+  {
+   "id": "if_match_insert",
+   "why": "An insert has no state before.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1
+    }
+   },
+   "if_match": "\"abc\"",
+   "status": 422,
+   "error": "if_match_not_supported"
+  },
+  {
+   "id": "revision_below",
+   "why": "An entry has the revision of its line.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "quantity": 3
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "revisions": [
+    {
+     "of": {
+      "id": 10
+     },
+     "in": "lines",
+     "at": [
+      "assignments",
+      "lines",
+      "update",
+      0
+     ]
+    }
+   ],
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 0
+     }
+    }
+   },
+   "after": {
+    "lines": [
+     {
+      "id": 10,
+      "quantity": 3
+     }
+    ]
+   }
+  },
+  {
+   "id": "revision_below_stale",
+   "why": "Somebody else has changed the line. Nothing is written, also not the note.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x",
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "quantity": 3
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "revisions": [
+    {
+     "of": {
+      "id": 10
+     },
+     "in": "lines",
+     "at": [
+      "assignments",
+      "lines",
+      "update",
+      0
+     ],
+     "then": {
+      "quantity": 7
+     }
+    }
+   ],
+   "details": {
+    "association": "lines",
+    "list": "update",
+    "index": 0
+   },
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "revision_below_delete_stale",
+   "why": "A line that is deleted by its name.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "delete": [
+       {
+        "id": 11
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "revisions": [
+    {
+     "of": {
+      "id": 11
+     },
+     "in": "lines",
+     "at": [
+      "assignments",
+      "lines",
+      "delete",
+      0
+     ],
+     "then": {
+      "quantity": 7
+     }
+    }
+   ],
+   "details": {
+    "association": "lines",
+    "list": "delete",
+    "index": 0
+   },
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "revision_below_left_out",
+   "why": "A full list goes without the revision of what it leaves out.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": [
+      {
+       "id": 10,
+       "quantity": 3
+      }
+     ]
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "revisions": [
+    {
+     "of": {
+      "id": 10
+     },
+     "in": "lines",
+     "at": [
+      "assignments",
+      "lines",
+      0
+     ]
+    }
+   ],
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     72
+    ]
+   }
+  },
+  {
+   "id": "revision_below_new",
+   "why": "A new line has none.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "create": [
+       {
+        "id": 60,
+        "product_id": 2,
+        "quantity": 1,
+        "row_revision": "x"
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "revision_below_not_there",
+   "why": "The table of the serials has no revision.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "update": [
+       {
+        "id": 10,
+        "serials": {
+         "update": [
+          {
+           "id": 70,
+           "code": "S-9",
+           "row_revision": "x"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "if_match_several",
+   "why": "A revision is for one row.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "in",
+      "value": [
+       12,
+       16
+      ]
+     }
+    ],
+    "expected_count": 2
+   },
+   "if_match": "\"abc\"",
+   "status": 422,
+   "error": "if_match_not_supported"
+  },
+  {
+   "id": "retry_first",
+   "why": "A key that nobody has used. The write is as without one.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "note": "x"
+     }
+    ]
+   }
+  },
+  {
+   "id": "retry_again",
+   "why": "The same request once more. Nothing is written, and the answer is that of the first.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {},
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "note": "x"
+     }
+    ],
+    "repeated": true
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40
+     }
+    ]
+   }
+  },
+  {
+   "id": "retry_other_order",
+   "why": "The order of the members says nothing.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44",
+    "returning": [
+     "id",
+     "note"
+    ],
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "operation": "insert"
+   },
+   "first": {
+    "request": {
+     "operation": "insert",
+     "assignments": {
+      "id": 40,
+      "customer_id": 1,
+      "number": "A-40",
+      "note": "x"
+     },
+     "returning": [
+      "id",
+      "note"
+     ],
+     "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "note": "x"
+     }
+    ],
+    "repeated": true
+   }
+  },
+  {
+   "id": "retry_row_changed",
+   "why": "The row is returned as it is now.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "then": {
+     "orders": [
+      {
+       "id": 40,
+       "note": "y"
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "note": "y"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "note": "y"
+     }
+    ],
+    "repeated": true
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "note": "y"
+     }
+    ]
+   }
+  },
+  {
+   "id": "retry_row_left",
+   "why": "It has left the domain since. It counts as it did, and is not returned.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "then": {
+     "orders": [
+      {
+       "id": 40,
+       "archived": true
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": null,
+    "rows": [],
+    "repeated": true
+   }
+  },
+  {
+   "id": "retry_delete",
+   "why": "A deleted row is not there to be returned.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "delete",
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 16
+     }
+    ],
+    "returning": [
+     "id"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {},
+   "data": {
+    "operation": "delete",
+    "affected_rows": 1,
+    "values": null,
+    "rows": [],
+    "repeated": true
+   },
+   "gone": {
+    "orders": [
+     16
+    ]
+   }
+  },
+  {
+   "id": "retry_below",
+   "why": "The numbers of the rows below are those of the first time.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "lines": {
+      "delete": [
+       {
+        "id": 11
+       }
+      ]
+     }
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 12
+     }
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {},
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 0,
+      "deleted": 1
+     }
+    },
+    "repeated": true
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     72
+    ]
+   }
+  },
+  {
+   "id": "retry_stale",
+   "why": "The first write has changed the revision. The second gets its answer all the same.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "update",
+    "assignments": {
+     "note": "x"
+    },
+    "filters": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": 15
+     }
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "revision": {
+    "of": {
+     "id": 15
+    }
+   },
+   "first": {},
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "repeated": true
+   }
+  },
+  {
+   "id": "retry_no_longer",
+   "why": "The caller may only read since then. The write is stored, and they learn it.",
+   "caller": "office_reading",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "caller": "office"
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "note": "x"
+     }
+    ],
+    "repeated": true
+   }
+  },
+  {
+   "id": "retry_no_longer_seen",
+   "why": "The caller may not see the note since then, so the answer has no row.",
+   "caller": "office_narrow",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "caller": "office"
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "repeated": true
+   }
+  },
+  {
+   "id": "retry_other_request",
+   "why": "The key was used for another order.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "y"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "request": {
+     "operation": "insert",
+     "assignments": {
+      "id": 40,
+      "customer_id": 1,
+      "number": "A-40",
+      "note": "x"
+     },
+     "returning": [
+      "id",
+      "note"
+     ],
+     "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+    }
+   },
+   "status": 422,
+   "error": "retry_key_reused"
+  },
+  {
+   "id": "retry_other_returning",
+   "why": "What is asked back is a part of the request.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "request": {
+     "operation": "insert",
+     "assignments": {
+      "id": 40,
+      "customer_id": 1,
+      "number": "A-40",
+      "note": "x"
+     },
+     "returning": [
+      "id",
+      "note"
+     ],
+     "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+    }
+   },
+   "status": 422,
+   "error": "retry_key_reused"
+  },
+  {
+   "id": "retry_of_another",
+   "why": "Another tenant has the same text. It is another key.",
+   "caller": "other",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 41,
+     "customer_id": 3
+    },
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "request": {
+     "operation": "insert",
+     "assignments": {
+      "id": 40,
+      "customer_id": 1,
+      "number": "A-40",
+      "note": "x"
+     },
+     "returning": [
+      "id",
+      "note"
+     ],
+     "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+    },
+    "caller": "office"
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "tenant_id": 1
+     },
+     {
+      "id": 41,
+      "tenant_id": 2
+     }
+    ]
+   }
+  },
+  {
+   "id": "retry_of_colleague",
+   "why": "Nor does it belong to a colleague.",
+   "caller": "colleague",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 41,
+     "customer_id": 1,
+     "number": "A-41",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "request": {
+     "operation": "insert",
+     "assignments": {
+      "id": 40,
+      "customer_id": 1,
+      "number": "A-40",
+      "note": "x"
+     },
+     "returning": [
+      "id",
+      "note"
+     ],
+     "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+    },
+    "caller": "office"
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 41,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 41,
+      "note": "x"
+     }
+    ]
+   }
+  },
+  {
+   "id": "retry_after_refusal",
+   "why": "The first request was refused, so its key is free.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {
+    "request": {
+     "operation": "insert",
+     "assignments": {
+      "id": 40,
+      "number": "A-40"
+     },
+     "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+    }
+   },
+   "data": {
+    "operation": "insert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "note": "x"
+     }
+    ]
+   }
+  },
+  {
+   "id": "retry_key_short",
+   "why": "At least 16 characters.",
+   "caller": "office",
+   "to": "write",
+   "request": {
+    "operation": "insert",
+    "assignments": {
+     "id": 40,
+     "customer_id": 1,
+     "number": "A-40",
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "note"
+    ],
+    "retry_key": "1"
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act",
+   "why": "An action hands its list to the lines.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "status": "packed"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "status": "packed"
+     }
+    ],
+    "below": {
+     "lines": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "after": {
+    "lines": [
+     {
+      "id": 10,
+      "quantity": 3
+     },
+     {
+      "id": 60,
+      "order_id": 12
+     }
+    ]
+   },
+   "gone": {
+    "lines": [
+     11
+    ],
+    "serials": [
+     72
+    ]
+   }
+  },
+  {
+   "id": "act_revisions",
+   "why": "Each target has its own.",
+   "caller": "office",
+   "to": "actions/drop",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 16
+     }
+    ]
+   },
+   "revisions": [
+    {
+     "of": {
+      "id": 12
+     },
+     "in": "orders",
+     "at": [
+      "targets",
+      0
+     ]
+    },
+    {
+     "of": {
+      "id": 16
+     },
+     "in": "orders",
+     "at": [
+      "targets",
+      1
+     ]
+    }
+   ],
+   "data": {
+    "operation": "delete",
+    "affected_rows": 2
+   },
+   "gone": {
+    "orders": [
+     12,
+     16
+    ]
+   }
+  },
+  {
+   "id": "act_revisions_stale",
+   "why": "One of two orders has changed, so none is dropped.",
+   "caller": "office",
+   "to": "actions/drop",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 16
+     }
+    ]
+   },
+   "revisions": [
+    {
+     "of": {
+      "id": 12
+     },
+     "in": "orders",
+     "at": [
+      "targets",
+      0
+     ]
+    },
+    {
+     "of": {
+      "id": 16
+     },
+     "in": "orders",
+     "at": [
+      "targets",
+      1
+     ],
+     "then": {
+      "note": "Do not ring"
+     }
+    }
+   ],
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "act_revision",
+   "why": "One target takes a revision.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "revision": {
+    "of": {
+     "id": 12
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "status": "packed"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "status": "packed"
+     }
+    ],
+    "below": {
+     "lines": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "act_unknown",
+   "why": "There is no such action.",
+   "caller": "office",
+   "to": "actions/burn",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "act_not_theirs",
+   "why": "An action that needs a capability has the same answer.",
+   "caller": "guest",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    }
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "act_no_target",
+   "why": "An update needs a target.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act_two_targets",
+   "why": "pack is for one row.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 16
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "act_target_as_number",
+   "why": "A target is an object, also with one column.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     12
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    }
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act_if",
+   "why": "The order is packed already.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "act_not_there",
+   "why": "The same answer as for a row that is not there.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 20
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "act_input_missing",
+   "why": "A required input.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "details": {
+    "input": "lines"
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "act_input_unknown",
+   "why": "An input that the action does not have.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ],
+     "speed": 1
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act_entry_rule",
+   "why": "The entry is named by the input.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 0
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "details": {
+    "input": "lines",
+    "index": 0
+   },
+   "rules": [
+    [
+     "lines.quantity",
+     "numeric_range"
+    ]
+   ],
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "act_default_case",
+   "why": "The default of an input chooses the case.",
+   "caller": "office",
+   "to": "actions/send",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 15,
+     "carrier": "own"
+    },
+    "rows": [
+     {
+      "id": 15,
+      "carrier": "own"
+     }
+    ]
+   }
+  },
+  {
+   "id": "act_case",
+   "why": "A case with an input of its own.",
+   "caller": "office",
+   "to": "actions/send",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "how": "other",
+     "carrier": "Fast"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 15,
+     "carrier": "Fast"
+    },
+    "rows": [
+     {
+      "id": 15,
+      "carrier": "Fast"
+     }
+    ]
+   }
+  },
+  {
+   "id": "act_no_case",
+   "why": "No case has this value.",
+   "caller": "office",
+   "to": "actions/send",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "how": "air"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act_input_of_other_case",
+   "why": "This input belongs to another case.",
+   "caller": "office",
+   "to": "actions/send",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "how": "own",
+     "carrier": "Fast"
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act_upsert_new",
+   "why": "An action that creates a row.",
+   "caller": "office",
+   "to": "actions/record",
+   "request": {
+    "inputs": {
+     "id": 40,
+     "number": "A-40",
+     "customer": 1
+    },
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "number": "A-40",
+     "note": null
+    },
+    "rows": [
+     {
+      "id": 40,
+      "number": "A-40",
+      "note": null
+     }
+    ],
+    "created": true
+   }
+  },
+  {
+   "id": "act_upsert_there",
+   "why": "Or changes the one that is there. It names the inputs that did not count.",
+   "caller": "office",
+   "to": "actions/record",
+   "request": {
+    "inputs": {
+     "id": 40,
+     "number": "A-12",
+     "customer": 1,
+     "note": "x"
+    },
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   },
+   "data": {
+    "operation": "upsert",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "number": "A-12",
+     "note": "x"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "number": "A-12",
+      "note": "x"
+     }
+    ],
+    "created": false,
+    "advice": [
+     {
+      "code": "kept",
+      "inputs": [
+       "id"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "act_upsert_target",
+   "why": "It has no targets.",
+   "caller": "office",
+   "to": "actions/record",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "number": "A-12",
+     "customer": 1
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "act_delete",
+   "why": "An action that deletes.",
+   "caller": "office",
+   "to": "actions/drop",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 16
+     }
+    ]
+   },
+   "data": {
+    "operation": "delete",
+    "affected_rows": 2
+   },
+   "gone": {
+    "orders": [
+     12,
+     16
+    ]
+   }
+  },
+  {
+   "id": "act_host_row",
+   "why": "Nobody has said that the host checked this row.",
+   "caller": "office",
+   "to": "actions/hand_over",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "carrier": "Fast"
+    }
+   },
+   "status": 501,
+   "error": "unsupported_feature"
+  },
+  {
+   "id": "act_only_reads",
+   "why": "Who only reads runs no action.",
+   "caller": "reader",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "act_deep",
+   "why": "The list of an action, with a list in an entry.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 2,
+       "serials": [
+        {
+         "id": 70,
+         "code": "S-1"
+        },
+        {
+         "id": 100,
+         "code": "T-1",
+         "seal": "blue"
+        }
+       ]
+      },
+      {
+       "id": 11,
+       "product_id": 4,
+       "quantity": 1
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "below": {
+     "lines": {
+      "created": 0,
+      "changed": 2,
+      "deleted": 0
+     },
+     "lines.serials": {
+      "created": 1,
+      "changed": 1,
+      "deleted": 1
+     }
+    }
+   },
+   "after": {
+    "serials": [
+     {
+      "id": 70,
+      "code": "S-1"
+     },
+     {
+      "id": 72,
+      "line_id": 11
+     },
+     {
+      "id": 100,
+      "line_id": 10,
+      "seal": "blue"
+     }
+    ]
+   },
+   "gone": {
+    "serials": [
+     71
+    ]
+   }
+  },
+  {
+   "id": "act_deep_missing",
+   "why": "The entry is named from the input on.",
+   "caller": "office",
+   "to": "actions/pack",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 11,
+       "product_id": 4,
+       "quantity": 1
+      },
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 2,
+       "serials": [
+        {
+         "id": 70
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "details": {
+    "input": "lines",
+    "association": "serials",
+    "index": 0,
+    "within": [
+     {
+      "index": 1
+     }
+    ]
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "preview",
+   "why": "What the action would do. Nothing is written.",
+   "caller": "office",
+   "to": "actions/close/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "data": {
+    "action": "close",
+    "operation": "update",
+    "inputs": {
+     "reason": "paid"
+    },
+    "changes": [
+     {
+      "field": "close_reason",
+      "value": "paid"
+     },
+     {
+      "field": "status",
+      "value": "closed"
+     }
+    ],
+    "rows": [
+     {
+      "target": {
+       "id": 12
+      },
+      "values": {
+       "id": 12,
+       "number": "A-12",
+       "status": "open",
+       "close_reason": null
+      }
+     },
+     {
+      "target": {
+       "id": 15
+      },
+      "values": {
+       "id": 15,
+       "number": "A-15",
+       "status": "packed",
+       "close_reason": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "preview_lines",
+   "why": "The lines that it makes, changes and deletes, and what goes with a line. The order of changes and of fields says nothing.",
+   "caller": "office",
+   "to": "actions/pack/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    }
+   },
+   "without": [
+    "rows"
+   ],
+   "data": {
+    "action": "pack",
+    "operation": "update",
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "changes": [
+     {
+      "field": "status",
+      "value": "packed"
+     }
+    ],
+    "below": {
+     "lines": {
+      "created": [
+       {
+        "changes": [
+         {
+          "field": "id",
+          "value": 60
+         },
+         {
+          "field": "product_id",
+          "value": 2
+         },
+         {
+          "field": "quantity",
+          "value": 1
+         }
+        ]
+       }
+      ],
+      "changed": [
+       {
+        "target": {
+         "id": 10
+        },
+        "values": {
+         "id": 10,
+         "product_id": 1,
+         "quantity": 2
+        },
+        "changes": [
+         {
+          "field": "product_id",
+          "value": 1
+         },
+         {
+          "field": "quantity",
+          "value": 3
+         }
+        ]
+       }
+      ],
+      "deleted": [
+       {
+        "target": {
+         "id": 11
+        },
+        "values": {
+         "id": 11,
+         "product_id": 4,
+         "quantity": 1
+        },
+        "below": {
+         "serials": {
+          "created": [],
+          "changed": [],
+          "deleted": [
+           {
+            "target": {
+             "id": 72
+            },
+            "values": {
+             "id": 72,
+             "code": "S-3"
+            }
+           }
+          ]
+         }
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "preview_deep",
+   "why": "What happens further down stands in the row above. A value that nobody reads back stands nowhere.",
+   "caller": "office",
+   "to": "actions/pack/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 2,
+       "serials": [
+        {
+         "id": 70,
+         "code": "S-1"
+        },
+        {
+         "id": 100,
+         "code": "T-1",
+         "seal": "blue"
+        }
+       ]
+      },
+      {
+       "id": 11,
+       "product_id": 4,
+       "quantity": 1
+      }
+     ]
+    }
+   },
+   "without": [
+    "rows"
+   ],
+   "data": {
+    "action": "pack",
+    "operation": "update",
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 2,
+       "serials": [
+        {
+         "id": 70,
+         "code": "S-1"
+        },
+        {
+         "id": 100,
+         "code": "T-1"
+        }
+       ]
+      },
+      {
+       "id": 11,
+       "product_id": 4,
+       "quantity": 1
+      }
+     ]
+    },
+    "inputs_not_shown": [
+     "lines.0.serials.1.seal"
+    ],
+    "changes": [
+     {
+      "field": "status",
+      "value": "packed"
+     }
+    ],
+    "below": {
+     "lines": {
+      "created": [],
+      "deleted": [],
+      "changed": [
+       {
+        "target": {
+         "id": 10
+        },
+        "values": {
+         "id": 10,
+         "product_id": 1,
+         "quantity": 2
+        },
+        "changes": [
+         {
+          "field": "product_id",
+          "value": 1
+         },
+         {
+          "field": "quantity",
+          "value": 2
+         }
+        ],
+        "below": {
+         "serials": {
+          "created": [
+           {
+            "changes": [
+             {
+              "field": "code",
+              "value": "T-1"
+             },
+             {
+              "field": "id",
+              "value": 100
+             }
+            ]
+           }
+          ],
+          "changed": [
+           {
+            "target": {
+             "id": 70
+            },
+            "values": {
+             "id": 70,
+             "code": "S-1"
+            },
+            "changes": [
+             {
+              "field": "code",
+              "value": "S-1"
+             }
+            ]
+           }
+          ],
+          "deleted": [
+           {
+            "target": {
+             "id": 71
+            },
+            "values": {
+             "id": 71,
+             "code": "S-2"
+            }
+           }
+          ]
+         }
+        }
+       },
+       {
+        "target": {
+         "id": 11
+        },
+        "values": {
+         "id": 11,
+         "product_id": 4,
+         "quantity": 1
+        },
+        "changes": [
+         {
+          "field": "product_id",
+          "value": 4
+         },
+         {
+          "field": "quantity",
+          "value": 1
+         }
+        ]
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "preview_new",
+   "why": "An upsert says whether the row is new. Then the changes have what the domain gives a new row too.",
+   "caller": "office",
+   "to": "actions/record/preview",
+   "request": {
+    "inputs": {
+     "number": "A-40",
+     "customer": 1
+    }
+   },
+   "data": {
+    "action": "record",
+    "operation": "upsert",
+    "created": true,
+    "inputs": {
+     "number": "A-40",
+     "customer": 1
+    },
+    "changes": [
+     {
+      "field": "archived",
+      "value": false
+     },
+     {
+      "field": "customer_id",
+      "value": 1
+     },
+     {
+      "field": "kind",
+      "value": "sale"
+     },
+     {
+      "field": "number",
+      "value": "A-40"
+     },
+     {
+      "field": "status",
+      "value": "open"
+     },
+     {
+      "field": "tenant_id",
+      "value": 1
+     }
+    ],
+    "rows": []
+   }
+  },
+  {
+   "id": "preview_write_only",
+   "why": "The input is named, and its value nowhere.",
+   "caller": "office",
+   "to": "actions/set_pin/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "pin": "1234"
+    }
+   },
+   "without": [
+    "rows"
+   ],
+   "data": {
+    "action": "set_pin",
+    "operation": "update",
+    "inputs": {},
+    "inputs_not_shown": [
+     "pin"
+    ],
+    "changes": []
+   }
+  },
+  {
+   "id": "preview_if",
+   "why": "The preview refuses what the action would.",
+   "caller": "office",
+   "to": "actions/pack/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "lines": [
+      {
+       "id": 10,
+       "product_id": 1,
+       "quantity": 3
+      },
+      {
+       "product_id": 2,
+       "quantity": 1,
+       "id": 60
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "preview_not_theirs",
+   "why": "And the same callers.",
+   "caller": "guest",
+   "to": "actions/close/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "yes",
+   "why": "With the yes of a person the action runs.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "yes": {
+    "by": "dana"
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 12,
+     "status": "closed"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "status": "closed"
+     },
+     {
+      "id": 15,
+      "status": "closed"
+     }
+    ],
+    "confirmed_by": "dana"
+   }
+  },
+  {
+   "id": "yes_missing",
+   "why": "Without one it does not.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "status": 428,
+   "error": "action_confirmation_required"
+  },
+  {
+   "id": "yes_changed",
+   "why": "A row that they saw has changed.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "yes": {
+    "by": "dana",
+    "then": {
+     "orders": [
+      {
+       "id": 12,
+       "status": "packed"
+      }
+     ]
+    }
+   },
+   "status": 409,
+   "error": "action_confirmation_outdated"
+  },
+  {
+   "id": "yes_for_another",
+   "why": "They agreed to another reason.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "yes": {
+    "by": "dana",
+    "to": {
+     "targets": [
+      {
+       "id": 12
+      },
+      {
+       "id": 15
+      }
+     ],
+     "inputs": {
+      "reason": "lost"
+     },
+     "returning": [
+      "id",
+      "status"
+     ]
+    }
+   },
+   "status": 409,
+   "error": "action_confirmation_outdated"
+  },
+  {
+   "id": "yes_not_shown",
+   "why": "Something has changed that they were not shown.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "yes": {
+    "by": "dana",
+    "then": {
+     "orders": [
+      {
+       "id": 12,
+       "note": "x"
+      }
+     ]
+    }
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 12,
+     "status": "closed"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "status": "closed"
+     },
+     {
+      "id": 15,
+      "status": "closed"
+     }
+    ],
+    "confirmed_by": "dana"
+   }
+  },
+  {
+   "id": "yes_used",
+   "why": "A yes serves once.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ]
+   },
+   "yes": {
+    "by": "dana",
+    "used": true
+   },
+   "status": 409,
+   "error": "action_confirmation_used"
+  },
+  {
+   "id": "retry_yes",
+   "why": "The yes is used, by this very request. With its key the caller gets the answer.",
+   "caller": "office",
+   "to": "actions/close",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "yes": {
+    "by": "dana"
+   },
+   "first": {},
+   "data": {
+    "operation": "update",
+    "affected_rows": 2,
+    "values": {
+     "id": 12,
+     "status": "closed"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "status": "closed"
+     },
+     {
+      "id": 15,
+      "status": "closed"
+     }
+    ],
+    "confirmed_by": "dana",
+    "repeated": true
+   }
+  },
+  {
+   "id": "retry_preview",
+   "why": "A preview does nothing with a key.",
+   "caller": "office",
+   "to": "actions/close/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     },
+     {
+      "id": 15
+     }
+    ],
+    "inputs": {
+     "reason": "paid"
+    },
+    "returning": [
+     "id",
+     "status"
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "data": {
+    "action": "close",
+    "operation": "update",
+    "inputs": {
+     "reason": "paid"
+    },
+    "changes": [
+     {
+      "field": "close_reason",
+      "value": "paid"
+     },
+     {
+      "field": "status",
+      "value": "closed"
+     }
+    ],
+    "rows": [
+     {
+      "target": {
+       "id": 12
+      },
+      "values": {
+       "id": 12,
+       "number": "A-12",
+       "status": "open",
+       "close_reason": null
+      }
+     },
+     {
+      "target": {
+       "id": 15
+      },
+      "values": {
+       "id": 15,
+       "number": "A-15",
+       "status": "packed",
+       "close_reason": null
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

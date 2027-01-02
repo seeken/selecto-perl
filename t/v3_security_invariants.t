@@ -236,7 +236,8 @@ subtest 'Invariant 3: required_filters apply faithfully or fail closed with unsu
     ok( $u_err eq 'cardinality_mismatch' || $u_err eq 'write_scope_violation',
         "update targeting row excluded by not_in/starts_with required_filters refused ($u_err)" );
 
-    # Purely complex root required_filter (starts_with) refuses target row via write_scope_violation
+    # Purely complex root required_filter (starts_with) refuses target row with
+    # cardinality_mismatch (indistinguishable from a missing/other-tenant row).
     my $d_sw = Selecto::Domain->parse( base_doc( required_filters => [ [ 'starts_with', 'code', 'ORD-' ] ] ) );
     my $e_sw = Selecto::Engine->new( domain => $d_sw, adapter => $adapter, scope => { tenant => 10 } );
     is(
@@ -249,8 +250,8 @@ subtest 'Invariant 3: required_filters apply faithfully or fail closed with unsu
                   ->execute;
             }
         ),
-        'write_scope_violation',
-        'update targeting row failing starts_with required_filter refused with write_scope_violation'
+        'cardinality_mismatch',
+        'update targeting row failing starts_with required_filter refused with cardinality_mismatch'
     );
 
     # 3b. context operand in eq, in, not_in, starts_with (NEVER treated as literal ['context', 'name']!)

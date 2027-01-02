@@ -238,6 +238,16 @@ sub plan {
         }
         for my $col ( sort keys %merged_tpl ) {
             my $raw_v = $merged_tpl{$col};
+            if (   ref($raw_v) eq 'ARRAY'
+                && @$raw_v == 2
+                && !ref( $raw_v->[0] )
+                && $raw_v->[0] eq 'input'
+                && !ref( $raw_v->[1] )
+                && !exists( $inputs->{ $raw_v->[1] } ) )
+            {
+                # Optional input omitted without default leaves the column alone.
+                next;
+            }
             my ( $val, $sys ) =
               _resolve_v3_value( $raw_v, $inputs, $context, $action_id, $col );
             $changes->{$col} = $val;

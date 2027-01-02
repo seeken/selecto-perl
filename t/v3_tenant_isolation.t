@@ -107,6 +107,37 @@ for my $name ( TestDatabases::names() ) {
         is_deeply $dbh->selectcol_arrayref('SELECT id FROM items ORDER BY id'),
           $trusted ? [2] : [ 1, 2 ], "$name stored rows with site from $source";
     }
+
+    # A domain with "tenants": "all" omits only the tenant scope; any further
+    # scope in rows (such as site) MUST still be enforced on reads and writes.
+    my %all_tenants_doc = %{ $cases->{domain} };
+    delete $all_tenants_doc{writes};
+    $all_tenants_doc{tenants} = 'all';
+    my $all_dom = Selecto::Domain->parse( \%all_tenants_doc );
+    $dbh->do('DELETE FROM items');
+    $dbh->do('INSERT INTO items VALUES(1,7,10,0),(2,8,10,0),(3,8,20,0)');
+    my $all_no_site = Selecto::Engine->new( domain => $all_dom, adapter => $adapter );
+    my $read_ok     = eval { $all_no_site->all( $all_no_site->query->select('id') ); 1 };
+    my $read_err    = $@;
+    is( $read_ok ? '' : ( ref($read_err) ? $read_err->code : "$read_err" ),
+        'missing_tenant_scope', "$name all-tenants read without site scope is refused" );
+    my $all_with_site = Selecto::Engine->new( domain => $all_dom, adapter => $adapter, scope => { site => 10 } );
+    is_deeply(
+        $all_with_site->all( $all_with_site->query->select('id')->order_by( 'id', 'asc' ) )->{rows},
+        [ [1], [2] ],
+        "$name all-tenants read with site=10 returns site 10 rows across tenants only"
+    );
+    my $all_cmd = Selecto::Write::Command->new(
+        operation => 'delete',
+        relation  => 'items',
+        predicate => Selecto::Expression->eq( 'id', 1 ),
+    );
+    my $all_w_ok  = eval { $all_no_site->_apply_write_tenant( $all_cmd, undef ); 1 };
+    my $all_w_err = $@;
+    is( $all_w_ok ? '' : ( ref($all_w_err) ? $all_w_err->code : "$all_w_err" ),
+        'missing_tenant_scope', "$name all-tenants write scope enforcement without site is refused" );
+    is_deeply $dbh->selectcol_arrayref('SELECT id FROM items ORDER BY id'),
+      [ 1, 2, 3 ], "$name all-tenants write without site leaves rows untouched";
     $dbh->disconnect;
 }
 done_testing;

@@ -29,6 +29,7 @@ BEGIN {
       action_policy_mismatch
       action_precondition_field_not_found
       action_preconditions_unsupported_operation
+      action_refused
       action_scope_mismatch
       action_variant_not_found
       ad_hoc_join_forbidden
@@ -335,6 +336,7 @@ BEGIN {
       result_limit_exceeded
       retarget_not_allowed
       returning_policy_violation
+      retry_key_conflict
       revision_not_found
       route_not_found
       row_revision_mismatch

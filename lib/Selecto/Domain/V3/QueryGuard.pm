@@ -167,15 +167,97 @@ sub _check_visible {
     }
 }
 
+sub _check_selectable {
+    my ( $domain, $path, $query_sources ) = @_;
+    return
+         if $path =~ /\A([^.]+)\.[^.]+\z/
+      && $query_sources
+      && exists $query_sources->{$1};
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    Selecto::Error->throw(
+        'invalid_query',
+        "field $path is not selectable",
+        { field => $path, reason => 'not_selectable' }
+    ) if _flag_false( $meta, 'selectable' );
+}
+
+sub _check_filterable_op {
+    my ( $domain, $path, $op, $query_sources ) = @_;
+    return
+         if $path =~ /\A([^.]+)\.[^.]+\z/
+      && $query_sources
+      && exists $query_sources->{$1};
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    Selecto::Error->throw(
+        'invalid_query',
+        "field $path is not filterable",
+        { field => $path, reason => 'not_filterable' }
+    ) if _flag_false( $meta, 'filterable' );
+    if ( defined($op) && exists( $COMP_ALIASES{$op} ) && ref( $meta->{comparators} ) eq 'ARRAY' ) {
+        my %allowed = map  { $_ => 1 } @{ $meta->{comparators} };
+        my $ok      = grep { $allowed{$_} } @{ $COMP_ALIASES{$op} };
+        Selecto::Error->throw(
+            'invalid_query',
+            "comparator $op is not allowed on field $path",
+            {
+                field      => $path,
+                comparator => $op,
+                reason     => 'comparator_not_allowed'
+            }
+        ) unless $ok;
+    }
+}
+
+sub _check_sortable {
+    my ( $domain, $path, $query_sources ) = @_;
+    return
+         if $path =~ /\A([^.]+)\.[^.]+\z/
+      && $query_sources
+      && exists $query_sources->{$1};
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    Selecto::Error->throw(
+        'invalid_query',
+        "field $path is not sortable",
+        { field => $path, reason => 'not_sortable' }
+    ) if _flag_false( $meta, 'sortable' );
+}
+
+sub _check_aggregatable {
+    my ( $domain, $path, $fn, $query_sources ) = @_;
+    return
+         if $path =~ /\A([^.]+)\.[^.]+\z/
+      && $query_sources
+      && exists $query_sources->{$1};
+    my $meta = eval { $domain->_field_metadata_view($path) };
+    Selecto::Error->throw(
+        'invalid_query',
+        "field $path is not aggregatable",
+        { field => $path, reason => 'not_aggregatable' }
+    ) if _flag_false( $meta, 'aggregatable' );
+    if ( defined($fn) && ref( $meta->{aggregate_functions} ) eq 'ARRAY' ) {
+        my %allowed = map { $_ => 1 } @{ $meta->{aggregate_functions} };
+        Selecto::Error->throw(
+            'invalid_query',
+            "aggregate function $fn is not allowed on field $path",
+            {
+                field    => $path,
+                function => $fn,
+                reason   => 'aggregate_function_not_allowed'
+            }
+        ) unless $allowed{$fn};
+    }
+}
+
 sub _check_selection {
-    my ( $domain, $expr, $query_sources, $caps ) = @_;
+    my ( $domain, $expr, $query_sources, $caps, $prefix ) = @_;
     return unless blessed($expr) && $expr->isa('Selecto::Expression');
     return if $expr->{_domain_authored};
+    $prefix //= '';
 
     my $kind = $expr->kind;
     my $args = $expr->arguments;
     if ( $kind eq 'related_collection' || $kind eq 'related_rows' ) {
-        my $ap     = $args->[0];
+        my $ap     = length($prefix) ? "$prefix$args->[0]" : "$args->[0]";
         my $fields = $args->[1] // [];
         my $opts   = ref( $args->[2] ) eq 'HASH' ? $args->[2] : {};
         if ( $domain->association_is_hidden($ap) ) {
@@ -187,24 +269,36 @@ sub _check_selection {
         }
         for my $entry (@$fields) {
             if ( ref($entry) eq 'HASH' && blessed( $entry->{expression} ) ) {
+                my $sub_prefix =
+                  ( $entry->{expression}->kind eq 'related_collection'
+                      || $entry->{expression}->kind eq 'related_rows' )
+                  ? "$ap."
+                  : '';
                 _check_selection( $domain, $entry->{expression},
-                    $query_sources, $caps );
+                    $query_sources, $caps, $sub_prefix );
             }
             elsif ( defined($entry) && !ref($entry) ) {
                 _check_field_access( $domain, "$ap.$entry", $query_sources,
                     $caps );
+                _check_selectable( $domain, "$ap.$entry", $query_sources );
             }
         }
         for my $f ( @{ $opts->{filters} // [] } ) {
             if ( blessed($f) && $f->isa('Selecto::Expression') ) {
-                _check_visible( $domain, $f, $query_sources, $caps, "$ap." );
+                _check_predicate( $domain, $f, $query_sources, $caps, "$ap." );
             }
             elsif (ref($f) eq 'ARRAY'
                 && defined( $f->[0] )
                 && !ref( $f->[0] ) )
             {
-                _check_field_access( $domain, "$ap.$f->[0]", $query_sources,
-                    $caps );
+                my $fpath = "$ap.$f->[0]";
+                _check_field_access( $domain, $fpath, $query_sources, $caps );
+                my $op =
+                    @$f == 2 ? ( defined( $f->[1] ) ? 'eq' : 'is_null' )
+                  : @$f >= 3 && defined( $f->[1] ) && !ref( $f->[1] )
+                  ? ( $f->[1] eq '!=' || $f->[1] eq '<>' || $f->[1] eq 'neq' ? 'ne' : $f->[1] eq '=' ? 'eq' : $f->[1] )
+                  : undef;
+                _check_filterable_op( $domain, $fpath, $op, $query_sources );
             }
         }
         if ( !$expr->{_internal_order_by} ) {
@@ -215,10 +309,18 @@ sub _check_selection {
                 {
                     _check_field_access( $domain, "$ap.$o->[0]",
                         $query_sources, $caps );
+                    _check_sortable( $domain, "$ap.$o->[0]", $query_sources );
+                }
+                elsif ( ref($o) eq 'ARRAY' && blessed( $o->[0] ) ) {
+                    _check_visible( $domain, $o->[0], $query_sources, $caps, "$ap." );
+                    for my $op ( Selecto::Expression->field_references( $o->[0] ) ) {
+                        _check_sortable( $domain, "$ap.$op", $query_sources );
+                    }
                 }
                 elsif ( defined($o) && !ref($o) ) {
                     _check_field_access( $domain, "$ap.$o", $query_sources,
                         $caps );
+                    _check_sortable( $domain, "$ap.$o", $query_sources );
                 }
             }
         }
@@ -226,61 +328,36 @@ sub _check_selection {
             && defined( $opts->{aggregate}{field} )
             && !ref( $opts->{aggregate}{field} ) )
         {
-            _check_field_access( $domain, "$ap.$opts->{aggregate}{field}",
-                $query_sources, $caps );
+            my $apath = "$ap.$opts->{aggregate}{field}";
+            _check_field_access( $domain, $apath, $query_sources, $caps );
+            my $afn = $opts->{aggregate}{function} // $opts->{aggregate}{op};
+            $afn = $AGG_KIND{$afn} if defined($afn) && exists( $AGG_KIND{$afn} );
+            _check_aggregatable( $domain, $apath, $afn, $query_sources );
         }
         return;
     }
 
-    _check_visible( $domain, $expr, $query_sources, $caps );
+    _check_visible( $domain, $expr, $query_sources, $caps, $prefix );
 
     if ( $kind eq 'field' ) {
-        my $path = $args->[0];
-        return
-             if $path =~ /\A([^.]+)\.[^.]+\z/
-          && $query_sources
-          && exists $query_sources->{$1};
-        my $meta = $domain->_field_metadata_view($path);
-        Selecto::Error->throw(
-            'invalid_query',
-            "field $path is not selectable",
-            { field => $path, reason => 'not_selectable' }
-        ) if _flag_false( $meta, 'selectable' );
+        my $raw  = $args->[0];
+        my $path = length($prefix) ? "$prefix$raw" : "$raw";
+        _check_selectable( $domain, $path, $query_sources );
     }
     elsif ( exists $AGG_KIND{$kind} ) {
         my $fn = $AGG_KIND{$kind};
-        for my $path ( Selecto::Expression->field_references($expr) ) {
-            next
-              if $path =~ /\A([^.]+)\.[^.]+\z/
-              && $query_sources
-              && exists $query_sources->{$1};
-            my $meta = $domain->_field_metadata_view($path);
-            Selecto::Error->throw(
-                'invalid_query',
-                "field $path is not aggregatable",
-                { field => $path, reason => 'not_aggregatable' }
-            ) if _flag_false( $meta, 'aggregatable' );
-            if ( ref( $meta->{aggregate_functions} ) eq 'ARRAY' ) {
-                my %allowed = map { $_ => 1 } @{ $meta->{aggregate_functions} };
-                Selecto::Error->throw(
-                    'invalid_query',
-                    "aggregate function $fn is not allowed on field $path",
-                    {
-                        field    => $path,
-                        function => $fn,
-                        reason   => 'aggregate_function_not_allowed'
-                    }
-                ) unless $allowed{$fn};
-            }
+        for my $raw ( Selecto::Expression->field_references($expr) ) {
+            my $path = length($prefix) ? "$prefix$raw" : "$raw";
+            _check_aggregatable( $domain, $path, $fn, $query_sources );
         }
     }
     else {
         for my $a (@$args) {
             if ( blessed($a) && $a->isa('Selecto::Expression') ) {
-                _check_selection( $domain, $a, $query_sources, $caps );
+                _check_selection( $domain, $a, $query_sources, $caps, $prefix );
             }
             elsif ( ref($a) eq 'ARRAY' ) {
-                _check_selection( $domain, $_, $query_sources, $caps )
+                _check_selection( $domain, $_, $query_sources, $caps, $prefix )
                   for grep { blessed($_) } @$a;
             }
         }
@@ -476,17 +553,12 @@ sub enforce {
             && $expr->isa('Selecto::Expression')
             && $expr->kind eq 'field' )
         {
-            my $path = $expr->arguments->[0];
-            next
-              if $path =~ /\A([^.]+)\.[^.]+\z/
-              && $query_sources
-              && exists $query_sources->{$1};
-            my $meta = $domain->_field_metadata_view($path);
-            Selecto::Error->throw(
-                'invalid_query',
-                "field $path is not sortable",
-                { field => $path, reason => 'not_sortable' }
-            ) if _flag_false( $meta, 'sortable' );
+            _check_sortable( $domain, $expr->arguments->[0], $query_sources );
+        }
+        elsif ( blessed($expr) && $expr->isa('Selecto::Expression') ) {
+            for my $path ( Selecto::Expression->field_references($expr) ) {
+                _check_sortable( $domain, $path, $query_sources );
+            }
         }
     }
 

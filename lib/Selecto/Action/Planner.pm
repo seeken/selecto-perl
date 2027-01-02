@@ -537,17 +537,8 @@ sub prerequisites {
     {
         my @guards;
         for my $cond ( @{ $action->{if} } ) {
-            next unless ref($cond) eq 'ARRAY' && @$cond >= 2;
-            my $op  = $cond->[0];
-            my $col = $cond->[1];
-            next if ref($col);
-            push @guards,
-              {
-                type       => 'field_equals',
-                field      => $col,
-                comparator => ( $op eq 'ne' ? 'neq' : $op ),
-                ( @$cond >= 3 ? ( value => $cond->[2] ) : () ),
-              };
+            my $guard = _v3_if_prerequisite($cond);
+            push @guards, $guard if defined $guard;
         }
         return \@guards;
     }
@@ -577,6 +568,63 @@ sub prerequisites {
         reason     => 'transition_from'
       };
     return $guards;
+}
+
+sub _v3_if_prerequisite {
+    my ($cond) = @_;
+    return unless ref($cond) eq 'ARRAY' && @$cond >= 2 && !ref( $cond->[0] );
+    my $op = $cond->[0];
+    if ( $op eq 'and' || $op eq 'or' ) {
+        return unless ref( $cond->[1] ) eq 'ARRAY';
+        my @subs = grep { defined } map { scalar _v3_if_prerequisite($_) } @{ $cond->[1] };
+        return @subs ? { type => $op, conditions => \@subs } : ();
+    }
+    if ( $op eq 'not' ) {
+        my $sub = _v3_if_prerequisite( $cond->[1] );
+        return defined($sub) ? { type => 'not', condition => $sub } : ();
+    }
+    if ( $op eq 'exists' ) {
+        return if ref( $cond->[1] );
+        my $sub = @$cond >= 3 && defined( $cond->[2] ) ? _v3_if_prerequisite( $cond->[2] ) : undef;
+        return {
+            type        => 'exists',
+            association => $cond->[1],
+            ( defined($sub) ? ( condition => $sub ) : () ),
+        };
+    }
+    my $lhs = $cond->[1];
+    my $field;
+    if ( !ref($lhs) ) {
+        $field = $lhs;
+    }
+    elsif ( ref($lhs) eq 'ARRAY' && @$lhs == 2 && !ref( $lhs->[0] ) && $lhs->[0] eq 'field' && !ref( $lhs->[1] ) ) {
+        $field = $lhs->[1];
+    }
+    else {
+        return;
+    }
+    my $comp = $op eq 'ne' ? 'neq' : $op;
+    if (   @$cond >= 3
+        && ref( $cond->[2] ) eq 'ARRAY'
+        && @{ $cond->[2] } == 2
+        && !ref( $cond->[2][0] )
+        && $cond->[2][0] eq 'field'
+        && !ref( $cond->[2][1] ) )
+    {
+        return {
+            type        => 'field_comparison',
+            field       => $field,
+            comparator  => $comp,
+            right_field => $cond->[2][1],
+            value       => [ 'field', $cond->[2][1] ],
+        };
+    }
+    return {
+        type       => 'field_equals',
+        field      => $field,
+        comparator => $comp,
+        ( @$cond >= 3 ? ( value => $cond->[2] ) : () ),
+    };
 }
 
 # Without an operation (prerequisites), the update/delete restriction is left

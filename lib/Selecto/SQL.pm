@@ -1494,8 +1494,21 @@ sub _association_joins {
 
         # Owned rows have no independent scope. They cannot be shown
         # without the owner that proves whose rows they are.
-        if ( $association->target_owned_rows
-            && keys %{ $self->{_selecto_scopes} // {} } )
+        # Likewise, a v3 association whose where references `this` has nothing
+        # to compare on an unmatched right-side row, so none comes alone.
+        my $where_uses_this =
+             ref( $association->v3_where ) eq 'ARRAY'
+          && @{ $association->v3_where }
+          && do {
+            require Selecto::Domain::V3::Compile;
+            scalar grep { Selecto::Domain::V3::Compile::_ast_uses_this($_) }
+              @{ $association->v3_where };
+          };
+        if (
+            $where_uses_this
+            || (   $association->target_owned_rows
+                && keys %{ $self->{_selecto_scopes} // {} } )
+          )
         {
             $join_type = 'left'  if $join_type eq 'full';
             $join_type = 'inner' if $join_type eq 'right';
@@ -3358,7 +3371,8 @@ sub _compile_v3_many_required {
     local $self->{_v3_local_alias} = $target_alias;
     for my $entry (@$reqs) {
         my $ma = $entry->{many_assocs} // [];
-        next unless @$ma == 1 && $ma->[0] eq $path;
+        my $target_ap = $entry->{target_many_assoc} // ( @$ma == 1 ? $ma->[0] : undef );
+        next unless defined($target_ap) && $target_ap eq $path;
         my $edge = $domain->resolve_association($path)->{association};
         local $self->{_v3_local_table} = $edge->table;
         local $self->{_v3_local_columns} =
@@ -5578,8 +5592,11 @@ sub execute_graph_unsafe {
                         )
                     )->{rows};
                 };
-                Selecto::Error->throw( 'cardinality_mismatch',
-                    'read anchor must resolve exactly one governed row' )
+                Selecto::Error->throw(
+                    'cardinality_mismatch',
+                    'read anchor must resolve exactly one governed row',
+                    { expected => [ 'exactly', 1 ] }
+                  )
                   unless @$rows == 1;
                 $results{ $node->{id} } = Selecto::Write::Result->new(
                     operation     => 'update',
@@ -10338,6 +10355,50 @@ sub _parent_choice_sql {
         }
         for my $condition ( $with_conditions ? @{ $parent->{conditions} } : () )
         {
+            if ( exists $condition->{right_literal} ) {
+                my $lit = $condition->{right_literal};
+                if ( $assigned || $condition->{from} eq 'stored' ) {
+                    $reads_row = 1;
+                    my $left =
+                      $condition->{from} eq 'stored'
+                      ? "$row."
+                      . $self->_sql_name(
+                        Selecto::Identifier::checked( $condition->{left} ) )
+                      : $assigned->( $condition->{left} );
+                    if ( !defined $lit ) {
+                        push @where,
+                          $condition->{open} ? "$left IS NULL" : '1 = 0';
+                    }
+                    else {
+                        push @where, $self->_condition_sql(
+                            $condition,
+                            $left,
+                            $condition->{type},
+                            sub {
+                                $self->_identity_values_sql( $left, [$lit],
+                                    $params, $_[0] );
+                            },
+                            sub { $bind->($lit) }
+                        );
+                    }
+                    next;
+                }
+                my $value = $given->( $condition->{left} );
+                if ( !defined($value) || !defined($lit) ) {
+                    push @where,
+                      ( $condition->{open} && !defined($value) && !defined($lit) )
+                      ? '1 = 1'
+                      : '1 = 0';
+                    next;
+                }
+                my $op = $condition->{op} // 'eq';
+                my $ok =
+                    $op eq 'eq' ? ( "$value" eq "$lit" )
+                  : $op eq 'ne' ? ( "$value" ne "$lit" )
+                  :               0;
+                push @where, $ok ? '1 = 1' : '1 = 0';
+                next;
+            }
             my $right = $of->( $condition->{right} );
             if ( $assigned || $condition->{from} eq 'stored' ) {
                 $reads_row = 1;
@@ -10627,7 +10688,7 @@ sub _compile_write_predicate {
         return $self->_sql_name( _write_field( $arguments->[0] ) )
           . " $operator";
     }
-    if ( $kind eq 'in' ) {
+    if ( $kind eq 'in' || $kind eq 'not_in' ) {
         my $values = $arguments->[1];
         Selecto::Error->throw(
             'query_rule_unsupported_predicate',
@@ -10636,8 +10697,25 @@ sub _compile_write_predicate {
         my @markers =
           map { push @$params, $_; $self->placeholder( scalar @$params ) }
           @$values;
-        return $self->_in_list_sql(
+        my $sql = $self->_in_list_sql(
             $self->_sql_name( _write_field( $arguments->[0] ) ), \@markers );
+        return $kind eq 'not_in' ? "NOT ($sql)" : $sql;
+    }
+    if ( $kind eq 'between' ) {
+        my $col = $self->_sql_name( _write_field( $arguments->[0] ) );
+        push @$params, _write_literal( $arguments->[1] );
+        my $lo = $self->placeholder( scalar @$params );
+        push @$params, _write_literal( $arguments->[2] );
+        my $hi = $self->placeholder( scalar @$params );
+        return "($col >= $lo AND $col <= $hi)";
+    }
+    if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        my $col  = $self->_sql_name( _write_field( $arguments->[0] ) );
+        my $text = _write_literal( $arguments->[1] );
+        Selecto::Error->throw( 'query_rule_unsupported_predicate',
+            'portable text match requires a defined string' )
+          unless defined($text) && !ref($text);
+        return $self->_compile_text_match( $kind, $col, "$text", $params );
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
         my $nested = $arguments->[0];

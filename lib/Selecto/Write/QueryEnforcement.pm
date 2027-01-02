@@ -539,6 +539,11 @@ sub _is_simple_root_filter {
     }
     if ( $op eq 'in' || $op eq 'not_in' ) {
         return 0 unless ref($val) eq 'ARRAY' && @$val;
+        return 0
+          if @$val == 2
+          && defined( $val->[0] )
+          && !defined( reftype( $val->[0] ) )
+          && $val->[0] =~ /\A(?:context|param|field|this)\z/;
         return !grep {
             !defined($_) || ( defined( reftype($_) ) && !JSON::PP::is_bool($_) )
         } @$val;

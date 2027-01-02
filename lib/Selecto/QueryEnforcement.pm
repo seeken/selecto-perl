@@ -464,10 +464,26 @@ sub validate {
         _validate_root_field( $domain, $arguments->[0] );
         return;
     }
-    if ( $kind eq 'in' ) {
+    if ( $kind eq 'in' || $kind eq 'not_in' ) {
         _validate_root_field( $domain, $arguments->[0] );
         _unsupported()
           unless ref( $arguments->[1] ) eq 'ARRAY' && @{ $arguments->[1] };
+        return;
+    }
+    if ( $kind eq 'between' ) {
+        _validate_root_field( $domain, $arguments->[0] );
+        _unsupported()
+          unless blessed( $arguments->[1] )
+          && $arguments->[1]->kind eq 'literal'
+          && blessed( $arguments->[2] )
+          && $arguments->[2]->kind eq 'literal';
+        return;
+    }
+    if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        _validate_root_field( $domain, $arguments->[0] );
+        _unsupported()
+          unless blessed( $arguments->[1] )
+          && $arguments->[1]->kind eq 'literal';
         return;
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
@@ -535,7 +551,7 @@ sub evaluate {
         my $value = defined( $candidate->{$field} ) ? 'false' : 'true';
         return $kind eq 'not_null' ? _negate($value) : $value;
     }
-    if ( $kind eq 'in' ) {
+    if ( $kind eq 'in' || $kind eq 'not_in' ) {
         my $field = _root_field( $arguments->[0] );
         _unsupported()         unless ref( $arguments->[1] ) eq 'ARRAY';
         _not_evaluable($field) unless exists $candidate->{$field};
@@ -553,7 +569,45 @@ sub evaluate {
             $matched = 1
               if _decide( $column, 'eq', $actual, $expected ) eq 'true';
         }
-        return $matched ? 'true' : $unknown ? 'unknown' : 'false';
+        my $res = $matched ? 'true' : $unknown ? 'unknown' : 'false';
+        return $kind eq 'not_in' ? _negate($res) : $res;
+    }
+    if ( $kind eq 'between' ) {
+        my $field = _root_field( $arguments->[0] );
+        _unsupported()
+          unless blessed( $arguments->[1] )
+          && $arguments->[1]->kind eq 'literal'
+          && blessed( $arguments->[2] )
+          && $arguments->[2]->kind eq 'literal';
+        _not_evaluable($field) unless exists $candidate->{$field};
+        my $column = column_spec( $fields, $field, %options );
+        my $actual = _operand_text( $candidate->{$field} );
+        return 'unknown' unless defined $actual;
+        _check_stored( $column, $actual );
+        my $lo = _operand_text( $arguments->[1]->arguments->[0] );
+        my $hi = _operand_text( $arguments->[2]->arguments->[0] );
+        return 'unknown' unless defined($lo) && defined($hi);
+        my $ge = _decide( $column, 'gte', $actual, $lo );
+        my $le = _decide( $column, 'lte', $actual, $hi );
+        return 'false' if $ge eq 'false' || $le eq 'false';
+        return ( $ge eq 'unknown' || $le eq 'unknown' ) ? 'unknown' : 'true';
+    }
+    if ( $kind =~ /\A(?:starts_with|text_contains|ends_with)(?:_ci)?\z/ ) {
+        my $field = _root_field( $arguments->[0] );
+        _unsupported()
+          unless blessed( $arguments->[1] )
+          && $arguments->[1]->kind eq 'literal';
+        _not_evaluable($field) unless exists $candidate->{$field};
+        my $actual = _operand_text( $candidate->{$field} );
+        return 'unknown' unless defined $actual;
+        my $needle = _operand_text( $arguments->[1]->arguments->[0] );
+        return 'unknown' unless defined $needle;
+        my ( $a, $n ) = $kind =~ /_ci\z/ ? ( lc($actual), lc($needle) ) : ( $actual, $needle );
+        my $hit =
+            $kind =~ /\Astarts_with/ ? ( index( $a, $n ) == 0 )
+          : $kind =~ /\Aends_with/   ? ( length($a) >= length($n) && substr( $a, length($a) - length($n) ) eq $n )
+          :                            ( index( $a, $n ) >= 0 );
+        return $hit ? 'true' : 'false';
     }
     if ( $kind eq 'and' || $kind eq 'or' ) {
         my @values = map { evaluate( $_, $candidate, $fields, %options ) }

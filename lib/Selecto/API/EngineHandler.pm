@@ -78,6 +78,10 @@ has 'versioner';
 # write that gives such a field a value is refused.
 has 'choice_membership_resolver';
 
+# Optional host-configured table name for persistent write retry_key storage
+# (must already exist in the same database; never auto-created).
+has retry_key_table => undef;
+
 my $MAX_RESOURCE_FIELDS = 50;
 
 # Instant formats a resource GET may ask for with date_format (default
@@ -156,6 +160,11 @@ sub new ( $class, @args ) {
           if ref( $self->explorer_timezone )
           || !DateTime::TimeZone->is_valid_name( $self->explorer_timezone );
     }
+    Selecto::Error->throw( 'invalid_api_handler',
+        'retry_key_table must be a valid SQL table identifier' )
+      if defined( $self->retry_key_table )
+      && ( ref( $self->retry_key_table )
+        || $self->retry_key_table !~ /\A[A-Za-z_][A-Za-z0-9_]*\z/ );
     $self->max_filter_values( $self->limits->get('max_filter_values') )
       if $self->max_filter_values > $self->limits->get('max_filter_values');
     $self->max_fields( $self->limits->get('max_fields') )
@@ -170,6 +179,22 @@ sub new ( $class, @args ) {
 }
 
 sub write ( $self, $engine, $body, $params = {} ) {
+    my $retry_key;
+    if ( ref($body) eq 'HASH' && exists $body->{retry_key} ) {
+        my $rk = $body->{retry_key};
+        Selecto::Error->throw( 'invalid_api_write',
+            'retry_key must be a non-empty string up to 256 bytes' )
+          unless defined($rk)
+          && !ref($rk)
+          && length("$rk") >= 1
+          && length("$rk") <= 256;
+        Selecto::Error->throw(
+            'unsupported_feature',
+            'retry_key is not configured on this host',
+            { feature => 'retry_key' }
+        ) unless defined $self->retry_key_table;
+        $retry_key = "$rk";
+    }
     my $command = $self->write_command( $engine, $body, $params );
     $engine = $self->_engine_with_limits($engine);
 
@@ -177,23 +202,73 @@ sub write ( $self, $engine, $body, $params = {} ) {
     # child-only update is located, not written, and still counts as the one
     # row the request changed.
     my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
-    my $result;
-    my $ok = eval {
-        $result =
-            $graph
-          ? $engine->execute_graph($command)->root
-          : $engine->execute_write($command);
-        1;
+    my $run_once = sub {
+        my $result;
+        my $ok = eval {
+            $result =
+                $graph
+              ? $engine->execute_graph($command)->root
+              : $engine->execute_write($command);
+            1;
+        };
+        die _nested_rule_refusal(
+            _constraint_refusal( $@, $engine->domain, $graph ? $command : undef ),
+            $engine->domain, $graph ? $command : undef )
+          unless $ok;
+        return Selecto::API::ResponsePolicy->bind_limits(
+            $graph && $command->nodes->[0]{command}->operation eq 'update'
+            ? { operation => 'update', affected_rows => 1 }
+            : $result->to_hash,
+            $self->limits->intersect( $engine->limits )
+        );
     };
-    die _nested_rule_refusal(
-        _constraint_refusal( $@, $engine->domain, $graph ? $command : undef ),
-        $engine->domain, $graph ? $command : undef )
-      unless $ok;
-    return Selecto::API::ResponsePolicy->bind_limits(
-        $graph && $command->nodes->[0]{command}->operation eq 'update'
-        ? { operation => 'update', affected_rows => 1 }
-        : $result->to_hash,
-        $self->limits->intersect( $engine->limits )
+    return $run_once->() unless defined $retry_key;
+    return $self->_write_with_retry_key( $engine, $body, $retry_key, $run_once );
+}
+
+sub _write_with_retry_key ( $self, $engine, $body, $retry_key, $run_once ) {
+    my $adapter = $engine->adapter;
+    my $dbh     = $adapter->can('dbh') ? $adapter->dbh : undef;
+    Selecto::Error->throw( 'unsupported_feature',
+        'retry_key requires a transactional SQL adapter' )
+      unless defined $dbh;
+    require Digest::SHA;
+    require Selecto::CanonicalJSON;
+    my %req_copy = %$body;
+    delete $req_copy{retry_key};
+    my $scope_key = Selecto::CanonicalJSON->encode_utf8(
+        { domain => $engine->domain->name, scope => $engine->scope // {} }
+    );
+    my $req_hash = Digest::SHA::sha256_hex(
+        Selecto::CanonicalJSON->encode_utf8( \%req_copy )
+    );
+    my $tbl = $adapter->_sql_name( $self->retry_key_table );
+    return $engine->transaction(
+        sub {
+            my $p1 = $adapter->placeholder(1);
+            my $p2 = $adapter->placeholder(2);
+            my $p3 = $adapter->placeholder(3);
+            my $p4 = $adapter->placeholder(4);
+            my ( $stored_hash, $stored_resp ) = $dbh->selectrow_array(
+                "SELECT request_hash, response_json FROM $tbl WHERE scope_key = $p1 AND retry_key = $p2",
+                {}, $scope_key, $retry_key
+            );
+            if ( defined $stored_hash ) {
+                Selecto::Error->throw(
+                    'retry_key_conflict',
+                    'retry_key was already used with a different request',
+                    { retry_key => $retry_key }
+                ) unless "$stored_hash" eq $req_hash;
+                return Cpanel::JSON::XS->new->decode($stored_resp);
+            }
+            my $answer = $run_once->();
+            my $resp_json = Cpanel::JSON::XS->new->canonical(1)->encode($answer);
+            $dbh->do(
+                "INSERT INTO $tbl (scope_key, retry_key, request_hash, response_json) VALUES ($p1, $p2, $p3, $p4)",
+                {}, $scope_key, $retry_key, $req_hash, $resp_json
+            );
+            return $answer;
+        }
     );
 }
 
@@ -404,7 +479,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         [
             qw(
               operation assignments filters expected_count returning
-              conflict_target upsert_update_fields row_revision
+              conflict_target upsert_update_fields row_revision retry_key
             )
         ],
         'write body'
@@ -501,6 +576,9 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
             ( !defined($trusted_tenant) || $_ ne $trusted_tenant )
               && !exists( $writes->{host_bound_fields}{$_} )
               && ref($spec) eq 'HASH'
+              && !( ( $operation eq 'insert' || $operation eq 'upsert' )
+                  && exists( $spec->{default} )
+                  && defined( $spec->{default} ) )
               && Selecto::Write::Policy->required_for( $spec, $operation )
               && _required_write_value_missing( $assignments, $_ )
         } keys %$field_specs;
@@ -527,7 +605,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
             'write assignments must use root domain fields',
             { field => $field },
         ) if $field =~ /\./;
-        my $definition = _public_field_definition( $domain, $field );
+        my $definition = _writable_field_definition( $domain, $field );
         (
             $field => _write_assignment_value(
                 $assignments->{$field},
@@ -2641,66 +2719,162 @@ sub _write_filters ( $self, $domain, $filters ) {
       unless ref($filters) eq 'ARRAY';
     Selecto::Error->throw( 'invalid_api_write', 'Too many filters' )
       if @$filters > $self->max_filters;
+    my $state = { comparisons => 0 };
     my @expressions;
     for my $filter (@$filters) {
-        _write_object( $filter, 'write filter' );
-        _write_reject_unknown( $filter, [qw(field op value)], 'write filter' );
-        my $field =
-          _write_required_string( $filter->{field}, 'write filter field' );
-        Selecto::Error->throw(
-            'invalid_api_write',
-            'write filters must use root domain fields',
-            { field => $field },
-        ) if $field =~ /\./;
-        _public_field_definition( $domain, $field );
-        _visible_field_definition( $domain, $field, 'filter' )
-          unless $self->{_host_fields};
-        my $operator =
-          lc _write_required_string( $filter->{op}, 'write filter operator' );
-        $self->_assert_comparable( $domain, $field, $operator );
-        my $operand = Selecto::Expression->field($field);
-
-        if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
-            push @expressions,
-              Selecto::Expression->can($operator)
-              ->( 'Selecto::Expression', $operand, );
-            next;
-        }
-        if ( $operator eq 'in' ) {
-            my $values = $filter->{value};
-            Selecto::Error->throw( 'invalid_api_write',
-                'in filter value must be a non-empty array',
-            ) unless ref($values) eq 'ARRAY' && @$values;
-            Selecto::Error->throw( 'invalid_api_write',
-                'Too many in filter values' )
-              if @$values > $self->max_filter_values;
-            my $total = 0;
-            for my $value (@$values) {
-                $total +=
-                  $self->limits->check_bytes( 'max_value_bytes',
-                    _write_value( $value, 'in filter item' ),
-                    'invalid_api_write', 'in filter item' );
-                $self->limits->check_count(
-                    'max_parameter_bytes', $total,
-                    'invalid_api_write',   'in filter bytes'
-                );
-            }
-            push @expressions,
-              Selecto::Expression->in( $operand,
-                [ map { _write_value( $_, 'in filter value' ) } @$values ],
-              );
-            next;
-        }
-        Selecto::Error->throw( 'invalid_api_write',
-            "Unsupported write filter operator $operator",
-        ) unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
         push @expressions,
-          Selecto::Expression->can($operator)->(
-            'Selecto::Expression', $operand,
-            _write_value( $filter->{value}, 'write filter value' ),
-          );
+          $self->_write_filter_node( $domain, $filter, 0, 0, $state );
     }
     return @expressions;
+}
+
+sub _write_filter_node ( $self, $domain, $filter, $depth, $negated, $state ) {
+    _write_object( $filter, 'write filter' );
+    my $is_group = exists( $filter->{all} ) || exists( $filter->{any} ) || exists( $filter->{not} );
+    if ($is_group) {
+        Selecto::Error->throw( 'invalid_api_write',
+            'write filter group nesting exceeds limit' )
+          if $depth >= 10;
+        my @gkeys = grep { exists $filter->{$_} } qw(all any not);
+        Selecto::Error->throw( 'invalid_api_write',
+            'write filter group must specify exactly one of all, any, or not' )
+          if @gkeys != 1 || keys(%$filter) != 1;
+        my $gkind = $gkeys[0];
+        if ( $gkind eq 'not' ) {
+            my $inner =
+              $self->_write_filter_node( $domain, $filter->{not},
+                $depth + 1, !$negated, $state );
+            return Selecto::Expression->not($inner);
+        }
+        my $items = $filter->{$gkind};
+        Selecto::Error->throw( 'invalid_api_write',
+            "write filter $gkind must be a non-empty array" )
+          unless ref($items) eq 'ARRAY' && @$items;
+        my @subs = map {
+            $self->_write_filter_node( $domain, $_, $depth + 1, $negated, $state )
+        } @$items;
+        return $gkind eq 'all'
+          ? Selecto::Expression->all( \@subs )
+          : Selecto::Expression->any( \@subs );
+    }
+    Selecto::Error->throw( 'invalid_api_write', 'Too many write filter comparisons' )
+      if ++$state->{comparisons} > 1000;
+    _write_reject_unknown( $filter, [qw(field op value end)], 'write filter' );
+    my $field =
+      _write_required_string( $filter->{field}, 'write filter field' );
+    Selecto::Error->throw(
+        'invalid_api_write',
+        'write filters must use root domain fields',
+        { field => $field },
+    ) if $field =~ /\./;
+    _public_field_definition( $domain, $field );
+    _visible_field_definition( $domain, $field, 'filter' )
+      unless $self->{_host_fields};
+    my $operator =
+      lc _write_required_string( $filter->{op}, 'write filter operator' );
+    $self->_assert_comparable( $domain, $field, $operator );
+    my $operand = Selecto::Expression->field($field);
+
+    if ( $operator eq 'is_null' || $operator eq 'not_null' ) {
+        Selecto::Error->throw( 'invalid_api_write',
+            "$operator filter does not accept value or end" )
+          if exists( $filter->{value} ) || exists( $filter->{end} );
+        return Selecto::Expression->can($operator)
+          ->( 'Selecto::Expression', $operand );
+    }
+    if ( $operator eq 'between' ) {
+        Selecto::Error->throw( 'invalid_api_write',
+            'between filter requires value and end' )
+          unless exists( $filter->{value} ) && exists( $filter->{end} );
+        my $lo = _write_value( $filter->{value}, 'between start' );
+        my $hi = _write_value( $filter->{end},   'between end' );
+        return Selecto::Expression->eq( $operand, undef )
+          if !defined($lo) || !defined($hi);
+        return Selecto::Expression->between( $operand, $lo, $hi );
+    }
+    Selecto::Error->throw( 'invalid_api_write',
+        "$operator filter does not accept end" )
+      if exists $filter->{end};
+    if ( $operator eq 'in' || $operator eq 'not_in' ) {
+        my $values = $filter->{value};
+        Selecto::Error->throw( 'invalid_api_write',
+            "$operator filter value must be an array",
+        ) unless ref($values) eq 'ARRAY';
+        Selecto::Error->throw( 'invalid_api_write',
+            'Too many in filter values' )
+          if @$values > $self->max_filter_values;
+        if ( !@$values ) {
+            Selecto::Error->throw( 'invalid_api_write',
+                "$operator filter value must be a non-empty array" )
+              if $operator eq 'not_in' || $negated;
+            # Empty `in` in positive position matches nothing (even under double negation).
+            return Selecto::Expression->all(
+                [ Selecto::Expression->is_null($operand), Selecto::Expression->not_null($operand) ]
+            ) if $domain->schema_version == 3;
+            Selecto::Error->throw( 'invalid_api_write',
+                'in filter value must be a non-empty array' );
+        }
+        my $total    = 0;
+        my $has_null = 0;
+        my @non_null;
+        for my $raw_v (@$values) {
+            my $v = _write_value( $raw_v, "$operator filter item" );
+            if ( !defined $v ) {
+                $has_null = 1;
+                next;
+            }
+            $total +=
+              $self->limits->check_bytes( 'max_value_bytes',
+                $v, 'invalid_api_write', "$operator filter item" );
+            $self->limits->check_count(
+                'max_parameter_bytes', $total,
+                'invalid_api_write',   "$operator filter bytes"
+            );
+            push @non_null, $v;
+        }
+        if ( $operator eq 'not_in' ) {
+            if ($has_null) {
+                return @non_null
+                  ? Selecto::Expression->not(
+                    Selecto::Expression->any(
+                        [
+                            Selecto::Expression->in( $operand, \@non_null ),
+                            Selecto::Expression->eq( $operand, undef ),
+                        ]
+                    )
+                  )
+                  : Selecto::Expression->eq( $operand, undef );
+            }
+            return Selecto::Expression->not_in( $operand, \@non_null );
+        }
+        if ($has_null) {
+            return @non_null
+              ? Selecto::Expression->any(
+                [
+                    Selecto::Expression->in( $operand, \@non_null ),
+                    Selecto::Expression->eq( $operand, undef ),
+                ]
+              )
+              : Selecto::Expression->eq( $operand, undef );
+        }
+        return Selecto::Expression->in( $operand, \@non_null );
+    }
+    if ( $operator =~ /\A(?:starts_with|ends_with|text_contains)(?:_ci)?\z/ ) {
+        my $v = _write_value( $filter->{value}, 'write filter value' );
+        return Selecto::Expression->eq( $operand, undef )
+          unless defined $v;
+        return Selecto::Expression->can($operator)
+          ->( 'Selecto::Expression', $operand, $v );
+    }
+    Selecto::Error->throw( 'invalid_api_write',
+        "Unsupported write filter operator $operator",
+    ) unless $operator =~ /\A(?:eq|ne|gt|gte|lt|lte)\z/;
+    my $val = _write_value( $filter->{value}, 'write filter value' );
+    return Selecto::Expression->eq( $operand, undef )
+      if !defined($val) && $domain->schema_version == 3;
+    return Selecto::Expression->can($operator)->(
+        'Selecto::Expression', $operand, $val,
+    );
 }
 
 sub _write_value ( $value, $label ) {
@@ -3323,6 +3497,23 @@ sub _public_field_definition ( $domain, $field ) {
         { field => "$field" },
     ) unless $domain->field_is_public($field);
     return $definition;
+}
+
+sub _writable_field_definition ( $domain, $field ) {
+    my $definition = $domain->resolve($field);
+    return $definition if $domain->field_is_public($field);
+    my $meta = $domain->_field_metadata_view($field);
+    return $definition
+      if ref($meta) eq 'HASH'
+      && (
+           ( JSON::PP::is_bool( $meta->{write_only} ) && ${ $meta->{write_only} } )
+        || ( !ref( $meta->{write_only} ) && $meta->{write_only} )
+      );
+    Selecto::Error->throw(
+        'field_not_public',
+        'Field is an internal domain dependency',
+        { field => "$field" },
+    );
 }
 
 # A query that names, or reaches through the query library, an existing field

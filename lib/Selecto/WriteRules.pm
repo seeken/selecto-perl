@@ -324,7 +324,8 @@ sub _check_storage {
     if ( my $rules = $engine->domain->rules ) {
         for my $stage (qw(candidate transaction evidence)) {
             $fields{ $_->[0] } = 1
-              for @{ $rules->applicable_paths( $stage, $command->operation ) };
+              for grep { !$read || $read->{ $_->[0] } }
+              @{ $rules->applicable_paths( $stage, $command->operation ) };
         }
     }
     my @unsupported = sort grep {
@@ -886,8 +887,12 @@ sub _prepare_submitted {
           if !exists( $original->{$field} )
           || _changed( $input->{$field}, $original->{$field} );
     }
-    $command = $command->with_assignments(
-        $engine->domain->normalize_write_assignments($assignments) );
+    $command = Selecto::Engine::_carry_v3_defaults(
+        $command,
+        $command->with_assignments(
+            $engine->domain->normalize_write_assignments($assignments)
+        )
+    );
     $engine->_check_input_values($command);
     return $command;
 }
@@ -1053,7 +1058,8 @@ sub _normalized_command {
         $assignments->{$field} = $values->{$field}
           if exists( $assignments->{$field} ) || $changed;
     }
-    return $command->with_assignments($assignments);
+    return Selecto::Engine::_carry_v3_defaults( $command,
+        $command->with_assignments($assignments) );
 }
 
 # A value Cpanel::JSON::XS will not encode (a lone surrogate in a string) is
@@ -1096,6 +1102,46 @@ sub govern {
         sub { $class->_govern(@args) } );
 }
 
+sub _is_v3_domain {
+    my ($domain) = @_;
+    return $domain
+      && !$domain->isa('Selecto::Domain::Publication')
+      && $domain->can('as_document')
+      && ref( $domain->as_document ) eq 'HASH' ? 1 : 0;
+}
+
+sub _column_without_db_default {
+    my ( $engine, $col ) = @_;
+    my $adapter = $engine->adapter;
+    return 0 unless $adapter && $adapter->can('dbh') && $adapter->dbh;
+    my $table = $engine->domain->table;
+    if ( $adapter->name eq 'sqlite' ) {
+        my $rows = eval {
+            $adapter->dbh->selectall_arrayref(
+                'PRAGMA main.table_xinfo(' . $adapter->quote_identifier($table) . ')',
+                { Slice => {} }
+            );
+        };
+        return 0 unless ref($rows) eq 'ARRAY';
+        my ($info) = grep { ( $_->{name} // '' ) eq $col } @$rows;
+        return 0 unless $info;
+        return ( !defined( $info->{dflt_value} ) && !$info->{hidden} ) ? 1 : 0;
+    }
+    if ( $adapter->name eq 'postgresql' ) {
+        my $row = eval {
+            $adapter->dbh->selectrow_arrayref(
+                'SELECT a.atthasdef, a.attgenerated FROM pg_catalog.pg_attribute a '
+                  . 'JOIN pg_catalog.pg_class c ON c.oid = a.attrelid '
+                  . 'WHERE c.oid = to_regclass(?) AND a.attname = ? AND a.attnum > 0 AND NOT a.attisdropped',
+                undef, $table, $col
+            );
+        };
+        return 0 unless ref($row) eq 'ARRAY';
+        return ( !$row->[0] && ( $row->[1] // '' ) eq '' ) ? 1 : 0;
+    }
+    return 0;
+}
+
 sub _govern {
     my ( $class, $engine, $command, %options ) = @_;
     return $command
@@ -1106,17 +1152,76 @@ sub _govern {
     return $command
       unless $class->has_stored_rules( $engine->domain, $command->operation );
     local $HYDRATION = $HYDRATION // { loaded => 0 };
-    my $types = _check_storage( $engine, $command );
-    return $class->_govern_upsert( $engine, $command, %options )
-      if $command->operation eq 'upsert';
-    my $relationships = $engine->domain->writes->{relationships} // {};
+
+    my $domain        = $engine->domain;
+    my $rules         = $domain->rules;
+    my $is_v3         = _is_v3_domain($domain);
+    my $relationships = $domain->writes->{relationships} // {};
     my @rel_paths     = map {
         my $stage = $_;
         grep { exists( $relationships->{ $_->[0] } ) } @{
-            $engine->domain->rules->applicable_paths( $stage,
-                $command->operation )
+            $rules->applicable_paths( $stage, $command->operation )
         }
     } qw(candidate transaction evidence);
+
+    if ( $is_v3 && $command->operation eq 'update' && !@rel_paths ) {
+        my $written = { map { $_ => 1 } keys %{ $command->assignments } };
+        my @cand = @{ $rules->applicable_paths( 'candidate',   'update', undef, $written ) };
+        my @tx   = @{ $rules->applicable_paths( 'transaction', 'update', undef, $written ) };
+        my @ev   = @{ $rules->applicable_paths( 'evidence',    'update', undef, $written ) };
+        return $command unless @cand || @tx || @ev;
+
+        if (   ( $command->expected_count // 1 ) > 1
+            && !@tx
+            && !@ev )
+        {
+            my $consumed = $rules->consumed_paths( 'candidate', 'update', undef, $written );
+            my $assign   = $command->assignments;
+            my $all_literal = @$consumed > 0;
+            my %read_set;
+            for my $p (@$consumed) {
+                if (   ref($p) ne 'ARRAY'
+                    || @$p != 1
+                    || ref( $p->[0] )
+                    || !exists( $assign->{ $p->[0] } ) )
+                {
+                    $all_literal = 0;
+                    last;
+                }
+                my $v = $assign->{ $p->[0] };
+                if (   blessed($v)
+                    && $v->isa('Selecto::Write::Expression')
+                    && $v->kind ne 'literal' )
+                {
+                    $all_literal = 0;
+                    last;
+                }
+                $read_set{ $p->[0] } = 1;
+            }
+            if ($all_literal) {
+                my $types = _check_storage( $engine, $command, undef, \%read_set );
+                my %vals;
+                for my $field ( keys %read_set ) {
+                    my $v = $assign->{$field};
+                    $v = $v->arguments->[0]
+                      if blessed($v)
+                      && $v->isa('Selecto::Write::Expression')
+                      && $v->kind eq 'literal';
+                    $vals{$field} = $v;
+                }
+                my ($normalized) = $class->_normalize(
+                    $engine, $command, \%vals, $options{input},
+                    types => $types,
+                    read  => \%read_set,
+                );
+                return $engine->governed_write($normalized);
+            }
+        }
+    }
+
+    my $types = _check_storage( $engine, $command );
+    return $class->_govern_upsert( $engine, $command, %options )
+      if $command->operation eq 'upsert';
     _pending(
 'host-persisted relationship rules must be evaluated via evaluate_host_candidate'
       )
@@ -1135,9 +1240,32 @@ sub _govern {
           ->nodes->[0]{command};
     }
     my $values = $class->candidate( $engine, $command );
-    my ($normalized) =
-      $class->_normalize( $engine, $command, $values, $options{input},
-        types => $types );
+    if ( $is_v3 && $command->operation eq 'insert' ) {
+        my $v3_cols = ( $domain->as_document->{source} // {} )->{columns} // {};
+        my $pks     = $domain->primary_keys;
+        my %pk      = map { $_ => 1 } @$pks;
+        for my $stage (qw(candidate transaction evidence)) {
+            for my $p ( @{ $rules->consumed_paths( $stage, 'insert' ) } ) {
+                next unless ref($p) eq 'ARRAY' && @$p == 1 && !ref( $p->[0] );
+                my $col = $p->[0];
+                next if exists( $values->{$col} ) || $pk{$col};
+                my $cspec = ref( $v3_cols->{$col} ) eq 'HASH' ? $v3_cols->{$col} : {};
+                next
+                  if exists( $cspec->{default} )
+                  || exists( $cspec->{value_from} )
+                  || ref( $cspec->{computed} ) eq 'HASH'
+                  || _consumed_only_for_absent(
+                    $rules, $stage, 'insert', undef, undef, $col
+                  );
+                $values->{$col} = undef
+                  if _column_without_db_default( $engine, $col );
+            }
+        }
+    }
+    my ($normalized) = $class->_normalize(
+        $engine, $command, $values, $options{input},
+        types => $types,
+    );
     return $engine->governed_write($normalized);
 }
 

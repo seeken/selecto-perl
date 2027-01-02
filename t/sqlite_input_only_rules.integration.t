@@ -268,8 +268,11 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     $zero->('explicit caller tenant cannot replace trusted write context', 'tenant_mismatch', sub {
         $e->execute_write(upsert(2, 'mixed', target => ['id','tenant_id'], values => {tenant_id => 8}));
     });
-    my $filtered = copy($raw); $filtered->{required_filters} = [['eq', 'allowed', 1]];
-    my $restricted = $engine->($filtered, {tenant_id => 7});
+    my $restricted = Selecto::Engine->new(
+        domain => Selecto::Domain->parse($raw)->with_required_predicate(Selecto::Expression->eq('allowed', 1)),
+        adapter => $a,
+        write_context => {tenant_id => 7},
+    );
     $zero->('INPUT-only routing cannot erase unsupported required upsert predicate', 'query_enforcement_unsupported_operation', sub {
         $restricted->execute_write(upsert(4, 'mixed', target => ['id','tenant_id']));
     });

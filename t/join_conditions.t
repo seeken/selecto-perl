@@ -125,16 +125,19 @@ for my $backend (@backends) {
         my %untenanted = (
             left  => [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
             inner => [[2, 100], [3, 120], [4, 120], [6, 999]],
-            right => [[undef, 50], [2, 100], [3, 120], [4, 120], [6, 999]],
-            full  => [[undef, 50], [1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
+            # Domain v3 normative rule (results.cases.json join_right_where_this /
+            # join_full_where_this): a right or full join shows no target row alone
+            # when its association where references ["this", ...].
+            right => [[2, 100], [3, 120], [4, 120], [6, 999]],
+            full  => [[1, undef], [2, 100], [3, 120], [4, 120], [5, undef], [6, 999]],
         );
         for my $type (qw(left inner right full)) {
             is_deeply($rows->($engine->(undef, type => $type)), $untenanted{$type},
                 "$type join without a tenant: rows of two tenants never pair");
         }
         my $where = $engine->(undef, type => 'right', where => [ ['eq', 'grade', 'a'], @{dclone(\@EFFECTIVE)} ]);
-        is_deeply($rows->($where), [[undef, 50], [2, 100], [3, 120], [4, 120], [6, 999]],
-            'a right join keeps the target predicate in its derived table and the cross-table conditions in ON');
+        is_deeply($rows->($where), [[2, 100], [3, 120], [4, 120], [6, 999]],
+            'a right join keeps the target predicate in its derived table and drops unmatched target rows when where reads this');
         my $graded = $engine->(7, where => [@{dclone(\@EFFECTIVE)}, ['eq', 'grade', ['this', 'grade']]]);
         is_deeply($rows->($graded), [[1, undef], [2, 100], [3, undef], [4, 120], [5, undef]], 'string eq narrows');
         my $other = $engine->(7, where => [@{dclone(\@EFFECTIVE)}, ['ne', 'grade', ['this', 'grade']]]);

@@ -1,0 +1,2691 @@
+{
+ "format": "selecto.write-cases",
+ "format_version": 1,
+ "profile": "remote_write.v1",
+ "note": "What the parts of remote_write.v1 give that need code of the host: commands, groups, events, values that the host checks, and objects. A host that has none of them passes over this file. It is read like write.cases.json. commands: what the host's code does here. An action whose command is not among them cannot run. command in a case takes the place of what the command does. refuse there: the reason that it gives, after what it has set. message: the text of the answer. streams: the last version of each stream. appended: what was written. checked: what the host has checked, by source. yes.of: the request whose preview was seen, where it is another one. rows_partly: the preview has more values than are shown.",
+ "domain": {
+  "schema_version": 3,
+  "name": "orders",
+  "source": {
+   "source_table": "orders",
+   "primary_key": "id",
+   "rows": {
+    "tenant": "tenant_id"
+   },
+   "row_revision": {
+    "columns": [
+     "status",
+     "note"
+    ]
+   },
+   "columns": {
+    "id": {
+     "type": "bigint",
+     "write": [
+      "insert"
+     ]
+    },
+    "tenant_id": {
+     "type": "bigint"
+    },
+    "customer_id": {
+     "type": "bigint",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "required": true
+    },
+    "number": {
+     "type": "string",
+     "write": [
+      "insert"
+     ]
+    },
+    "kind": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "sale"
+    },
+    "status": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "default": "open",
+     "transitions": {
+      "open": [
+       "packed",
+       "closed"
+      ],
+      "packed": [
+       "closed"
+      ],
+      "closed": []
+     }
+    },
+    "note": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "rules": [
+      {
+       "when": {
+        "not_null": true
+       },
+       "length": {
+        "max": 20
+       },
+       "message": "At most 20 characters."
+      }
+     ]
+    },
+    "boxes": {
+     "type": "integer",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "rules": [
+      {
+       "when": {
+        "not_null": true
+       },
+       "between": {
+        "min": 1,
+        "max": 10
+       },
+       "enforcement": "advisory",
+       "message": "More than usual."
+      }
+     ]
+    },
+    "made_by": {
+     "type": "string",
+     "write": [
+      "insert"
+     ]
+    },
+    "signed_by": {
+     "type": "string",
+     "write": [
+      "insert",
+      "fill"
+     ]
+    },
+    "pin": {
+     "type": "string",
+     "write": [
+      "insert",
+      "update"
+     ],
+     "write_only": true
+    },
+    "margin": {
+     "type": "decimal",
+     "hidden": true
+    },
+    "close_reason": {
+     "type": "string"
+    },
+    "carrier": {
+     "type": "string"
+    },
+    "archived": {
+     "type": "boolean",
+     "write": [
+      "update"
+     ],
+     "default": false
+    },
+    "size": {
+     "type": "json"
+    }
+   },
+   "associations": {
+    "customer": {
+     "on": {
+      "customer_id": "id"
+     },
+     "cardinality": "one",
+     "join": "left",
+     "to": "customers"
+    },
+    "lines": {
+     "on": {
+      "id": "order_id"
+     },
+     "cardinality": "many",
+     "join": "left",
+     "to": "lines",
+     "owned": true,
+     "write": [
+      "insert",
+      "update",
+      "delete"
+     ],
+     "left_out": "delete",
+     "max_items": 3,
+     "unique_by": [
+      [
+       "product_id"
+      ]
+     ]
+    },
+    "visits": {
+     "on": {
+      "id": "order_id"
+     },
+     "cardinality": "many",
+     "join": "left",
+     "to": "visits",
+     "owned": true,
+     "write": [
+      "insert"
+     ]
+    }
+   }
+  },
+  "schemas": {
+   "customers": {
+    "source_table": "customers",
+    "primary_key": "id",
+    "rows": {
+     "tenant": "tenant_id"
+    },
+    "columns": {
+     "id": {
+      "type": "bigint"
+     },
+     "tenant_id": {
+      "type": "bigint"
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   },
+   "products": {
+    "source_table": "products",
+    "primary_key": "id",
+    "rows": "shared",
+    "columns": {
+     "id": {
+      "type": "bigint"
+     },
+     "name": {
+      "type": "string"
+     }
+    }
+   },
+   "lines": {
+    "source_table": "order_lines",
+    "primary_key": "id",
+    "rows": "owned",
+    "row_revision": {
+     "columns": [
+      "quantity"
+     ]
+    },
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "order_id": {
+      "type": "bigint"
+     },
+     "product_id": {
+      "type": "bigint",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "required": true
+     },
+     "quantity": {
+      "type": "integer",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "rules": [
+       {
+        "when": {
+         "not_null": true
+        },
+        "between": {
+         "min": 1,
+         "max": 100
+        },
+        "message": "One to a hundred."
+       }
+      ]
+     }
+    },
+    "associations": {
+     "product": {
+      "on": {
+       "product_id": "id"
+      },
+      "cardinality": "one",
+      "join": "left",
+      "to": "products"
+     },
+     "serials": {
+      "on": {
+       "id": "line_id"
+      },
+      "cardinality": "many",
+      "join": "left",
+      "to": "serials",
+      "owned": true,
+      "write": [
+       "insert",
+       "update",
+       "delete"
+      ],
+      "left_out": "delete",
+      "max_items": 2,
+      "unique_by": [
+       [
+        "code"
+       ]
+      ]
+     },
+     "checks": {
+      "on": {
+       "id": "line_id"
+      },
+      "cardinality": "many",
+      "join": "left",
+      "to": "checks",
+      "owned": true,
+      "write": [
+       "insert",
+       "delete"
+      ]
+     }
+    }
+   },
+   "serials": {
+    "source_table": "line_serials",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "line_id": {
+      "type": "bigint"
+     },
+     "code": {
+      "type": "string",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "required": true,
+      "rules": [
+       {
+        "length": {
+         "max": 8
+        },
+        "message": "At most 8 characters."
+       }
+      ]
+     },
+     "seal": {
+      "type": "string",
+      "write": [
+       "insert",
+       "update"
+      ],
+      "write_only": true
+     }
+    }
+   },
+   "checks": {
+    "source_table": "line_checks",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "line_id": {
+      "type": "bigint"
+     },
+     "result": {
+      "type": "string",
+      "write": [
+       "insert"
+      ]
+     }
+    }
+   },
+   "visits": {
+    "source_table": "visits",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "order_id": {
+      "type": "bigint"
+     },
+     "on_day": {
+      "type": "date",
+      "write": [
+       "insert"
+      ]
+     }
+    },
+    "associations": {
+     "photos": {
+      "on": {
+       "id": "visit_id"
+      },
+      "cardinality": "many",
+      "join": "left",
+      "to": "photos",
+      "owned": true,
+      "write": [
+       "insert"
+      ],
+      "min_items": 1
+     }
+    }
+   },
+   "photos": {
+    "source_table": "visit_photos",
+    "primary_key": "id",
+    "rows": "owned",
+    "columns": {
+     "id": {
+      "type": "bigint",
+      "write": [
+       "insert"
+      ]
+     },
+     "visit_id": {
+      "type": "bigint"
+     },
+     "title": {
+      "type": "string",
+      "write": [
+       "insert"
+      ]
+     }
+    }
+   }
+  },
+  "default_selected": [
+   "id",
+   "number",
+   "status"
+  ],
+  "required_filters": [
+   [
+    "in",
+    "kind",
+    [
+     "sale",
+     "return"
+    ]
+   ],
+   [
+    "eq",
+    "archived",
+    false
+   ]
+  ],
+  "writes": {
+   "insert": {
+    "returning": "all"
+   },
+   "update": {
+    "returning": [
+     "id",
+     "status",
+     "note",
+     "boxes"
+    ],
+    "bulk": true,
+    "may_leave": [
+     "archived"
+    ]
+   },
+   "delete": {
+    "returning": [
+     "id",
+     "number"
+    ]
+   },
+   "upsert": {
+    "conflict_targets": [
+     [
+      "number"
+     ]
+    ],
+    "returning": [
+     "id",
+     "number",
+     "note"
+    ]
+   }
+  },
+  "capabilities": {
+   "orders.close": {
+    "operations": [
+     "execute"
+    ]
+   }
+  },
+  "actions": {
+   "ship": {
+    "label": "Ship",
+    "capability": "orders.close",
+    "targets": {
+     "max": 3
+    },
+    "if": [
+     [
+      "in",
+      "status",
+      [
+       "open",
+       "packed"
+      ]
+     ]
+    ],
+    "inputs": {
+     "note": {
+      "type": "string"
+     }
+    },
+    "groups": {
+     "max": 2,
+     "inputs": {
+      "carrier": {
+       "type": "string",
+       "required": true,
+       "normalize": [
+        "trim"
+       ],
+       "rules": [
+        {
+         "one_of": [
+          "ups",
+          "dhl"
+         ]
+        }
+       ]
+      }
+     }
+    },
+    "host": {
+     "command": "orders.ship",
+     "counts_as": "update",
+     "refusals": {
+      "out_of_stock": "Nothing is left on this shelf.",
+      "carrier_closed": "This carrier takes nothing today."
+     }
+    },
+    "returning": [
+     "id",
+     "status",
+     "carrier"
+    ]
+   },
+   "recall": {
+    "label": "Recall",
+    "targets": {
+     "max": 3
+    },
+    "inputs": {
+     "why": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "host": {
+     "command": "orders.recall",
+     "counts_as": "update"
+    },
+    "confirmation": {
+     "required": true,
+     "message": "The carrier brings them back.",
+     "show": [
+      "id",
+      "number",
+      "status"
+     ]
+    }
+   },
+   "book": {
+    "label": "Book",
+    "inputs": {
+     "number": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "host": {
+     "command": "orders.book",
+     "counts_as": "insert"
+    },
+    "returning": [
+     "id",
+     "number"
+    ]
+   },
+   "print": {
+    "label": "Print",
+    "targets": {
+     "max": 3
+    },
+    "inputs": {
+     "copies": {
+      "type": "integer",
+      "default": 1
+     }
+    },
+    "host": {
+     "command": "orders.print"
+    }
+   },
+   "fold": {
+    "label": "Fold",
+    "targets": {
+     "max": 1
+    },
+    "host": {
+     "command": "orders.fold"
+    }
+   },
+   "propose": {
+    "label": "Propose another article",
+    "targets": {
+     "max": 1
+    },
+    "inputs": {
+     "sku": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "events": {
+     "aggregate": "order",
+     "stream_id": [
+      "target",
+      "id"
+     ],
+     "consistency": "expected_version",
+     "possible_events": [
+      "substitution_proposed",
+      "substitution_dropped"
+     ],
+     "refusals": {
+      "not_available": "This article is not sold any more."
+     }
+    }
+   },
+   "remark": {
+    "label": "Remark",
+    "inputs": {
+     "ref": {
+      "type": "string",
+      "required": true
+     },
+     "sku": {
+      "type": "string",
+      "required": true
+     }
+    },
+    "events": {
+     "aggregate": "remark",
+     "stream_id": [
+      "input",
+      "ref"
+     ],
+     "consistency": "expected_version",
+     "possible_events": [
+      "substitution_proposed"
+     ]
+    }
+   },
+   "hand_over": {
+    "label": "Hand over",
+    "inputs": {
+     "carrier": {
+      "required": true,
+      "lookup_source": "carriers",
+      "normalize": [
+       "trim"
+      ]
+     }
+    },
+    "update": {
+     "carrier": [
+      "input",
+      "carrier"
+     ]
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "measure": {
+    "label": "Measure",
+    "inputs": {
+     "size": {
+      "type": "object",
+      "required": true,
+      "item": {
+       "width": {
+        "type": "integer",
+        "required": true
+       },
+       "unit": {
+        "type": "string",
+        "default": "cm"
+       }
+      }
+     }
+    },
+    "update": {
+     "size": [
+      "input",
+      "size"
+     ]
+    },
+    "returning": [
+     "id",
+     "size"
+    ]
+   }
+  },
+  "events": {
+   "substitution_proposed": {
+    "schema_version": 1,
+    "data": {
+     "sku": {
+      "type": "string",
+      "required": true
+     },
+     "by": {
+      "type": "string",
+      "required": true,
+      "nullable": true
+     }
+    }
+   },
+   "substitution_dropped": {
+    "schema_version": 1
+   }
+  }
+ },
+ "rows": {
+  "orders": [
+   {
+    "id": 12,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "number": "A-12",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": "ada",
+    "signed_by": null,
+    "pin": null,
+    "margin": "4.50",
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 15,
+    "tenant_id": 1,
+    "customer_id": 1,
+    "number": "A-15",
+    "kind": "sale",
+    "status": "packed",
+    "note": "Ring twice",
+    "boxes": null,
+    "made_by": null,
+    "signed_by": "ben",
+    "pin": "4711",
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 16,
+    "tenant_id": 1,
+    "customer_id": 2,
+    "number": "A-16",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 17,
+    "tenant_id": 1,
+    "customer_id": 2,
+    "number": "A-17",
+    "kind": "draft",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   },
+   {
+    "id": 20,
+    "tenant_id": 2,
+    "customer_id": 3,
+    "number": "B-20",
+    "kind": "sale",
+    "status": "open",
+    "note": null,
+    "boxes": null,
+    "made_by": null,
+    "signed_by": null,
+    "pin": null,
+    "margin": null,
+    "close_reason": null,
+    "carrier": null,
+    "archived": false,
+    "size": null
+   }
+  ],
+  "customers": [
+   {
+    "id": 1,
+    "tenant_id": 1,
+    "name": "Oak"
+   },
+   {
+    "id": 2,
+    "tenant_id": 1,
+    "name": "Elm"
+   },
+   {
+    "id": 3,
+    "tenant_id": 2,
+    "name": "Ash"
+   }
+  ],
+  "products": [
+   {
+    "id": 1,
+    "name": "Pen"
+   },
+   {
+    "id": 2,
+    "name": "Ink"
+   },
+   {
+    "id": 3,
+    "name": "Cup"
+   },
+   {
+    "id": 4,
+    "name": "Box"
+   }
+  ],
+  "lines": [
+   {
+    "id": 10,
+    "order_id": 12,
+    "product_id": 1,
+    "quantity": 2
+   },
+   {
+    "id": 11,
+    "order_id": 12,
+    "product_id": 4,
+    "quantity": 1
+   },
+   {
+    "id": 30,
+    "order_id": 20,
+    "product_id": 1,
+    "quantity": 5
+   }
+  ],
+  "visits": [
+   {
+    "id": 50,
+    "order_id": 15,
+    "on_day": "2026-12-01"
+   }
+  ],
+  "serials": [
+   {
+    "id": 70,
+    "line_id": 10,
+    "code": "S-1",
+    "seal": null
+   },
+   {
+    "id": 71,
+    "line_id": 10,
+    "code": "S-2",
+    "seal": "red"
+   },
+   {
+    "id": 72,
+    "line_id": 11,
+    "code": "S-3",
+    "seal": null
+   },
+   {
+    "id": 73,
+    "line_id": 30,
+    "code": "S-9",
+    "seal": null
+   }
+  ],
+  "checks": [
+   {
+    "id": 80,
+    "line_id": 10,
+    "result": "good"
+   }
+  ],
+  "photos": [
+   {
+    "id": 90,
+    "visit_id": 50,
+    "title": "Door"
+   }
+  ]
+ },
+ "callers": {
+  "office": {
+   "tenant": 1,
+   "user": "ann",
+   "capabilities": [
+    "orders.close"
+   ]
+  },
+  "guest": {
+   "tenant": 1
+  },
+  "other": {
+   "tenant": 2
+  }
+ },
+ "commands": {
+  "orders.ship": {
+   "note": "Sets these in each target. carrier is that of its group.",
+   "set": {
+    "status": "closed",
+    "carrier": [
+     "input",
+     "carrier"
+    ]
+   }
+  },
+  "orders.recall": {
+   "set": {
+    "note": [
+     "input",
+     "why"
+    ]
+   }
+  },
+  "orders.book": {
+   "insert": {
+    "id": 40,
+    "tenant_id": [
+     "context",
+     "tenant"
+    ],
+    "customer_id": 1,
+    "number": [
+     "input",
+     "number"
+    ],
+    "kind": "sale",
+    "status": "open",
+    "archived": false
+   }
+  },
+  "orders.print": {
+   "result": {
+    "job": 7,
+    "copies": [
+     "input",
+     "copies"
+    ]
+   }
+  }
+ },
+ "handlers": {
+  "order": {
+   "note": "Writes substitution_proposed with sku, and by from the user. For the sku same it writes nothing, and for wrong it adds the field why, which the domain does not have. For gone it refuses with not_available."
+  },
+  "remark": {
+   "note": "Writes substitution_proposed in the same way."
+  }
+ },
+ "streams": [
+  {
+   "tenant": 1,
+   "aggregate": "order",
+   "stream": "12",
+   "version": 7
+  },
+  {
+   "tenant": 1,
+   "aggregate": "remark",
+   "stream": "R-1",
+   "version": 3
+  }
+ ],
+ "description": {
+  "actions": [
+   {
+    "name": "ship",
+    "label": "Ship",
+    "does": "command",
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "min": 1,
+     "max": 3
+    },
+    "row_revision": {
+     "required": false
+    },
+    "inputs": [
+     {
+      "name": "note",
+      "label": "note",
+      "type": "string"
+     }
+    ],
+    "groups": {
+     "max": 2,
+     "inputs": [
+      {
+       "name": "carrier",
+       "label": "carrier",
+       "type": "string",
+       "required": true
+      }
+     ]
+    },
+    "returning": [
+     "id",
+     "status",
+     "carrier"
+    ]
+   },
+   {
+    "name": "propose",
+    "label": "Propose another article",
+    "does": "events",
+    "targets": {
+     "key": [
+      "id"
+     ],
+     "min": 1,
+     "max": 1
+    },
+    "row_revision": {
+     "required": false
+    },
+    "inputs": [
+     {
+      "name": "sku",
+      "label": "sku",
+      "type": "string",
+      "required": true
+     }
+    ]
+   }
+  ]
+ },
+ "cases": [
+  {
+   "id": "groups",
+   "why": "Two orders by one carrier, one by another. The command closes each and stores its carrier.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 16
+       },
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 15
+       }
+      ],
+      "inputs": {
+       "carrier": " dhl"
+      }
+     }
+    ],
+    "returning": [
+     "id",
+     "status",
+     "carrier"
+    ]
+   },
+   "data": {
+    "operation": "command",
+    "affected_rows": 3,
+    "values": {
+     "id": 12,
+     "status": "closed",
+     "carrier": "ups"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "status": "closed",
+      "carrier": "ups"
+     },
+     {
+      "id": 15,
+      "status": "closed",
+      "carrier": "dhl"
+     },
+     {
+      "id": 16,
+      "status": "closed",
+      "carrier": "ups"
+     }
+    ]
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "carrier": "ups"
+     },
+     {
+      "id": 15,
+      "carrier": "dhl"
+     },
+     {
+      "id": 16,
+      "carrier": "ups"
+     }
+    ]
+   }
+  },
+  {
+   "id": "row_in_two_groups",
+   "why": "Each row stands in one group.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "dhl"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "too_many_groups",
+   "why": "Two at most.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 15
+       }
+      ],
+      "inputs": {
+       "carrier": "dhl"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 16
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "too_many_in_all",
+   "why": "Three rows at most, in all groups together.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       },
+       {
+        "id": 15
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 16
+       },
+       {
+        "id": 18
+       }
+      ],
+      "inputs": {
+       "carrier": "dhl"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "targets_beside_groups",
+   "why": "One or the other.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ],
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "form": true,
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "group_input_needed",
+   "why": "The carrier is required, and without groups there is no place for it.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "group_input_missing",
+   "why": "One group has no carrier.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 15
+       }
+      ]
+     }
+    ]
+   },
+   "details": {
+    "input": "carrier",
+    "group": 1
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "group_input_unknown",
+   "why": "The groups have no such input.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups",
+       "speed": "high"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "group_rule",
+   "why": "The rule of an input holds in every group.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     },
+     {
+      "targets": [
+       {
+        "id": 15
+       }
+      ],
+      "inputs": {
+       "carrier": "fax"
+      }
+     }
+    ]
+   },
+   "rules": [
+    [
+     "carrier",
+     "not_included"
+    ]
+   ],
+   "details": {
+    "input": "carrier",
+    "group": 1
+   },
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "groups_not_there",
+   "why": "This action has no groups.",
+   "caller": "office",
+   "to": "actions/print",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ]
+     }
+    ]
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "command_row_of_another",
+   "why": "A row of another tenant is not there, and the command does not run.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       },
+       {
+        "id": 20
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "command_if",
+   "why": "An order that has shipped is closed, and does not ship twice.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "first": {
+    "request": {
+     "groups": [
+      {
+       "targets": [
+        {
+         "id": 12
+        }
+       ],
+       "inputs": {
+        "carrier": "ups"
+       }
+      }
+     ]
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "command_not_allowed",
+   "why": "The capability is missing.",
+   "caller": "guest",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "status": 403,
+   "error": "operation_forbidden"
+  },
+  {
+   "id": "command_step",
+   "why": "The command would take a step that the column does not have.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "status": "lost"
+    }
+   },
+   "status": 422,
+   "error": "transition_not_declared"
+  },
+  {
+   "id": "command_rule",
+   "why": "What the command writes keeps to the rules of the table.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "note": "Much longer than this column may be"
+    }
+   },
+   "rules": [
+    [
+     "note",
+     "invalid_length"
+    ]
+   ],
+   "status": 422,
+   "error": "data_rule_failed"
+  },
+  {
+   "id": "command_reference",
+   "why": "The customer is one of another tenant.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "customer_id": 3
+    }
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "command_leaves",
+   "why": "The order would not be in the domain afterwards.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "archived": true
+    }
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "command_moves_tenant",
+   "why": "This is a fault of the command, and nothing that the caller can help.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "tenant_id": 2
+    }
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "command_moves_key",
+   "why": "So is this.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "id": 13
+    }
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "command_refuses",
+   "why": "The command has closed the order, and then finds the shelf empty. The caller learns the reason, and the order is as it was.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "status": "closed",
+     "carrier": [
+      "input",
+      "carrier"
+     ]
+    },
+    "refuse": "out_of_stock"
+   },
+   "message": "Nothing is left on this shelf.",
+   "details": {
+    "reason": "out_of_stock"
+   },
+   "status": 422,
+   "error": "action_refused"
+  },
+  {
+   "id": "command_refuses_at_once",
+   "why": "What it leaves does not matter then: the order is not looked at again.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {
+     "status": "lost"
+    },
+    "refuse": "carrier_closed"
+   },
+   "message": "This carrier takes nothing today.",
+   "details": {
+    "reason": "carrier_closed"
+   },
+   "status": 422,
+   "error": "action_refused"
+  },
+  {
+   "id": "command_refuses_unlisted",
+   "why": "The domain has no such reason. This is a fault of the command.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {},
+    "refuse": "too_heavy"
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "command_refuses_without_list",
+   "why": "This action lists none at all.",
+   "caller": "office",
+   "to": "actions/print",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "command": {
+    "refuse": "out_of_stock"
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "command_changes_nothing",
+   "why": "A row that is as it was does not count.",
+   "caller": "office",
+   "to": "actions/ship",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ]
+   },
+   "command": {
+    "set": {}
+   },
+   "data": {
+    "operation": "command",
+    "affected_rows": 0
+   }
+  },
+  {
+   "id": "command_new_row",
+   "why": "The command says which row it has made.",
+   "caller": "office",
+   "to": "actions/book",
+   "request": {
+    "inputs": {
+     "number": "A-40"
+    },
+    "returning": [
+     "id",
+     "number"
+    ]
+   },
+   "data": {
+    "operation": "command",
+    "affected_rows": 1,
+    "values": {
+     "id": 40,
+     "number": "A-40"
+    },
+    "rows": [
+     {
+      "id": 40,
+      "number": "A-40"
+     }
+    ]
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 40,
+      "tenant_id": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "command_new_row_elsewhere",
+   "why": "It names a row of another tenant.",
+   "caller": "office",
+   "to": "actions/book",
+   "request": {
+    "inputs": {
+     "number": "A-40"
+    }
+   },
+   "command": {
+    "insert": {
+     "id": 40,
+     "tenant_id": 2,
+     "customer_id": 3
+    }
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "command_beside",
+   "why": "It leaves the orders alone, and the host has something to tell.",
+   "caller": "office",
+   "to": "actions/print",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "data": {
+    "operation": "command",
+    "affected_rows": 0,
+    "result": {
+     "job": 7,
+     "copies": 1
+    }
+   }
+  },
+  {
+   "id": "command_not_here",
+   "why": "This host has no such command.",
+   "caller": "office",
+   "to": "actions/fold",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ]
+   },
+   "status": 501,
+   "error": "unsupported_feature"
+  },
+  {
+   "id": "command_again",
+   "why": "The same request once more: the command does not run again, and the answer is that of the first time.",
+   "caller": "office",
+   "to": "actions/print",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "retry_key": "5f0c9b1e-6a53-4a0e-9d0f-2f6b7d1c8a44"
+   },
+   "first": {},
+   "data": {
+    "operation": "command",
+    "affected_rows": 0,
+    "result": {
+     "job": 7,
+     "copies": 1
+    },
+    "repeated": true
+   }
+  },
+  {
+   "id": "preview_command",
+   "why": "The rows and the inputs, and nothing about what the command changes.",
+   "caller": "office",
+   "to": "actions/recall/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "why": "damaged"
+    }
+   },
+   "data": {
+    "action": "recall",
+    "operation": "command",
+    "inputs": {
+     "why": "damaged"
+    },
+    "changes": [],
+    "rows": [
+     {
+      "target": {
+       "id": 12
+      },
+      "values": {
+       "id": 12,
+       "number": "A-12",
+       "status": "open"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "preview_groups",
+   "why": "The groups with their inputs as they are now.",
+   "caller": "office",
+   "to": "actions/ship/preview",
+   "request": {
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": " ups"
+      }
+     }
+    ]
+   },
+   "data": {
+    "action": "ship",
+    "operation": "command",
+    "inputs": {},
+    "changes": [],
+    "groups": [
+     {
+      "targets": [
+       {
+        "id": 12
+       }
+      ],
+      "inputs": {
+       "carrier": "ups"
+      }
+     }
+    ],
+    "rows": [
+     {
+      "target": {
+       "id": 12
+      },
+      "values": {
+       "id": 12
+      }
+     }
+    ]
+   },
+   "rows_partly": true
+  },
+  {
+   "id": "command_needs_yes",
+   "why": "A command may need a person too.",
+   "caller": "office",
+   "to": "actions/recall",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "why": "damaged"
+    }
+   },
+   "status": 428,
+   "error": "action_confirmation_required"
+  },
+  {
+   "id": "command_with_yes",
+   "why": "Dana has seen the preview.",
+   "caller": "office",
+   "to": "actions/recall",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "why": "damaged"
+    }
+   },
+   "yes": {
+    "by": "dana"
+   },
+   "data": {
+    "operation": "command",
+    "affected_rows": 1,
+    "confirmed_by": "dana"
+   },
+   "after": {
+    "orders": [
+     {
+      "id": 12,
+      "note": "damaged"
+     }
+    ]
+   }
+  },
+  {
+   "id": "command_other_yes",
+   "why": "She agreed to another reason.",
+   "caller": "office",
+   "to": "actions/recall",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "why": "damaged"
+    }
+   },
+   "yes": {
+    "by": "dana",
+    "of": {
+     "targets": [
+      {
+       "id": 12
+      }
+     ],
+     "inputs": {
+      "why": "late"
+     }
+    }
+   },
+   "status": 409,
+   "error": "action_confirmation_outdated"
+  },
+  {
+   "id": "events",
+   "why": "The stream had 7 events, and gets the eighth.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 7,
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "data": {
+    "operation": "events",
+    "affected_rows": 0,
+    "stream": {
+     "id": "12",
+     "version": 8
+    },
+    "events": [
+     {
+      "event": "substitution_proposed",
+      "version": 8
+     }
+    ]
+   },
+   "appended": [
+    {
+     "aggregate": "order",
+     "stream": "12",
+     "tenant": 1,
+     "event": "substitution_proposed",
+     "schema_version": 1,
+     "version": 8,
+     "data": {
+      "sku": "B-7",
+      "by": "ann"
+     }
+    }
+   ]
+  },
+  {
+   "id": "events_none",
+   "why": "The code decides that nothing has happened.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 7,
+    "inputs": {
+     "sku": "same"
+    }
+   },
+   "data": {
+    "operation": "events",
+    "affected_rows": 0,
+    "stream": {
+     "id": "12",
+     "version": 7
+    },
+    "events": []
+   }
+  },
+  {
+   "id": "events_refused",
+   "why": "It must not happen, and nothing is appended.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 7,
+    "inputs": {
+     "sku": "gone"
+    }
+   },
+   "message": "This article is not sold any more.",
+   "details": {
+    "reason": "not_available"
+   },
+   "status": 422,
+   "error": "action_refused"
+  },
+  {
+   "id": "events_first",
+   "why": "A stream that is not there yet has the version 0.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 15
+     }
+    ],
+    "expected_version": 0,
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "data": {
+    "operation": "events",
+    "affected_rows": 0,
+    "stream": {
+     "id": "15",
+     "version": 1
+    },
+    "events": [
+     {
+      "event": "substitution_proposed",
+      "version": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "events_stale",
+   "why": "Somebody else has written since.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 6,
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "events_ahead",
+   "why": "Nor is a version right that is not there yet.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 8,
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "status": 412,
+   "error": "stale_revision"
+  },
+  {
+   "id": "events_no_version",
+   "why": "The caller has to say what they have seen.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "status": 428,
+   "error": "expected_version_required"
+  },
+  {
+   "id": "events_elsewhere",
+   "why": "Only an action that writes events takes it.",
+   "caller": "office",
+   "to": "actions/print",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 1
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "events_row_of_another",
+   "why": "The stream of a row that is not there.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 20
+     }
+    ],
+    "expected_version": 0,
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "status": 422,
+   "error": "cardinality_mismatch"
+  },
+  {
+   "id": "events_of_another_tenant",
+   "why": "Another tenant has a stream of this name. It is another stream.",
+   "caller": "other",
+   "to": "actions/remark",
+   "request": {
+    "expected_version": 0,
+    "inputs": {
+     "ref": "R-1",
+     "sku": "B-7"
+    }
+   },
+   "data": {
+    "operation": "events",
+    "affected_rows": 0,
+    "stream": {
+     "id": "R-1",
+     "version": 1
+    },
+    "events": [
+     {
+      "event": "substitution_proposed",
+      "version": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "events_wrong_data",
+   "why": "The code gives an event a field that the domain does not have.",
+   "caller": "office",
+   "to": "actions/propose",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "expected_version": 7,
+    "inputs": {
+     "sku": "wrong"
+    }
+   },
+   "status": 500,
+   "error": "internal_failure"
+  },
+  {
+   "id": "preview_events",
+   "why": "The caller learns the version of the stream here.",
+   "caller": "office",
+   "to": "actions/propose/preview",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "sku": "B-7"
+    }
+   },
+   "data": {
+    "action": "propose",
+    "operation": "events",
+    "inputs": {
+     "sku": "B-7"
+    },
+    "changes": [],
+    "rows": [
+     {
+      "target": {
+       "id": 12
+      },
+      "values": {
+       "id": 12
+      }
+     }
+    ],
+    "stream": {
+     "id": "12",
+     "version": 7
+    }
+   },
+   "rows_partly": true
+  },
+  {
+   "id": "checked",
+   "why": "The host has checked this carrier for this caller.",
+   "caller": "office",
+   "to": "actions/hand_over",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "carrier": " ups"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "checked": {
+    "carriers": [
+     "ups",
+     "dhl"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "carrier": "ups"
+    },
+    "rows": [
+     {
+      "id": 12,
+      "carrier": "ups"
+     }
+    ]
+   }
+  },
+  {
+   "id": "checked_other",
+   "why": "It has not checked this one.",
+   "caller": "office",
+   "to": "actions/hand_over",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "carrier": "fax"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "checked": {
+    "carriers": [
+     "ups",
+     "dhl"
+    ]
+   },
+   "details": {
+    "input": "carrier"
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "checked_exactly",
+   "why": "The value is compared exactly.",
+   "caller": "office",
+   "to": "actions/hand_over",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "carrier": "UPS"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "checked": {
+    "carriers": [
+     "ups"
+    ]
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "checked_nothing",
+   "why": "The host says that none is right.",
+   "caller": "office",
+   "to": "actions/hand_over",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "carrier": "ups"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "checked": {
+    "carriers": []
+   },
+   "status": 422,
+   "error": "database_foreign_key_violation"
+  },
+  {
+   "id": "not_checked",
+   "why": "The host says nothing about this source.",
+   "caller": "office",
+   "to": "actions/hand_over",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "carrier": "ups"
+    },
+    "returning": [
+     "id",
+     "carrier"
+    ]
+   },
+   "status": 501,
+   "error": "unsupported_feature"
+  },
+  {
+   "id": "object",
+   "why": "It stays in one piece.",
+   "caller": "office",
+   "to": "actions/measure",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "size": {
+      "width": 30
+     }
+    },
+    "returning": [
+     "id",
+     "size"
+    ]
+   },
+   "data": {
+    "operation": "update",
+    "affected_rows": 1,
+    "values": {
+     "id": 12,
+     "size": {
+      "width": 30,
+      "unit": "cm"
+     }
+    },
+    "rows": [
+     {
+      "id": 12,
+      "size": {
+       "width": 30,
+       "unit": "cm"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "object_field_unknown",
+   "why": "The input has no such field.",
+   "caller": "office",
+   "to": "actions/measure",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "size": {
+      "width": 30,
+      "depth": 4
+     }
+    },
+    "returning": [
+     "id",
+     "size"
+    ]
+   },
+   "details": {
+    "field": "size.depth"
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  },
+  {
+   "id": "object_field_missing",
+   "why": "The width is required.",
+   "caller": "office",
+   "to": "actions/measure",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "size": {
+      "unit": "cm"
+     }
+    },
+    "returning": [
+     "id",
+     "size"
+    ]
+   },
+   "details": {
+    "field": "size.width"
+   },
+   "status": 422,
+   "error": "missing_required_write_fields"
+  },
+  {
+   "id": "object_field_type",
+   "why": "The width is a number.",
+   "caller": "office",
+   "to": "actions/measure",
+   "request": {
+    "targets": [
+     {
+      "id": 12
+     }
+    ],
+    "inputs": {
+     "size": {
+      "width": "wide"
+     }
+    },
+    "returning": [
+     "id",
+     "size"
+    ]
+   },
+   "details": {
+    "field": "size.width"
+   },
+   "status": 422,
+   "error": "invalid_api_write"
+  }
+ ]
+}

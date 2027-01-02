@@ -185,9 +185,6 @@ sub resolve_returning {
             'write returning requires stored root fields',
             field => $field
         ) unless $stored->($field);
-        Selecto::Error->throw( 'invalid_field', 'Field is unavailable.' )
-          if ref( $fields->{$field} ) eq 'HASH'
-          && _true( $fields->{$field}{write_only} );
         my $cap = $lacks_cap->($field);
         _fail(
             'hidden_field',

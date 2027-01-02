@@ -45,11 +45,21 @@ my %SOURCES         = map { $_ => 1 } qw(trusted_context prefix filter payload);
 my @DEFAULT_SOURCES = qw(trusted_context prefix);
 my $IDENTIFIER      = qr/\A[A-Za-z_][A-Za-z0-9_]*\z/;
 
+sub _is_extra_scope {
+    my ( $scope, $key ) = @_;
+    return 0 unless defined($key) && $key =~ $IDENTIFIER;
+    my $entry = $scope->{$key};
+    return ref($entry) eq 'HASH'
+      && defined( $entry->{field} )
+      && !ref( $entry->{field} )
+      && $entry->{field} =~ $IDENTIFIER;
+}
+
 sub validate_publication_keys {
     my ( $class, $writes ) = @_;
     return unless ref($writes) eq 'HASH' && ref($writes->{scope}) eq 'HASH';
     my $scope = $writes->{scope};
-    my @unknown = sort grep { !$SCOPE_KEYS{$_} } keys %$scope;
+    my @unknown = sort grep { !$SCOPE_KEYS{$_} && !_is_extra_scope( $scope, $_ ) } keys %$scope;
     _invalid( 'writes.scope contains unsupported keys', { keys => \@unknown } ) if @unknown;
     my $tenant = $scope->{tenant};
     return unless ref($tenant) eq 'HASH';
@@ -79,7 +89,7 @@ sub parse_tenant {
     return undef unless ref($writes) eq 'HASH' && defined( $writes->{scope} );
     my $scope = $writes->{scope};
     _invalid('writes.scope must be an object') unless ref($scope) eq 'HASH';
-    my @unknown = sort grep { !$SCOPE_KEYS{$_} && !/\Ax-/ } keys %$scope;
+    my @unknown = sort grep { !$SCOPE_KEYS{$_} && !/\Ax-/ && !_is_extra_scope( $scope, $_ ) } keys %$scope;
     _unknown( ['scope'], @unknown );
     my $tenant = $scope->{tenant};
     return undef unless defined $tenant;

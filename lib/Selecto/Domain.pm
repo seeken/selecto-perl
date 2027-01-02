@@ -704,6 +704,7 @@ sub _apply_v3_required_filters {
    # outside of an explicit EXISTS (which already scopes its own association).
         my @outer_frefs = _field_refs_outside_exists($expr);
         my %many_assocs;
+        my %last_many_by_first;
         my $has_non_many_outer = 0;
         my $resolve_err;
         for my $path (@outer_frefs) {
@@ -720,14 +721,18 @@ sub _apply_v3_required_filters {
             if ( grep { $_->cardinality eq 'many' } @chain ) {
                 my @segs = split /\./, $path;
                 pop @segs;
-                my $first_many_path;
+                my ( $first_many_path, $last_many_path );
                 for my $i ( 0 .. $#chain ) {
                     if ( $chain[$i]->cardinality eq 'many' ) {
-                        $first_many_path = join( '.', @segs[ 0 .. $i ] );
-                        last;
+                        my $mp = join( '.', @segs[ 0 .. $i ] );
+                        $first_many_path //= $mp;
+                        $last_many_path = $mp;
                     }
                 }
-                $many_assocs{$first_many_path} = 1 if defined $first_many_path;
+                if ( defined $first_many_path ) {
+                    $many_assocs{$first_many_path} = 1;
+                    $last_many_by_first{$first_many_path}{$last_many_path} = 1;
+                }
             }
             else {
                 $has_non_many_outer = 1;
@@ -758,12 +763,15 @@ sub _apply_v3_required_filters {
                 next;
             }
             my $ap = $many_keys[0];
+            my @last_keys = sort keys %{ $last_many_by_first{$ap} // {} };
+            my $target_many = @last_keys == 1 ? $last_keys[0] : $ap;
             push @all_entries,
               {
-                raw         => Selecto::Domain::V3::Decode->copy($raw),
-                expression  => $expr,
-                fields      => \@frefs,
-                many_assocs => \@many_keys,
+                raw               => Selecto::Domain::V3::Decode->copy($raw),
+                expression        => $expr,
+                fields            => \@frefs,
+                many_assocs       => \@many_keys,
+                target_many_assoc => $target_many,
               };
             push @{ $many_by_assoc{$ap} }, $raw;
             next;
@@ -1204,7 +1212,7 @@ sub caller_capabilities {
 }
 
 sub lacked_capability {
-    my ( $self, $path ) = @_;
+    my ( $self, $path, $operation ) = @_;
     return undef unless defined($path) && !ref($path);
     my $m = $self->_field_metadata_view($path);
     return undef
@@ -1213,6 +1221,30 @@ sub lacked_capability {
       && !ref( $m->{capability} )
       && length( $m->{capability} );
     my $cap = "$m->{capability}";
+    if ( defined $operation ) {
+        my $caps_decl =
+          ( ref( $self->{v3_document} ) eq 'HASH'
+              && ref( $self->{v3_document}{capabilities} ) eq 'HASH' )
+          ? $self->{v3_document}{capabilities}
+          : ( ref( $self->{contract} ) eq 'HASH'
+              && ref( $self->{contract}{capabilities} ) eq 'HASH' )
+          ? $self->{contract}{capabilities}
+          : undef;
+        if (   ref($caps_decl) eq 'HASH'
+            && ref( $caps_decl->{$cap} ) eq 'HASH'
+            && ref( $caps_decl->{$cap}{operations} ) eq 'ARRAY' )
+        {
+            my %ops = map { ( $_ => 1 ) } @{ $caps_decl->{$cap}{operations} };
+            my $not_applicable =
+              $operation eq 'upsert'
+              ? !( $ops{insert} || $ops{update} || $ops{upsert} )
+              : !$ops{$operation};
+            if ($not_applicable) {
+                my $none;
+                return $none;
+            }
+        }
+    }
     return ( $self->{_caller_capabilities_set} // {} )->{$cap} ? undef : $cap;
 }
 
@@ -1450,6 +1482,7 @@ sub _resolve_field_metadata_view {
     if (   $metadata->{hidden}
         || $metadata->{internal}
         || $metadata->{redacted}
+        || $metadata->{write_only}
         || $hidden )
     {
         return {
