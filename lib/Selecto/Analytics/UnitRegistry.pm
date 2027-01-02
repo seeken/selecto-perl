@@ -60,17 +60,19 @@ sub normalize_unit {
 
     my $kind = _required_scalar( $value->{kind}, "$label kind" );
     $kind = lc $kind;
+    my $is_composite =
+      exists( $value->{numerator} ) || exists( $value->{denominator} );
     Selecto::Error->throw(
         'invalid_domain',
         "$label kind is not available",
         { kind => $kind }
-    ) unless $KINDS{$kind};
+    ) unless $KINDS{$kind} || ( $kind eq 'rate' && $is_composite );
     my %unit = ( kind => $kind );
 
-    if ( exists( $value->{numerator} ) || exists( $value->{denominator} ) ) {
+    if ($is_composite) {
         Selecto::Error->throw( 'invalid_domain',
-            "$label composite units require ratio numerator and denominator" )
-          unless $kind eq 'ratio'
+            "$label composite units require ratio or rate numerator and denominator" )
+          unless ( $kind eq 'ratio' || $kind eq 'rate' )
           && exists( $value->{numerator} )
           && exists( $value->{denominator} );
         $unit{$_} =

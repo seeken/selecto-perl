@@ -215,7 +215,7 @@ subtest 'publish the public columns of longer paths' => sub {
 };
 
 $nested->{schemas}{customers}{associations}{home_region}{synonyms} = ['Area'];
-is accepted($nested), 0, 'related associations do not carry synonyms';
+is accepted($nested), 1, 'v3 related associations carry validated synonyms';
 
 sub resolved {
     my ( $domain, $term ) = @_;

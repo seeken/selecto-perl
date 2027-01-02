@@ -171,4 +171,19 @@ ok blessed($error) && $error->isa('Selecto::Error'),
 is $error->code, 'invalid_domain',
     'invalid unit error is invalid_domain';
 
+is_deeply(
+    Selecto::Analytics::UnitRegistry->normalize_unit({
+        kind => 'rate',
+        numerator => {kind => 'currency', code => 'USD'},
+        denominator => {kind => 'count'},
+    }),
+    {
+        kind => 'rate',
+        numerator => {kind => 'currency', code => 'USD'},
+        denominator => {kind => 'count'},
+    },
+    'composite rate unit normalizes with numerator and denominator'
+);
+ok(!eval { Selecto::Analytics::UnitRegistry->normalize_unit({kind => 'rate'}); 1 },
+    'bare rate unit without numerator and denominator is refused');
 done_testing;

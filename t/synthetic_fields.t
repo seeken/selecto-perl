@@ -130,17 +130,26 @@ subtest 'shorthand expands to an ordinary expression column' => sub {
         'no buckets' => $bucket->([]),
         'no bounds' => $bucket->([{label => 'a'}]),
         'min above max' => $bucket->([{label => 'a', min => 5, max => 1}]),
-        'duplicate label' => $bucket->([{label => 'a', max => 1}, {label => 'a', min => 2}]),
-        'overlap on a shared bound' => $bucket->([{label => 'a', min => 0, max => 5}, {label => 'b', min => 5, max => 9}]),
-        'overlap with an open end' => $bucket->([{label => 'a', min => 3}, {label => 'b', min => 7, max => 9}]),
         'non-numeric bound' => $bucket->([{label => 'a', min => 'x'}]),
-        'otherwise repeats a label' => $bucket->([{label => 'a', min => 0}], otherwise => 'a'),
         'string source' => {kind => 'bucket', field => 'event.name', buckets => [{label => 'a', min => 0}]},
     );
     for my $label (sort keys %bad_bucket) {
         is(code_of(sub { Selecto::Domain->parse(contract('t', 'e', bad => {type => 'string', computed => $bad_bucket{$label}})) }),
             'invalid_domain', "bucket: $label");
     }
+    my %v3_ok_bucket = (
+        'duplicate label' => $bucket->([{label => 'a', max => 1}, {label => 'a', min => 2}]),
+        'overlap on a shared bound' => $bucket->([{label => 'a', min => 0, max => 5}, {label => 'b', min => 5, max => 9}]),
+        'overlap with an open end' => $bucket->([{label => 'a', min => 3}, {label => 'b', min => 7, max => 9}]),
+        'otherwise repeats a label' => $bucket->([{label => 'a', min => 0}], otherwise => 'a'),
+        'fifty-one buckets' => $bucket->([map { {label => "b$_", min => $_, max => $_} } 1 .. 51]),
+    );
+    for my $label (sort keys %v3_ok_bucket) {
+        is(code_of(sub { Selecto::Domain->parse(contract('t', 'e', okb => {type => 'string', computed => $v3_ok_bucket{$label}})) }),
+            'ok', "bucket v3 allowed: $label");
+    }
+    my $encoded = JSON::PP->new->utf8->canonical(1)->encode($columns->{lead_bucket}{computed}{expression}[2]);
+    like($encoded, qr/"lead_days",0\].*"lead_days",6\]/, 'bucket bounds serialize as JSON numbers, not strings');
     is(code_of(sub { Selecto::Domain->parse(contract('t', 'e', bad => {type => 'string', computed => $synthetic{lead_days}{computed}})) }),
         'invalid_domain', 'the declared type must be integer');
 };

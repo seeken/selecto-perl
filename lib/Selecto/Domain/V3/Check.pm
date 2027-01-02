@@ -5146,11 +5146,10 @@ sub _synonyms {
             my $iassocs = _obj( $inline->{associations} ) // {};
             for my $a2 ( sort keys %$iassocs ) {
                 my $nested = _obj( $iassocs->{$a2} ) or next;
-                $self->_add(
-                    'invalid_domain',
-                    "/source/associations/$aname/to/associations/$a2/synonyms",
-                    'synonyms are not allowed on related associations'
-                ) if exists $nested->{synonyms};
+                $check_list->(
+                    $nested, "/source/associations/$aname/to/associations/$a2",
+                    \%shared_pool, \%declared
+                );
             }
         }
     }
@@ -5167,11 +5166,10 @@ sub _synonyms {
         my $sassocs = _obj( $stbl->{associations} ) // {};
         for my $a2 ( sort keys %$sassocs ) {
             my $nested = _obj( $sassocs->{$a2} ) or next;
-            $self->_add(
-                'invalid_domain',
-                "/schemas/$sname/associations/$a2/synonyms",
-                'synonyms are not allowed on related associations'
-            ) if exists $nested->{synonyms};
+            $check_list->(
+                $nested, "/schemas/$sname/associations/$a2",
+                \%shared_pool, \%declared
+            );
         }
     }
     return;

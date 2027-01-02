@@ -83,7 +83,7 @@ sub _bound {
       unless !ref( $bucket->{$key} )
       && looks_like_number( $bucket->{$key} )
       && $bucket->{$key} =~ /\A-?\d+(?:\.\d+)?\z/;
-    return $bucket->{$key};
+    return 0 + $bucket->{$key};
 }
 
 sub _bucket {
@@ -99,25 +99,23 @@ sub _bucket {
           /\A(?:integer|decimal)\z/;
     }
     my $buckets = $spec->{buckets};
-    _fail( $field, "buckets must be an array of 1 to $MAX_BUCKETS ranges" )
-      unless ref($buckets) eq 'ARRAY' && @$buckets && @$buckets <= $MAX_BUCKETS;
-    my ( %labels, @ranges, @branches );
+    _fail( $field, 'buckets must be a non-empty array of ranges' )
+      unless ref($buckets) eq 'ARRAY' && @$buckets;
+    my @branches;
     for my $bucket (@$buckets) {
         _fail( $field, 'a bucket is {label => ..., min => ..., max => ...}' )
           unless ref($bucket) eq 'HASH' && !grep { !/\A(?:label|min|max)\z/ }
           keys %$bucket;
         my $label = $bucket->{label};
-        _fail( $field, 'bucket labels must be distinct non-empty strings' )
+        _fail( $field, 'bucket labels must be non-empty strings' )
           unless defined($label)
           && !ref($label)
-          && $label =~ /\S/
-          && !$labels{$label}++;
+          && $label =~ /\S/;
         my ( $min, $max ) = map { _bound( $field, $bucket, $_ ) } qw(min max);
         _fail( $field, "bucket $label needs a min, a max, or both" )
           unless defined($min) || defined($max);
         _fail( $field, "bucket $label has min above max" )
           if defined($min) && defined($max) && $min > $max;
-        push @ranges, [ $min, $max, $label ];
         my @conditions = (
             ( defined($min) ? [ 'gte', $source, $min ] : () ),
             ( defined($max) ? [ 'lte', $source, $max ] : () ),
@@ -128,28 +126,10 @@ sub _bucket {
             [ 'literal', "$label", 'string' ]
           ];
     }
-
-    # Both bounds are inclusive, so two buckets may not share a value: a row
-    # then has exactly one label whatever the order they are written in.
-    my @sorted = sort { ( $a->[0] // '-inf' ) <=> ( $b->[0] // '-inf' ) } map {
-        [
-            defined( $_->[0] ) ? $_->[0] : -9**9**9,
-            defined( $_->[1] ) ? $_->[1] : 9**9**9,
-            $_->[2]
-        ]
-    } @ranges;
-    for my $index ( 1 .. $#sorted ) {
-        _fail( $field,
-            "buckets $sorted[$index - 1][2] and $sorted[$index][2] overlap" )
-          if $sorted[$index][0] <= $sorted[ $index - 1 ][1];
-    }
     if ( defined $spec->{otherwise} ) {
-        _fail( $field,
-'bucket otherwise must be a non-empty label distinct from the buckets'
-          )
+        _fail( $field, 'bucket otherwise must be a non-empty label' )
           if ref( $spec->{otherwise} )
-          || $spec->{otherwise} !~ /\S/
-          || $labels{ $spec->{otherwise} };
+          || $spec->{otherwise} !~ /\S/;
         push @branches,
           [ 'else', [ 'literal', "$spec->{otherwise}", 'string' ] ];
     }
