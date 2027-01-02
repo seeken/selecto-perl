@@ -367,6 +367,14 @@ subtest 'TW-04/BD-07 (S9 analog): scoped upserts stay inside the tenant' => sub 
     is_deeply(order_rows($dbh), [[1, 10, 'A', 'x', 1], [2, 20, 'A', 'theirs', 2]],
         "another tenant's row is untouched");
 
+    # A form gives the key of a row as text.
+    my $save = sub { my ($id) = @_; code_of(sub { $handler->write($engine, {operation => 'update',
+        assignments => {title => 'saved'}, filters => [{field => 'id', op => 'eq', value => $id}]}) }) };
+    is($save->('1'), 'ok', 'a whole number as text names our row');
+    isnt($save->('2'), 'ok', "and never another tenant's");
+    is($save->($_), 'invalid_api_write', "'$_' is no whole number") for '1.5', '1 or 1=1', '', '01';
+    is_deeply(order_rows($dbh), [[1, 10, 'A', 'saved', 1], [2, 20, 'A', 'theirs', 2]], 'so only ours is saved');
+
     # MySQL resolves ON DUPLICATE KEY on every unique key and has no WHERE
     # for its update, so a scoped upsert is refused outright.
     for my $name (qw(mysql mariadb)) {

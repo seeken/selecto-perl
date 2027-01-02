@@ -2901,14 +2901,10 @@ sub _assert_write_filter_value_type ( $raw, $col_type, $field ) {
     require Selecto::RuleTest;
     my $rk = Selecto::RuleTest::kind($raw);
     if ( $t eq 'integer' || $t eq 'bigint' ) {
-        if ( $rk eq 'number' && "$raw" =~ /\A-?(?:0|[1-9][0-9]*)\z/ ) {
-            return;
-        }
-        # Allow decimal-digit string only for large bigint (> 2^53) if strictly digits,
-        # but reject non-integer text like "x" or "12.5" (and reject text on integer).
-        if ( $t eq 'bigint' && $rk eq 'text' && "$raw" =~ /\A-?(?:0|[1-9][0-9]*)\z/ && length("$raw") > 15 ) {
-            return;
-        }
+        # A form or an address gives the key of a row as text.
+        return
+          if ( $rk eq 'number' || $rk eq 'text' )
+          && "$raw" =~ /\A-?(?:0|[1-9][0-9]*)\z/;
         Selecto::Error->throw(
             'invalid_api_write',
             "filter value for $t field $field must be an integer",
