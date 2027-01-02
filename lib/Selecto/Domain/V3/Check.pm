@@ -4597,12 +4597,15 @@ sub _explorer {
     for my $id ( sort keys %$editors ) {
         my $ed     = _obj( $editors->{$id} ) or next;
         my $at     = "$root/editors/" . _escape($id);
+        my %seen;
         my $fields = _arr( $ed->{fields} ) // [];
         for my $i ( 0 .. $#$fields ) {
             my $fat   = "$at/fields/$i";
             my $field = _obj( $fields->[$i] );
             my $path =
               $field ? _text( $field->{field} ) : _text( $fields->[$i] );
+            $self->_add( 'invalid_domain', $fat, 'duplicate editor field' )
+              if $seen{$path}++;
             my $rcol = $self->_resolve( 'source', $path );
             if (   $rcol
                 && _is_true( $rcol->{write_only} )
@@ -4649,6 +4652,9 @@ sub _explorer {
                 _obj( $self->{raw}{actions} ) // {},
                 $acts->[$i], 'action_not_found', "$at/actions/$i"
             );
+            my $action = _obj( ( _obj( $self->{raw}{actions} ) // {} )->{ $acts->[$i] } );
+            $self->_add( 'invalid_domain', "$at/actions/$i", 'a row editor cannot run a group action' )
+              if $action && exists $action->{groups};
         }
     }
 
@@ -4657,12 +4663,33 @@ sub _explorer {
         my $da  = _obj( $dacts->{$id} ) or next;
         my $at  = "$root/detail_actions/" . _escape($id);
         my $rfs = _list( $da->{required_fields} );
+        my $valid_fields = 1;
         for my $i ( 0 .. $#$rfs ) {
-            $shown->( $rfs->[$i], "$at/required_fields/$i", 'select' );
+            $valid_fields = 0 unless $shown->( $rfs->[$i], "$at/required_fields/$i", 'select' );
         }
         my $payload = _obj( $da->{payload} ) // {};
         my $tf      = _text( $payload->{target_field} );
         $shown->( $tf, "$at/payload/target_field", 'select' ) if $tf ne '';
+        if ( _text( $da->{type} ) eq 'record_editor' ) {
+            for my $key (qw(url_template target allow referrer_policy sandbox)) {
+                $self->_add( 'invalid_domain', "$at/payload/$key",
+                    'an editor does not open an external link' ) if exists $payload->{$key};
+            }
+            # An editor opens one row. When required_fields is omitted,
+            # the row key is implicit. An explicit projection must retain it.
+            my $targets = $tf ne '' ? [$tf] : _list( $self->{raw}{source}{primary_key} );
+            my %required = map { $_ => 1 } @{ exists $da->{required_fields} ? $rfs : $targets };
+            # Validate the target against a usable projection only. A
+            # hidden or missing required field already invalidates it.
+            $self->_add( 'invalid_domain', "$at/required_fields", 'editor target not requested' )
+              if $valid_fields && grep { !$required{$_} } @$targets;
+            my $title = _text( $payload->{title} // $da->{name} );
+            my @names = $title =~ /\{\{\s*([^{}]+?)\s*\}\}/g;
+            $title =~ s/\{\{[^{}]+\}\}//g;
+            my $where = exists $payload->{title} ? "$at/payload/title" : "$at/name";
+            $self->_add( 'invalid_domain', $where, 'invalid editor title placeholder' )
+              if $title =~ /[{}]/ || grep { !$required{$_} } @names;
+        }
         $known->(
             $editors,           _text( $payload->{editor} ),
             'editor_not_found', "$at/payload/editor"

@@ -269,4 +269,48 @@ subtest 'column descriptions and action eligibility' => sub {
     ok !eval { Selecto::Domain->parse($doc); 1 }, 'text cannot determine action eligibility';
 };
 
+subtest 'Explorer checks record editors separately from loading' => sub {
+    my $settings = {
+        editors => { order => { fields => ['status'], actions => ['close_order'] } },
+        detail_actions => { edit => {
+            name => 'Edit', type => 'record_editor', required_fields => ['id'],
+            payload => { editor => 'order', title => 'Order {{ id }}' },
+        } },
+    };
+    my $doc = { %$v3_doc, annotations => {explorer => $settings} };
+    my $detail = $settings->{detail_actions}{edit};
+    my $check = sub { Selecto::Domain::V3::Check->check_explorer($doc) };
+    is_deeply $check->(), [], 'editor action with requested target and title loads';
+    my $refused = sub {
+        my ($pointer) = @_;
+        ok( Selecto::Domain->parse($doc), 'the domain remains usable without Explorer' );
+        is $check->()->[0]{pointer}, "/annotations/explorer/$pointer", 'Explorer points to the invalid setting';
+    };
+    {
+        local $settings->{editors}{order}{fields} = ['status', {field => 'status'}];
+        $refused->('editors/order/fields/1');
+    }
+    {
+        local $doc->{actions}{close_order} = {
+            targets => {max => 5}, host => {command => 'orders.close', counts_as => 'update'},
+            groups => {max => 2, inputs => {note => {type => 'string'}}},
+        };
+        $refused->('editors/order/actions/0');
+    }
+    {
+        local $detail->{required_fields} = ['status'];
+        local $detail->{payload}{title} = 'Edit';
+        $refused->('detail_actions/edit/required_fields');
+    }
+    {
+        local $detail->{payload}{url_template} = '/orders';
+        $refused->('detail_actions/edit/payload/url_template');
+    }
+    for my $title ('Order {{status}}', 'Order {{id}') {
+        local $detail->{payload}{title} = $title;
+        $refused->('detail_actions/edit/payload/title');
+    }
+    is_deeply $check->(), [], 'restored editor remains valid';
+};
+
 done_testing;
