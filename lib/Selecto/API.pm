@@ -12,6 +12,7 @@ use Selecto::API::ResultFormatter ();
 use Selecto::API::ResponsePolicy  ();
 use Selecto::Limits               ();
 use Selecto::Domain               ();
+use Selecto::Domain::V3::Check    ();
 use Selecto::Error                ();
 use Selecto::Telemetry            ();
 use Selecto::XS                   ();
@@ -31,7 +32,7 @@ has manifest => sub ($self) {
 };
 has openapi => sub ($self) {
     _openapi( $self->{_identity}, $self->base_path, $self->resources,
-        _published_vocabulary( $self->{_source_domain} ) );
+        _published_vocabulary( $self->{_source_domain}, $self->limits ) );
 };
 has limits         => sub { Selecto::Limits->new };
 has debug_sql      => 0;
@@ -168,8 +169,19 @@ sub _request_unobserved ( $self, $request, $handlers = {} ) {
             _response( 200, $self->domain, $JSON_CONTENT_TYPE ),
             $self->limits );
     }
-    return _response( 200, $self->openapi, $OPENAPI_CONTENT_TYPE )
-      if $route eq 'openapi';
+    if ( $route eq 'openapi' ) {
+        my $doc = eval { $self->openapi };
+        if ( my $error = $@ ) {
+            die $error unless blessed($error) && $error->isa('Selecto::Error')
+              && $error->code eq 'api_result_limit_exceeded';
+            return $self->_bounded_error_response( 422, $error->code,
+                'The response exceeds its resource limit' );
+        }
+        my $response = _response( 200, $doc, $OPENAPI_CONTENT_TYPE );
+        return $self->{_source_domain}->schema_version == 3
+          ? $self->_bounded_response( $response, $self->limits )
+          : $response;
+    }
     return $self->_dispatch( $route->[0], $route->[1], $body, $request,
         $handlers )
       if ref($route) eq 'ARRAY';
@@ -953,28 +965,62 @@ sub _openapi (
     };
 }
 
-# The public fields a query may name (root fields and one association hop),
-# with what a person needs to choose them: [{path, type, label?, description?,
-# unit?}] (unit as Selecto::Analytics::UnitRegistry normalizes it, other than a
-# plain scalar). Internal and redacted fields are never listed.
-sub _public_fields ($domain) {
+# A path may use an association only once. The checker resolves the
+# declaration behind each path, including inline and path-local tables.
+# Traverse breadth first to preserve the existing root and one-hop order.
+sub _further_fields ( $domain, $limits, $paths, $types ) {
+    return unless $domain->schema_version == 3 && keys %{ $domain->associations };
+    my $state = Selecto::Domain::V3::Check->_new_state( $domain->as_document );
+    $state->_read();
+    my $budget = $limits->get('max_response_nodes');
+    my $bytes = $limits->get('max_response_bytes');
+    my @queue = ( [ 'source', '' ] );
+    while ( my $item = shift @queue ) {
+        my ( $id, $prefix ) = @$item;
+        my $edges = $state->{tables}{$id}{associations} // {};
+        for my $name ( sort keys %$edges ) {
+            next if $edges->{$name}{hidden};
+            my $path = $prefix eq '' ? $name : "$prefix.$name";
+            Selecto::Error->throw( 'api_result_limit_exceeded', 'too many association paths to publish' )
+              if --$budget < 0 || ( $bytes -= length($path) ) < 0;
+            my $next = $state->_reach( 'source', $path );
+            next if $next eq '';
+            push @queue, [ $next, $path ];
+            next if $prefix eq '';
+            my $relation = $domain->resolve_association($path)->{association};
+            my $fields = $relation->fields;
+            for my $field ( sort keys %$fields ) {
+                my $full = "$path.$field";
+                next unless $domain->field_is_public($full);
+                Selecto::Error->throw( 'api_result_limit_exceeded', 'too many fields to publish' )
+                  if --$budget < 0 || ( $bytes -= length($full) ) < 0;
+                push @$paths, $full;
+                $types->{$full} = $fields->{$field};
+            }
+        }
+    }
+}
+
+# Internal and redacted fields are never listed.
+sub _public_fields ( $domain, $limits ) {
     my $read_only = _read_only_fields($domain);
-    my $fields       = $domain->fields;
+    my $fields = $domain->fields;
     my $associations = $domain->associations;
-    my @paths        = (
-        ( sort keys %$fields ),
-        map {
-            my $name = $_;
-            map { "$name.$_" } sort keys %{ $associations->{$name}->fields }
-        } sort keys %$associations,
-    );
+    my %types = %$fields;
+    my @paths = sort keys %$fields;
+    for my $name ( sort keys %$associations ) {
+        next if $domain->schema_version == 3 && $associations->{$name}->hidden;
+        my $columns = $associations->{$name}->fields;
+        for my $field ( sort keys %$columns ) {
+            push @paths, "$name.$field";
+            $types{"$name.$field"} = $columns->{$field};
+        }
+    }
+    _further_fields( $domain, $limits, \@paths, \%types );
     my @described;
     for my $path ( grep { $domain->field_is_public($_) } @paths ) {
         my $metadata = $domain->field_metadata($path);
-        my $type =
-            $path =~ /\A([^.]+)\.(.+)\z/
-          ? $associations->{$1}->fields->{$2}
-          : $fields->{$path};
+        my $type = $types{$path};
         my $unit        = $domain->field_unit($path);
         my $description = $domain->field_description($path);
         my $synonyms    = $domain->field_synonyms($path);
@@ -1007,15 +1053,16 @@ sub _public_fields ($domain) {
 # then associations (root associations that declare synonyms, by name) and the
 # domain's own synonyms, each only when declared, so a domain without
 # synonyms publishes exactly what it did before.
-sub _published_vocabulary ($domain) {
+sub _published_vocabulary ( $domain, $limits ) {
     my $associations = $domain->associations;
     my @associations =
       map  { { name => $_, synonyms => $domain->association_synonyms($_) } }
       grep { @{ $domain->association_synonyms($_) } }
+      grep { $domain->schema_version != 3 || !$associations->{$_}->hidden }
       sort keys %$associations;
     my $synonyms = $domain->synonyms;
     return {
-        fields => _public_fields($domain),
+        fields => _public_fields( $domain, $limits ),
         ( @associations ? ( associations => \@associations ) : () ),
         ( @$synonyms    ? ( synonyms     => $synonyms )      : () ),
     };
@@ -1219,13 +1266,20 @@ The generated OpenAPI document and the API manifest (domain identity and
 route list), built from the domain the first time each is asked for, so a
 request that serves neither (a query, write or resource) does not pay for
 them. A host that adds to them changes the copy this object then keeps. The document's C<x-selecto.fields> lists the public fields a query
-may name, root fields and one association hop, by path: each C<path> and
+may name, including v3 association paths that use each association at most once. Each entry has C<path> and
 C<type>, and the column's C<label>, C<description>, C<synonyms> and C<unit>
 when it has them. Internal and redacted fields are never listed, so a governed
 domain publishes only what its caller may use. Two more keys appear only when
 declared: C<x-selecto.associations> lists C<{name, synonyms}> for each root
 association that declares synonyms, by name, and C<x-selecto.synonyms> holds
-the domain's own synonyms.
+the domain's own synonyms. Hidden v3 associations and all fields behind
+them are omitted.
+
+A v3 host bounds path expansion by C<max_response_nodes> and
+C<max_response_bytes>. Direct C<openapi> or C<openapi_document> calls throw
+C<api_result_limit_exceeded> when expansion exceeds that budget. The HTTP
+OpenAPI route responds with 422 for that refusal or when the encoded v3
+document exceeds C<max_response_bytes>. No partial document is served.
 
 =head2 error_status
 

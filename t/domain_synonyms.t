@@ -6,6 +6,7 @@ use Test::More;
 use Storable qw(dclone);
 use Selecto::API ();
 use Selecto::Domain ();
+use Selecto::Limits ();
 
 # Synonyms (certification profile domain_synonyms): other words for fields,
 # root associations and the domain, validated so each word names one thing,
@@ -159,6 +160,60 @@ $nested->{schemas}{customers}{associations} = {
     },
 };
 is accepted( dclone($nested) ), 1, 'a two-hop association without synonyms is valid';
+subtest 'publish the public columns of longer paths' => sub {
+    my $publish = sub {
+        my $domain = Selecto::Domain->parse($_[0], strict => 1);
+        my $doc = Selecto::API->new(domain => $domain)->openapi_document;
+        return { map { $_->{path} => $_ } @{$doc->{'x-selecto'}{fields}} };
+    };
+    my $tree = dclone($nested);
+    $tree->{schemas}{regions}{columns}{title}{description} = 'Area title';
+    $tree->{schemas}{regions}{columns}{title}{synonyms} = ['Territory'];
+    my $all = $publish->($tree);
+    for my $path (qw(customer.home_region.title billing_customer.home_region.title)) {
+        is_deeply $all->{$path}, {path => $path, type => 'string', description => 'Area title', synonyms => ['Territory']},
+            'the same column is visible under both paths';
+    }
+    {
+        local $tree->{schemas}{customers}{associations}{home_region}{hidden} = JSON::PP::true;
+        ok !(grep { /home_region/ } keys %{$publish->($tree)}), 'hidden intermediate association suppresses descendants';
+    }
+    {
+        local $tree->{schemas}{regions}{columns}{title}{hidden} = JSON::PP::true;
+        my $hidden = $publish->($tree);
+        ok !exists $hidden->{'customer.home_region.title'} && exists $hidden->{'customer.home_region.code'},
+            'a hidden leaf does not hide its public sibling';
+    }
+    $tree->{schemas}{regions}{associations}{nearby} = {
+        to => 'regions', on => {code => 'code'}, join => 'left', cardinality => 'one',
+    };
+    {
+        local $tree->{source}{associations}{customer}{hidden} = JSON::PP::true;
+        my $domain = Selecto::Domain->parse($tree, strict => 1);
+        my $vocab = Selecto::API->new(domain => $domain)->openapi_document->{'x-selecto'};
+        ok !(grep { $_->{path} =~ /^customer\./ } @{$vocab->{fields}}), 'a hidden first hop closes all fields behind it';
+        ok !(grep { $_->{name} eq 'customer' } @{$vocab->{associations} // []}), 'a hidden association has no public synonym entry';
+        ok scalar(grep { $_->{path} eq 'billing_customer.home_region.title' } @{$vocab->{fields}}),
+          'hiding one association leaves the other path available';
+    }
+    my $limit = Selecto::Limits->new(max_response_nodes => 2);
+    my $near = Selecto::API->new(domain => Selecto::Domain->parse($base), limits => $limit);
+    ok $near->openapi_document->{'x-selecto'}{fields}, 'the original two associations fit the path budget';
+    my $limited = Selecto::API->new(
+        domain => Selecto::Domain->parse($tree), base_path => '/api',
+        limits => $limit,
+    );
+    eval { $limited->openapi_document };
+    my $error = $@;
+    is $error->code, 'api_result_limit_exceeded', 'longer paths exhaust the same budget before HTTP serialization';
+    my $refused = $limited->request({method => 'GET', path => '/api/openapi.json'});
+    is $refused->{status}, 422, 'excessive expansion refuses the whole document';
+    like $refused->{body}, qr/api_result_limit_exceeded/, 'bounded response on path limit';
+    my $cycle = $publish->($tree);
+    ok exists $cycle->{'customer.home_region.nearby.code'}, 'one use of a recursive association';
+    ok !(grep { /nearby\.nearby/ } keys %$cycle), 'a path cannot take the same association twice';
+};
+
 $nested->{schemas}{customers}{associations}{home_region}{synonyms} = ['Area'];
 is accepted($nested), 0, 'related associations do not carry synonyms';
 
