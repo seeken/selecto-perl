@@ -65,20 +65,48 @@ then shows none of the others either.
 
 ## What the token stands for
 
-It is a digest of the table, of the planned action with its target, inputs, changes and conditions, of
-the engine's tenant, and of the shown fields as the database stores them. It has no value
+It is a digest of the table, of the planned action with its target, inputs, changes, conditions and
+`row_revision`, of the engine's tenant and every other scope that it has, and of the shown fields as the database stores them. It has no value
 in it, and does not depend on the limits of the engine that made the preview. When the
 action runs, each row is locked and compared in the transaction of the change. A row that
 another session is changing is waited for. SQLite does not wait: the action fails with the
 database's own "locked" error and changes nothing.
 
-The token has no time limit, and works again while the rows stay the same. An insert has
-no row, so there it works each time. A host that needs "once, and for a short time" keeps
-its own record of the tokens that it gave out. A token is for the runtime that made it:
-Selecto for Go computes another one for the same action.
+The token has no time limit. A token is for the runtime that made it: Selecto for Go computes
+another one for the same action.
 
-In a domain that requires a row revision (`writes.row_revision`), actions are refused with
-`row_revision_required`, confirmed or not.
+In a domain that requires a row revision, an action on a stored row needs it as every other
+write does: `plan_action({action => 'pay', target => 17, row_revision => $seen})`. Without it the
+action is refused with `row_revision_required`, confirmed or not.
+
+## A yes must not serve twice
+
+Selecto does not remember a token. The same one works again while the rows stay the same, and
+an insert has no row, so there it works each time: one yes would store two payments. **The host
+has to see to it that each yes serves once.** It stores the token under a unique key in the
+transaction of the action:
+
+```sql
+CREATE TABLE used_confirmations (token TEXT PRIMARY KEY, used_by TEXT NOT NULL)
+```
+
+```perl
+my $done = $engine->transaction(sub {
+    my ($tx) = @_;
+    $dbh->do('INSERT INTO used_confirmations (token, used_by) VALUES (?, ?)',
+        {}, $token, $user_id);
+    return $tx->execute_action($plan, resolver => $policy,
+        confirmed => {by => $user_id, token => $token});
+});
+```
+
+`$dbh` is the handle of the engine's adapter. The second use meets the unique key and changes
+nothing. If the action fails, its token is not stored either, and the yes can still be used. A
+host that wants a yes to last for a short time only also stores when it gave the token out.
+
+Two actions with the same inputs are the same action, and have the same token where there is no
+row. Where somebody may want the same insert twice, give the action an input that tells the
+two apart, such as the number of the request.
 
 ## Refusals
 

@@ -4,475 +4,676 @@ use warnings;
 use FindBin;
 use File::Spec;
 use Test::More;
-use DBI        ();
-use JSON::PP   ();
+use DBI          ();
+use JSON::PP     ();
 use Scalar::Util qw(blessed);
-use Selecto::API                ();
 use Selecto::API::EngineHandler ();
 use Selecto::Domain             ();
 use Selecto::Domain::V3::Decode ();
 use Selecto::Engine             ();
-use Selecto::Expression         ();
+use Selecto::RowRevision        ();
 use Selecto::SQLite             ();
 
-my $FIX_DIR = File::Spec->catdir( $FindBin::Bin, 'fixtures', 'write' );
+# The shared cases about what a write, an action and a command of the host give.
+# An answer of this library has no `rows`, `below` or `advice`, so these
+# are not compared, and a refusal has the code of this library. A case that it does
+# not pass stands below with the reason, and is refused.
+my $STORED_RULES = 'SQLite cannot hold an upsert to all the rules of this table';
+my %REFUSED = (
+    (
+        map { ( $_ => $STORED_RULES ) } qw(
+          write:upsert_new
+          write:upsert_there
+          write:upsert_narrowed
+          write:upsert_fill_same
+          write:act_upsert_new
+          write:act_upsert_there
+          write:preview_new
+        )
+    ),
+    (
+        map { ( $_ => 'an action takes no groups' ) } qw(
+          host:groups
+          host:preview_groups
+        )
+    ),
+    (
+        map {
+            ( $_ => 'the API does not offer rows below that a where may withhold' )
+        } qw(
+          limits:below_list_passes_withheld
+          limits:below_list_passes_another
+          limits:below_list_deletes
+        )
+    ),
+    'limits:record_with_remarks' => 'an upsert writes no rows below',
+    'limits:put_new'             =>
+      'the transitions of a row that a command may have changed are not known',
+    'host:checked' =>
+      'an action has no place for the values that the host has checked',
+    (
+        map { ( $_ => 'the API gives a new row below its key, and a request cannot name one' ) } qw(
+          write:lines_new
+          write:lines_changes
+          write:deep_new
+          write:deep_new_line
+        )
+    ),
+    (
+        map { ( $_ => 'the API takes changes of rows below, and no full list' ) } qw(
+          write:lines_full
+          write:lines_none
+          write:deep_full
+          write:deep_not_named
+          write:revision_below_left_out
+        )
+    ),
+    (
+        map { ( $_ => 'the API writes one level of rows below' ) } qw(
+          write:deep_changes
+          write:deep_full_in_changes
+          write:deep_empty
+          write:deep_each_line
+          write:deep_no_left_out
+        )
+    ),
+    (
+        map { ( $_ => 'rows below that need rows below them are not offered by the API' ) } qw(
+          write:deep_min_items
+        )
+    ),
+    (
+        map { ( $_ => 'an upsert writes no rows below' ) } qw(
+          write:deep_upsert
+          write:upsert_lines
+        )
+    ),
+    (
+        map { ( $_ => 'a row below has no revision in a request' ) } qw(
+          write:revision_below
+        )
+    ),
+    (
+        map { ( $_ => 'an action takes the revision of one target' ) } qw(
+          write:act_revisions
+        )
+    ),
+    (
+        map { ( $_ => 'where the rows below have rules, a list of them names rows that are there' ) } qw(
+          write:act
+          write:act_revision
+          write:act_deep
+        )
+    ),
+    (
+        map { ( $_ => 'rules of rows below are not looked at in a preview' ) } qw(
+          write:preview_lines
+          write:preview_deep
+        )
+    ),
+    (
+        map { ( $_ => 'an action has no record of a retry_key' ) } qw(
+          write:retry_yes
+          host:command_again
+          write:retry_preview
+        )
+    ),
+);
 
-sub load_fixture {
+# The codes that this library has for a refusal of remote_write.v1, where the engine
+# or an action gives it and no route of the API.
+my %SAME = (
+    action_confirmation_required => ['action_needs_confirmation'],
+    database_foreign_key_violation => ['cardinality_mismatch'],
+    field_not_public               => ['unknown_field'],
+    if_match_not_supported         => ['invalid_row_revision'],
+    missing_required_write_fields  => ['missing_action_input'],
+    operation_forbidden            =>
+      [qw(action_capability_denied owned_children_prevent_delete)],
+    transition_not_declared => ['invalid_action_transition'],
+    invalid_api_write       => [
+        qw(action_case_mismatch action_scope_mismatch cardinality_mismatch
+          invalid_action_input invalid_action_intent invalid_value
+          query_rule_violation unknown_action_input write_scope_violation)
+    ],
+);
+
+# Refused too, but for another reason than the case has.
+my %OTHERWISE = (
+    (
+        map { ( $_ => 'the guard of the stored row refuses it, which does not say why' ) } qw(
+          write:fill_filled
+          write:upsert_fill_other
+        )
+    ),
+    (
+        map { ( $_ => 'the rules of the rows are asked before the filters are compared' ) } qw(
+          write:too_many_rows
+        )
+    ),
+    (
+        map { ( $_ => 'the rows below are looked up before they are changed' ) } qw(
+          write:line_of_another
+          write:act_target_as_number
+        )
+    ),
+    (
+        map { ( $_ => 'the API does not offer rows below that need rows, or may be withheld' ) } qw(
+          write:lines_no_full_list
+          write:deep_min_items_none
+          write:deep_way_closed
+          limits:agent_of_another_below
+          limits:below_withheld_changed
+          limits:below_withheld_deleted
+          limits:below_of_another_changed
+          limits:below_new_withheld
+          limits:below_becomes_withheld
+        )
+    ),
+    (
+        map { ( $_ => 'the API refuses a new row below that names a row without a tenant' ) } qw(
+          write:lines_too_many
+          write:line_same_product
+          write:line_rule
+          write:line_rule_in_list
+        )
+    ),
+    (
+        map { ( $_ => 'the API knows no such member of a row below' ) } qw(
+          write:line_names_owner
+          write:revision_below_stale
+          write:revision_below_delete_stale
+        )
+    ),
+    (
+        map { ( $_ => 'the API writes one level of rows below' ) } qw(
+          write:deep_same_code
+          write:deep_too_many
+          write:deep_of_other_line
+          write:deep_of_another
+          write:deep_line_not_there
+          write:deep_missing
+          write:deep_rule
+          write:deep_names_owner
+          write:deep_all_or_nothing
+        )
+    ),
+    (
+        map { ( $_ => 'an action takes the revision of one target' ) } qw(
+          write:act_revisions_stale
+        )
+    ),
+    (
+        map { ( $_ => 'the request is compared with the action before the domain asks for a right' ) } qw(
+          write:act_unknown
+          write:act_not_theirs
+          write:act_two_targets
+        )
+    ),
+    (
+        map { ( $_ => 'rules of rows below are not looked at in a preview' ) } qw(
+          write:preview_if
+        )
+    ),
+    (
+        map { ( $_ => 'an action takes no groups' ) } qw(
+          host:group_input_missing
+          host:group_rule
+        )
+    ),
+    (
+        map { ( $_ => 'an action has no place for the values that the host has checked' ) } qw(
+          host:checked_other
+          host:checked_exactly
+          host:checked_nothing
+        )
+    ),
+    (
+        map { ( $_ => 'the transitions of a row that a command may have changed are not known' ) } qw(
+          limits:put_elsewhere
+          limits:put_outside
+          limits:put_agent_of_another
+        )
+    ),
+);
+
+# A case that this library has no way to ask.
+my %NOT_ASKED = (
+    (
+        map { ( $_ => 'a caller who only reads is a matter of the host' ) } qw(
+          write:only_reads
+          write:act_only_reads
+          write:retry_no_longer
+        )
+    ),
+    (
+        map { ( $_ => 'so is the largest number of rows of a caller' ) } qw(
+          write:more_than_allowed
+          write:more_than_allowed_below
+        )
+    ),
+    (
+        map { ( $_ => 'so are the columns of a caller' ) } qw(
+          write:revision_not_readable
+          write:retry_no_longer_seen
+          write:which_not_named
+        )
+    ),
+    (
+        map { ( $_ => 'the host keeps the record of each yes that has served' ) } qw(
+          write:yes_used
+        )
+    ),
+);
+
+my $JSON = JSON::PP->new->canonical->allow_nonref;
+my $copy = sub { Selecto::Domain::V3::Decode->copy( $_[0] ) };
+
+sub fixture {
     my ($name) = @_;
-    my $path = File::Spec->catfile( $FIX_DIR, $name );
+    my $path =
+      File::Spec->catfile( $FindBin::Bin, 'fixtures', 'write', "$name.cases.json" );
     open my $fh, '<:raw', $path or die "cannot read $path: $!";
     local $/;
-    my $doc = Selecto::Domain::V3::Decode->decode(<$fh>);
-    close $fh;
+    return Selecto::Domain::V3::Decode->decode(<$fh>);
+}
+
+# The tables with every column of the rows, and the keys that the domain says.
+sub database {
+    my ($doc) = @_;
+    my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '',
+        { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
+    my %table = ( orders => $doc->{domain}{source}, %{ $doc->{domain}{schemas} } );
+    my %name  = map { ( $_ => $table{$_}{source_table} ) } keys %table;
+    for my $id ( sort keys %table ) {
+        my $columns = $table{$id}{columns};
+        my %type    = map {
+            my $type = ( $columns->{$_} // {} )->{type} // '';
+            (   $_ => $_ eq 'id'                          ? 'INTEGER PRIMARY KEY'
+                : $type =~ /\A(?:bigint|integer|boolean)\z/ ? 'INTEGER'
+                : $type eq 'decimal'                        ? 'NUMERIC'
+                :                                             'TEXT' );
+        } keys %$columns, map { keys %$_ } @{ $doc->{rows}{$id} // [] };
+        $dbh->do( "CREATE TABLE $name{$id} ("
+              . join( ', ', map { "\"$_\" $type{$_}" } sort keys %type )
+              . ( $id eq 'orders' ? ', UNIQUE (tenant_id, number)' : '' )
+              . ')' );
+        put( $dbh, $name{$id}, $_ ) for @{ $doc->{rows}{$id} // [] };
+    }
+    $dbh->do( 'CREATE TABLE retry_keys (scope_key TEXT, retry_key TEXT,'
+          . ' request_hash TEXT, response_json TEXT, UNIQUE (scope_key, retry_key))' );
+    return ( $dbh, \%name );
+}
+
+sub plain {
+    my ($value) = @_;
+    return JSON::PP::is_bool($value) ? ( $value ? 1 : 0 )
+      : ref($value)                  ? $JSON->encode($value)
+      :                                $value;
+}
+
+sub put {
+    my ( $dbh, $table, $row ) = @_;
+    my @columns = sort keys %$row;
+    $dbh->do(
+        "INSERT INTO $table ("
+          . join( ', ', map { "\"$_\"" } @columns )
+          . ') VALUES ('
+          . join( ', ', ('?') x @columns ) . ')',
+        {},
+        map { plain( $row->{$_} ) } @columns
+    );
+}
+
+sub change {
+    my ( $dbh, $table, $id, $set ) = @_;
+    for my $column ( sort keys %$set ) {
+        $dbh->do( "UPDATE $table SET \"$column\" = ? WHERE id = ?",
+            {}, plain( $set->{$column} ), $id );
+    }
+}
+
+sub stored {
+    my ( $dbh, $name ) = @_;
+    return {
+        map {
+            ( $_ => $dbh->selectall_arrayref("SELECT * FROM $_ ORDER BY id") )
+        } sort values %$name
+    };
+}
+
+# What the code of the host does in these cases.
+sub command_of {
+    my ( $doc, $case, $dbh ) = @_;
+    my $value = sub {
+        my ( $raw, $ask ) = @_;
+        return $raw unless ref($raw) eq 'ARRAY';
+        return $raw->[0] eq 'input'
+          ? $ask->{inputs}{ $raw->[1] }
+          : $ask->{scope}{ $raw->[1] };
+    };
+    return sub {
+        my ( $tx, $ask ) = @_;
+        my $does = $case->{command} // $doc->{commands}{ $ask->{host}{command} }
+          // Selecto::Error->throw( 'unsupported_feature',
+            'this host has no such command' );
+        for my $target ( @{ $ask->{targets} } ) {
+            my %set = map { ( $_ => $value->( $does->{set}{$_}, $ask ) ) }
+              keys %{ $does->{set} // {} };
+            change( $dbh, 'orders', $target->{id}, \%set );
+        }
+        my %answer;
+        if ( $does->{insert} ) {
+            my %row = map { ( $_ => $value->( $does->{insert}{$_}, $ask ) ) }
+              keys %{ $does->{insert} };
+            put( $dbh, 'orders', \%row );
+            $answer{rows} = [ { id => $row{id} } ];
+        }
+        $answer{result} = { map { ( $_ => $value->( $does->{result}{$_}, $ask ) ) }
+              keys %{ $does->{result} } }
+          if $does->{result};
+        $answer{refuse} = $does->{refuse} if exists $does->{refuse};
+        return \%answer;
+    };
+}
+
+# The stream stands in no table of the domain. What is compared is the version that
+# the caller has seen.
+sub events_of {
+    my ($doc) = @_;
+    return sub {
+        my ( $tx, $ask ) = @_;
+        my ($stream) = grep {
+                 $_->{tenant} == $ask->{scope}{tenant}
+              && $_->{aggregate} eq $ask->{stream}{aggregate}
+              && $_->{stream} eq $ask->{stream}{id}
+        } @{ $doc->{streams} };
+        my $last = $stream ? $stream->{version} : 0;
+        Selecto::Error->throw( 'stale_revision', 'the stream has other events' )
+          unless $last == $ask->{expected_version};
+        my $sku = $ask->{inputs}{sku};
+        return { refuse => 'not_available' } if $sku eq 'gone';
+        return { events => [] } if $sku eq 'same';
+        return {
+            events => [
+                {
+                    event => 'substitution_proposed',
+                    data  => {
+                        sku => $sku,
+                        by  => $tx->{context}{user},
+                        ( $sku eq 'wrong' ? ( why => 'x' ) : () ),
+                    },
+                }
+            ]
+        };
+    };
+}
+
+# An action takes no groups here. One group is the same as the targets and the inputs
+# of the action itself, so what such a case says of its command is asked that way.
+sub without_groups {
+    my ( $doc, $case ) = @_;
+    my $one = sub {
+        my ($request) = @_;
+        my $groups = $request->{groups};
+        return $request
+          unless ref($groups) eq 'ARRAY' && @$groups == 1 && !$request->{targets};
+        my %rest = %$request;
+        delete $rest{groups};
+        return { %{ $groups->[0] }, %rest };
+    };
+    my ($action) = $case->{to} =~ m{\Aactions/(\w+)\z} or return ( $doc, $case );
+    my $declared = $doc->{domain}{actions}{$action} // {};
+    my $request  = $one->( $case->{request} // {} );
+    return ( $doc, $case )
+      if !$declared->{groups} || $request == $case->{request};
+    $doc  = $copy->($doc);
+    $case = { %$case, request => $request };
+    $case->{first} = { request => $one->( $case->{first}{request} ) }
+      if $case->{first};
+    $declared = $doc->{domain}{actions}{$action};
+    $declared->{inputs} =
+      { %{ $declared->{inputs} }, %{ delete( $declared->{groups} )->{inputs} } };
+    return ( $doc, $case );
+}
+
+# What is said in another way here: the database gives the key of a new row below,
+# which the API does not take.
+sub as_here {
+    my ($case) = @_;
+    my $request = $copy->( $case->{request} // {} );
+    my $values  = $request->{assignments};
+    if ( $case->{error} && ref($values) eq 'HASH' ) {
+        my $lists = $request->{operation} eq 'insert' ? $values : {};
+        delete $_->{id} for map { ref($_) eq 'ARRAY' ? grep { ref } @$_ : () }
+          values(%$lists), map { ref($_) eq 'HASH' ? $_->{create} : () } values %$values;
+    }
+    return { %$case, request => $request };
+}
+
+# The same tables with rules that only the values of a request have to keep, which
+# SQLite can hold an upsert to.
+sub with_input_rules {
+    my ($doc) = @_;
+    $doc = $copy->($doc);
+    for my $column ( values %{ $doc->{domain}{source}{columns} } ) {
+        $_->{stage} = 'input' for @{ $column->{rules} // [] };
+    }
     return $doc;
 }
 
-sub setup_db {
-    my ($doc) = @_;
-    my $v3_doc = $doc->{domain};
-    my $dbh = DBI->connect( 'dbi:SQLite:dbname=:memory:', '', '', { RaiseError => 1, PrintError => 0, AutoCommit => 1 } );
-    my $adapter = Selecto::SQLite->new( dbh => $dbh );
+sub run_case {
+    my ( $file, $doc, $case, $more ) = @_;
+    my $id = "$file:$case->{id}" . ( $more // '' );
+    ( $doc, $case ) = without_groups( $copy->($doc), as_here($case) );
+    my ( $dbh, $name ) = database($doc);
+    my $raw = $copy->( $doc->{domain} );
 
-    my %table_cols;
-    my %table_pk;
-    my %table_uniq;
-    my $collect = sub {
-        my ($tbl) = @_;
-        return unless ref($tbl) eq 'HASH';
-        my $tname = $tbl->{source_table} or return;
-        for my $c ( keys %{ $tbl->{columns} // {} } ) {
-            next if ref( $tbl->{columns}{$c}{computed} ) eq 'HASH';
-            $table_cols{$tname}{$c} //= $tbl->{columns}{$c}{type};
-        }
-        if ( defined $tbl->{primary_key} && !$table_pk{$tname} ) {
-            my $p = $tbl->{primary_key};
-            $table_pk{$tname} = ref($p) eq 'ARRAY' ? $p : [$p];
-        }
-        if ( ref( $tbl->{unique_keys} ) eq 'HASH' ) {
-            for my $uname ( sort keys %{ $tbl->{unique_keys} } ) {
-                my $ucols = $tbl->{unique_keys}{$uname};
-                next unless ref($ucols) eq 'ARRAY' && @$ucols;
-                $table_uniq{$tname}{$uname} = $ucols;
-            }
-        }
-    };
-    $collect->( $v3_doc->{source} );
-    $collect->( $v3_doc->{schemas}{$_} ) for sort keys %{ $v3_doc->{schemas} // {} };
-    if (   ref( $v3_doc->{writes} ) eq 'HASH'
-        && ref( $v3_doc->{writes}{upsert} ) eq 'HASH'
-        && ref( $v3_doc->{writes}{upsert}{conflict_targets} ) eq 'ARRAY' )
-    {
-        my $tname = $v3_doc->{source}{source_table};
-        my $rows  = $v3_doc->{source}{rows};
-        my $tcol  = ref($rows) eq 'HASH' && defined( $rows->{tenant} ) && !ref( $rows->{tenant} )
-          ? $rows->{tenant}
-          : undef;
-        my $idx = 0;
-        for my $ct ( @{ $v3_doc->{writes}{upsert}{conflict_targets} } ) {
-            next unless ref($ct) eq 'ARRAY' && @$ct;
-            my @cols = @$ct;
-            unshift @cols, $tcol
-              if defined($tcol) && !grep { $_ eq $tcol } @cols;
-            $table_uniq{$tname}{ 'ct_' . ++$idx } = \@cols;
-        }
-    }
-
-    for my $tname ( sort keys %table_cols ) {
-        my @cols = sort keys %{ $table_cols{$tname} };
-        my $pk   = $table_pk{$tname} // [];
-        my $single_int_pk =
-          @$pk == 1
-          && ( $table_cols{$tname}{ $pk->[0] } // '' ) =~ /\A(?:integer|bigint)\z/
-          ? $pk->[0]
-          : undef;
-        my @ddl = map {
-            my $t = $table_cols{$tname}{$_} // 'string';
-            if ( defined($single_int_pk) && $_ eq $single_int_pk ) {
-                "\"$_\" INTEGER PRIMARY KEY";
-            }
-            else {
-                my $sqlt =
-                    $t eq 'bigint'                              ? 'BIGINT'
-                  : ( $t eq 'integer' || $t eq 'boolean' )      ? 'INTEGER'
-                  : $t eq 'decimal'                             ? 'NUMERIC'
-                  :                                               'TEXT';
-                "\"$_\" $sqlt";
-            }
-        } @cols;
-        push @ddl, 'PRIMARY KEY (' . join( ', ', map { "\"$_\"" } @$pk ) . ')'
-          if @$pk && !defined($single_int_pk);
-        $dbh->do( "CREATE TABLE \"$tname\" (" . join( ', ', @ddl ) . ')' );
-        for my $uname ( sort keys %{ $table_uniq{$tname} // {} } ) {
-            my $ucols = join( ', ', map { "\"$_\"" } @{ $table_uniq{$tname}{$uname} } );
-            $dbh->do( "CREATE UNIQUE INDEX \"uniq_${tname}_${uname}\" ON \"$tname\" ($ucols)" );
-        }
-    }
-    $dbh->do(
-        'CREATE TABLE "selecto_retry_keys" (scope_key TEXT NOT NULL, retry_key TEXT NOT NULL, request_hash TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY (scope_key, retry_key))'
-    );
-
-    for my $tname ( sort keys %{ $doc->{rows} // {} } ) {
-        next unless exists $table_cols{$tname};
-        my @cols = sort keys %{ $table_cols{$tname} };
-        for my $r ( @{ $doc->{rows}{$tname} // [] } ) {
-            my @vals = map {
-                my $v = $r->{$_};
-                JSON::PP::is_bool($v) ? ( $$v ? 1 : 0 ) : ref($v) ? JSON::PP->new->canonical->encode($v) : $v;
-            } @cols;
-            my $ph = join( ', ', ('?') x @cols );
-            $dbh->do(
-                "INSERT INTO \"$tname\" (" . join( ', ', map { "\"$_\"" } @cols ) . ") VALUES ($ph)",
-                {}, @vals
-            );
-        }
-    }
-    return ( $dbh, $adapter );
-}
-
-# 1. Verify all three remote_write.v1 protocol fixtures parse cleanly as Domain v3
-for my $fn (qw(write.cases.json host.cases.json limits.cases.json)) {
-    my $doc = load_fixture($fn);
-    my $dom = Selecto::Domain->parse( $doc->{domain} );
-    isa_ok( $dom, 'Selecto::Domain', "$fn domain parses cleanly as Domain v3" );
-    ok( scalar( @{ $doc->{cases} // [] } ) > 0, "$fn has cases (" . scalar( @{ $doc->{cases} // [] } ) . ')' );
-}
-
-# 2. Run core scalar & action cases from limits.cases.json against live SQLite
-subtest 'limits.cases.json core write & action limit enforcement' => sub {
-    my $doc     = load_fixture('limits.cases.json');
-    my $domain  = Selecto::Domain->parse( $doc->{domain} );
-    my $handler = Selecto::API::EngineHandler->new;
-    my $ran     = 0;
-
-    for my $case ( @{ $doc->{cases} // [] } ) {
-        next if $case->{without} || $case->{command};
-        my $caller = $doc->{callers}{ $case->{caller} } // {};
-        my $to     = $case->{to} // '';
-        my $req    = $case->{request} // {};
-
-        # Scalar /write cases (excluding nested child writes & multi-level features)
-        if ( $to eq 'write' ) {
-            my $assign = $req->{assignments} // {};
-            next if grep { ref( $assign->{$_} ) } keys %$assign;
-            my ( $dbh, $adapter ) = setup_db($doc);
-            my $eng = Selecto::Engine->new(
-                domain        => $domain,
-                adapter       => $adapter,
-                scope         => { tenant => $caller->{tenant} },
-                context       => { actor => $caller->{user} },
-                write_context => { tenant_id => $caller->{tenant}, actor => $caller->{user} },
-            );
-            my $res = eval { $handler->write( $eng, Selecto::Domain::V3::Decode->copy($req) ) };
-            my $err = $@;
-            $ran++;
-            if ( $case->{error} ) {
-                ok( $err && blessed($err) && $err->isa('Selecto::Error'), "limits:$case->{id} refused ($case->{error})" )
-                  or diag("limits:$case->{id} unexpectedly succeeded");
-                if ( $case->{error} eq 'cardinality_mismatch' ) {
-                    is( $err->code, 'cardinality_mismatch', "limits:$case->{id} returns cardinality_mismatch" );
-                }
-            }
-            else {
-                ok( !$err && ref($res) eq 'HASH', "limits:$case->{id} succeeds" )
-                  or diag("limits:$case->{id} failed: $err");
-            }
-        }
-        elsif ( $to =~ m{\Aactions/([A-Za-z0-9_]+)\z} ) {
-            my $aid = $1;
-            my $act = $doc->{domain}{actions}{$aid} or next;
-            next if $act->{host} || $act->{events} || $act->{cases} || $req->{groups};
-            my $inputs = $req->{inputs} // {};
-            next if grep { ref( $inputs->{$_} ) } keys %$inputs;
-            my ( $dbh, $adapter ) = setup_db($doc);
-            my $eng = Selecto::Engine->new(
-                domain        => $domain,
-                adapter       => $adapter,
-                scope         => { tenant => $caller->{tenant} },
-                context       => { actor => $caller->{user} },
-                write_context => { tenant_id => $caller->{tenant}, actor => $caller->{user} },
-            );
-            my $target;
-            if ( ref( $req->{targets} ) eq 'ARRAY' && @{ $req->{targets} } == 1 ) {
-                $target = $req->{targets}[0]{id};
-            }
-            elsif ( ref( $req->{targets} ) eq 'ARRAY' && @{ $req->{targets} } > 1 ) {
-                $target = { ids => [ map { $_->{id} } @{ $req->{targets} } ] };
-            }
-            my $res = eval {
-                my $plan = $eng->plan_action(
-                    {
-                        action => $aid,
-                        ( defined($target) ? ( target => $target ) : () ),
-                        inputs => Selecto::Domain::V3::Decode->copy($inputs),
-                    }
-                );
-                $eng->execute_action($plan);
-            };
-            my $err = $@;
-            $ran++;
-            if ( $case->{error} ) {
-                ok( $err && blessed($err) && $err->isa('Selecto::Error'), "limits:$case->{id} refused ($case->{error})" )
-                  or diag("limits:$case->{id} unexpectedly succeeded");
-            }
-            else {
-                ok( !$err && ref($res) eq 'HASH', "limits:$case->{id} succeeds" )
-                  or diag("limits:$case->{id} failed: $err");
-            }
-        }
-    }
-    cmp_ok( $ran, '>=', 35, "executed $ran live SQLite cases from limits.cases.json" );
-};
-
-# 3. Run core scalar & write-filter cases from write.cases.json against live SQLite
-subtest 'write.cases.json core write, filter-group, tenant, fill, transition & returning conformance' => sub {
-    my $doc     = load_fixture('write.cases.json');
-    my $wdom    = Selecto::Domain::V3::Decode->copy( $doc->{domain} );
-    if (   ref( $wdom->{writes} ) eq 'HASH'
-        && ref( $wdom->{writes}{update} ) eq 'HASH'
-        && $wdom->{writes}{update}{bulk}
-        && !exists $wdom->{writes}{update}{expected_cardinality} )
-    {
-        $wdom->{writes}{update}{expected_cardinality} = [ 'at_most', 100 ];
-    }
-    # Lower single-column input rules (note/boxes) to input stage so SQLite can
-    # execute live upsert & bulk cardinality cases (SQLite rejects stored-stage upserts).
-    for my $cname (qw(note boxes)) {
-        my $rlist = $wdom->{source}{columns}{$cname}{rules};
-        if ( ref($rlist) eq 'ARRAY' ) {
-            for my $r (@$rlist) {
-                $r->{stage} = 'input' if ref($r) eq 'HASH' && !exists $r->{stage};
-            }
-        }
-    }
-    my $domain     = Selecto::Domain->parse($wdom);
-    my $handler    = Selecto::API::EngineHandler->new( retry_key_table => 'selecto_retry_keys' );
-    my $no_rk_hdlr = Selecto::API::EngineHandler->new;
-    my $ran        = 0;
-    my %schema_table = (
-        ( $wdom->{name} // '' ) => $wdom->{source}{source_table},
-        map { ( $_ => $wdom->{schemas}{$_}{source_table} ) } keys %{ $wdom->{schemas} // {} },
-    );
-    my $tbl_for = sub { $schema_table{ $_[0] } // $_[0] };
-
-    my %SKIP = map { $_ => 1 } qw(
-      return_computed return_computed_update
-    );
-
-    my %ERROR_ALIASES = (
-        invalid_api_write              => { map { $_ => 1 } qw(invalid_api_write write_scope_violation query_rule_violation invalid_value) },
-        field_not_public               => { map { $_ => 1 } qw(field_not_public hidden_field unknown_field invalid_field) },
-        transition_not_declared        => { map { $_ => 1 } qw(transition_not_declared invalid_action_transition) },
-        operation_forbidden            => { map { $_ => 1 } qw(operation_forbidden owned_children_prevent_delete hidden_field write_operation_not_enabled) },
-        database_foreign_key_violation => { map { $_ => 1 } qw(database_foreign_key_violation cardinality_mismatch) },
-        write_field_not_writable       => { map { $_ => 1 } qw(write_field_not_writable cardinality_mismatch) },
-    );
-
-    my $make_engine = sub {
-        my ( $adapter, $c ) = @_;
-        my $caps = ref( $c->{capabilities} ) eq 'ARRAY' ? $c->{capabilities} : [];
-        my $dom_for_caller = @$caps ? $domain->with_capabilities($caps) : $domain;
+    # Here an update of several rows says how many it may be.
+    $raw->{writes}{update}{expected_cardinality} = [ 'at_most', 100 ];
+    my $domain = Selecto::Domain->parse($raw);
+    my $handler =
+      Selecto::API::EngineHandler->new( retry_key_table => 'retry_keys' );
+    my $engine = sub {
+        my $caller = $doc->{callers}{ $_[0] };
         return Selecto::Engine->new(
-            domain        => $dom_for_caller,
-            adapter       => $adapter,
-            scope         => { tenant => $c->{tenant} },
-            context       => { actor => $c->{user} },
-            write_context => { tenant_id => $c->{tenant}, actor => $c->{user} },
+            domain => $domain->with_capabilities( $caller->{capabilities} // [] ),
+            adapter => Selecto::SQLite->new( dbh => $dbh ),
+            ( $caller->{tenant} ? ( scope => { tenant => $caller->{tenant} } ) : () ),
+            context         => { user => $caller->{user} },
+            command_handler => command_of( $doc, $case, $dbh ),
+            event_handler   => events_of($doc),
         );
     };
-
-    for my $case ( @{ $doc->{cases} // [] } ) {
-        next unless ( $case->{to} // '' ) eq 'write';
-        next if $case->{revision} || $case->{revisions} || $case->{if_match};
-        next if $case->{without} && $case->{without} ne 'retry_key';
-        next if $SKIP{ $case->{id} };
-        my $caller = $doc->{callers}{ $case->{caller} } // {};
-        next if $caller->{read_only} || $caller->{fields} || $caller->{max_rows} || $caller->{filters} || !defined $caller->{tenant};
-        my $req = $case->{request} // {};
-        my $assign = $req->{assignments} // {};
-        next if grep { ref( $assign->{$_} ) && !JSON::PP::is_bool( $assign->{$_} ) } keys %$assign;
-
-        my ( $dbh, $adapter ) = setup_db($doc);
-        my $active_handler = ( $case->{without} // '' ) eq 'retry_key' ? $no_rk_hdlr : $handler;
-
-        # Run prerequisite `first` request (and optional `then` DB mutation) for retry_key cases
-        if ( ref( $case->{first} ) eq 'HASH' ) {
-            my $first_caller = defined( $case->{first}{caller} )
-              ? ( $doc->{callers}{ $case->{first}{caller} } // $caller )
-              : $caller;
-            my $first_req = ref( $case->{first}{request} ) eq 'HASH'
-              ? $case->{first}{request}
-              : $req;
-            my $first_eng = $make_engine->( $adapter, $first_caller );
-            eval { $active_handler->write( $first_eng, Selecto::Domain::V3::Decode->copy($first_req) ) };
-            if ( ref( $case->{first}{then} ) eq 'HASH' ) {
-                for my $tname ( sort keys %{ $case->{first}{then} } ) {
-                    for my $upd ( @{ $case->{first}{then}{$tname} // [] } ) {
-                        my $id   = $upd->{id};
-                        my @cols = grep { $_ ne 'id' } sort keys %$upd;
-                        next unless @cols && defined $id;
-                        my $set = join( ', ', map { "\"$_\" = ?" } @cols );
-                        my @vals = map {
-                            my $v = $upd->{$_};
-                            JSON::PP::is_bool($v) ? ( $$v ? 1 : 0 ) : $v;
-                        } @cols;
-                        my $real_tbl = $tbl_for->($tname);
-                        $dbh->do( "UPDATE \"$real_tbl\" SET $set WHERE \"id\" = ?", {}, @vals, $id );
-                    }
-                }
+    my $revision = sub {
+        my ( $of, $caller ) = @_;
+        return $handler->query(
+            $engine->( $caller // $case->{caller} ),
+            {
+                select  => [ 'id', 'aggregate_version' ],
+                filters => [ { field => 'id', op => 'eq', value => $of->{id} } ],
             }
+        )->{rows}[0][1];
+    };
+    my $then = sub {
+        my ($rows) = @_;
+        for my $table ( sort keys %{ $rows // {} } ) {
+            change( $dbh, $name->{$table}, $_->{id}, $_ ) for @{ $rows->{$table} };
         }
+    };
+    my $ask = sub {
+        my ( $caller, $request, $params, $yes ) = @_;
+        my $with = $engine->($caller);
+        return $handler->write( $with, $copy->($request), $params )
+          if $case->{to} eq 'write';
+        my ( undef, $action, $preview ) = split m{/}, $case->{to};
+        my %intent = ( %{ $copy->($request) }, action => $action );
+        my $returning = delete $intent{returning};
+        my $targets   = delete $intent{targets};
+        $targets = [ map { ref($_) eq 'HASH' && keys(%$_) == 1 ? $_->{id} : $_ } @$targets ]
+          if $targets;
+        $intent{target} =
+          @$targets == 1 ? $targets->[0] : { ids => $targets }
+          if $targets;
+        my $needed = $domain->actions->{$action}{capability};
+        my %has    = map { ( $_ => 1 ) }
+          @{ $doc->{callers}{$caller}{capabilities} // [] };
+        my %options = (
+            resolver => sub {
+                return !defined($needed) || $has{$needed} ? 'enabled' : 'disabled';
+            },
+        );
+        my $plan = $with->plan_action( \%intent );
+        return $with->preview_action( $plan, %options,
+            ( $yes ? ( review => 1 ) : () ) )
+          if $preview || $yes;
+        $options{confirmed} = $params->{confirmed} if $params->{confirmed};
+        $options{returning} = $returning
+          if $returning
+          && $plan->operation !~ /\A(?:host|events)\z/
+          && !keys %{ $plan->collection_patches // {} };
+        my $answer = $with->execute_action( $plan, %options );
+        my $result = $answer->{result};
+        if ( blessed($result) && $result->isa('Selecto::Write::Graph::Result') ) {
+            my $root = $result->root->to_hash;
+            delete $root->{values} unless $returning;
+            $result = $root;
+        }
+        return {
+            %{ blessed($result) ? $result->to_hash : $result },
+            (
+                exists $answer->{confirmed_by}
+                ? ( confirmed_by => $answer->{confirmed_by} )
+                : ()
+            ),
+        };
+    };
 
-        my $eng = $make_engine->( $adapter, $caller );
-        my $res = eval { $active_handler->write( $eng, Selecto::Domain::V3::Decode->copy($req) ) };
-        my $err = $@;
-        $ran++;
-        if ( $case->{error} ) {
-            ok( $err && blessed($err) && $err->isa('Selecto::Error'), "write:$case->{id} refused ($case->{error})" )
-              or diag("write:$case->{id} unexpectedly succeeded");
-            if ( $err && blessed($err) && $err->isa('Selecto::Error') ) {
-                my $want = $case->{error};
-                my $got  = $err->code;
-                my $ok_code = $got eq $want || ( $ERROR_ALIASES{$want} && $ERROR_ALIASES{$want}{$got} );
-                ok( $ok_code, "write:$case->{id} error code matches $want (got $got)" );
-            }
+    my $request = $copy->( $case->{request} // {} );
+    my ( %params, @later );
+    if ( my $seen = $case->{revision} ) {
+        my $text = $revision->( $seen->{of}, $seen->{by} );
+        if ( ( $seen->{in} // '' ) eq 'header' ) {
+            $params{if_match} = "\"$text\"";
         }
-        else {
-            ok( !$err && ref($res) eq 'HASH', "write:$case->{id} succeeds" )
-              or diag("write:$case->{id} failed: $err");
-            if ( !$err && ref( $case->{data} ) eq 'HASH' ) {
-                if ( defined $case->{data}{affected_rows} ) {
-                    is( $res->{affected_rows}, $case->{data}{affected_rows}, "write:$case->{id} affected_rows matches" );
-                }
-                if ( exists $case->{data}{repeated} ) {
-                    is( !!( $res->{repeated} ), !!$case->{data}{repeated}, "write:$case->{id} repeated flag matches" );
-                }
-                if ( exists $case->{data}{created} ) {
-                    is( !!( $res->{created} ), !!$case->{data}{created}, "write:$case->{id} created flag matches" );
-                }
-                if ( exists $case->{data}{values} ) {
-                    if ( !defined $case->{data}{values} ) {
-                        ok( !defined( $res->{values} ), "write:$case->{id} values is undef/null" );
-                    }
-                    elsif ( ref( $case->{data}{values} ) eq 'HASH' ) {
-                        for my $k ( sort keys %{ $case->{data}{values} } ) {
-                            is( $res->{values}{$k}, $case->{data}{values}{$k}, "write:$case->{id} values.$k matches" );
-                        }
-                    }
-                }
-            }
-        }
-        if ( ref( $case->{after} ) eq 'HASH' ) {
-            for my $tname ( sort keys %{ $case->{after} } ) {
-                my $real_tbl = $tbl_for->($tname);
-                for my $exp ( @{ $case->{after}{$tname} // [] } ) {
-                    my $id  = $exp->{id};
-                    my $row = $dbh->selectrow_hashref( "SELECT * FROM \"$real_tbl\" WHERE \"id\" = ?", {}, $id );
-                    ok( ref($row) eq 'HASH', "write:$case->{id} after $tname#$id exists in DB" );
-                    if ( ref($row) eq 'HASH' ) {
-                        for my $k ( sort keys %$exp ) {
-                            my $want_v = JSON::PP::is_bool( $exp->{$k} ) ? ( ${ $exp->{$k} } ? 1 : 0 ) : $exp->{$k};
-                            is( $row->{$k}, $want_v, "write:$case->{id} DB $tname#$id.$k matches" );
-                        }
-                    }
-                }
-            }
-        }
-        if ( ref( $case->{gone} ) eq 'HASH' ) {
-            for my $tname ( sort keys %{ $case->{gone} } ) {
-                my $real_tbl = $tbl_for->($tname);
-                for my $id ( @{ $case->{gone}{$tname} // [] } ) {
-                    my ($cnt) = $dbh->selectrow_array( "SELECT COUNT(*) FROM \"$real_tbl\" WHERE \"id\" = ?", {}, $id );
-                    is( $cnt, 0, "write:$case->{id} DB $tname#$id is gone" );
-                }
-            }
+        else { $request->{row_revision} = $text }
+        change( $dbh, 'orders', $seen->{of}{id}, $seen->{then} ) if $seen->{then};
+    }
+    for my $seen ( @{ $case->{revisions} // [] } ) {
+        my $table = $seen->{in};
+        my $spec  = (
+            $table eq 'orders'
+            ? $doc->{domain}{source}
+            : $doc->{domain}{schemas}{$table}
+        );
+        my $row = $dbh->selectrow_hashref(
+            "SELECT * FROM $name->{$table} WHERE id = ?", {}, $seen->{of}{id} );
+        my @columns = @{ $spec->{row_revision}{columns} };
+        my $place   = $request;
+        $place = ref($place) eq 'ARRAY' ? $place->[$_] : $place->{$_}
+          for @{ $seen->{at} };
+        $place->{row_revision} = Selecto::RowRevision->token(
+            $spec->{row_revision},
+            [ @$row{@columns} ],
+            [ map { $spec->{columns}{$_}{type} } @columns ]
+        );
+        push @later, sub { change( $dbh, $name->{$table}, $row->{id}, $seen->{then} ) }
+          if $seen->{then};
+    }
+    $_->() for @later;
+    $params{if_match} = $case->{if_match} if exists $case->{if_match};
+    my $yes;
+    if ( $yes = $case->{yes} ) {
+        my $shown = eval {
+            $ask->(
+                $case->{caller}, $yes->{of} // $yes->{to} // $request,
+                {}, 1
+            );
+        };
+        $params{confirmed} = { by => $yes->{by}, token => $shown->{review}{token} };
+        $then->( $yes->{then} );
+    }
+    if ( my $first = $case->{first} ) {
+        eval {
+            $ask->(
+                $first->{caller}  // $case->{caller},
+                $first->{request} // $request, {%params}
+            );
+        };
+        $then->( $first->{then} );
+    }
+
+    my $before = stored( $dbh, $name );
+    my $answer = eval { $ask->( $case->{caller}, $request, \%params ) };
+    my $error  = $@;
+    if ( $case->{error} || $REFUSED{$id} ) {
+        my $why = $REFUSED{$id} // $case->{why};
+        is( ref($error), 'Selecto::Error', "$id is refused: $why" )
+          or diag( $error || $JSON->encode($answer) );
+        is_deeply( stored( $dbh, $name ), $before, "$id stores nothing" );
+        return if $REFUSED{$id} || ref($error) ne 'Selecto::Error';
+        my $code = $error->code;
+        my $as   = $case->{error};
+        my $same = grep { $code eq $_ } $as, @{ $SAME{$as} // [] };
+        is( $same ? 1 : 0, $OTHERWISE{$id} ? 0 : 1,
+            "$id: $as" . ( $OTHERWISE{$id} ? " ($OTHERWISE{$id})" : '' ) )
+          or diag( "$code: " . $error->message );
+        return;
+    }
+    is( $error, '', "$id succeeds" ) or return;
+    my $data = $case->{data} // {};
+    if ( ( $case->{to} // '' ) =~ m{/preview\z} ) {
+        is_deeply( stored( $dbh, $name ), $before, "$id stores nothing" );
+        return;
+    }
+    is( $answer->{affected_rows}, $data->{affected_rows}, "$id: affected rows" );
+    for my $value ( values %{ $answer->{values} // {} } ) {
+        $value = $JSON->decode($value) if ( $value // '' ) =~ /\A\{/;
+    }
+    is_deeply( $answer->{values}, $data->{values}, "$id: values" )
+      if exists $answer->{values};
+    is( !!$answer->{repeated}, !!$data->{repeated}, "$id: repeated" );
+    is( !!$answer->{created}, !!$data->{created}, "$id: created" )
+      if $case->{to} eq 'write';
+    is( $answer->{confirmed_by}, $data->{confirmed_by}, "$id: confirmed by" );
+    is_deeply( $answer->{outcome}{result}, $data->{result}, "$id: result" )
+      if $data->{result};
+    for my $table ( sort keys %{ $case->{after} // {} } ) {
+        for my $row ( @{ $case->{after}{$table} } ) {
+            my $is = $dbh->selectrow_hashref(
+                "SELECT * FROM $name->{$table} WHERE id = ?",
+                {}, $row->{id} );
+            is_deeply(
+                $is && { map { ( $_ => $is->{$_} ) } keys %$row },
+                { map { ( $_ => plain( $row->{$_} ) ) } keys %$row },
+                "$id: $table $row->{id} is stored"
+            );
         }
     }
-    cmp_ok( $ran, '>=', 40, "executed $ran live SQLite write cases from write.cases.json" );
-};
+    for my $table ( sort keys %{ $case->{gone} // {} } ) {
+        my ($left) = $dbh->selectrow_array( "SELECT COUNT(*) FROM $name->{$table}"
+              . " WHERE id IN (@{[ join ', ', @{ $case->{gone}{$table} } ]})" );
+        is( $left, 0, "$id: $table are gone" );
+    }
+    return;
+}
 
-# 4. Run host command, events & refusal cases against host.cases.json domain
-subtest 'host.cases.json host command, events & refusal execution' => sub {
-    my $doc    = load_fixture('host.cases.json');
-    my $domain = Selecto::Domain->parse( $doc->{domain} );
-
-    my ( $dbh, $adapter ) = setup_db($doc);
-    my @seen_commands;
-    my @seen_events;
-    my $eng = Selecto::Engine->new(
-        domain        => $domain,
-        adapter       => $adapter,
-        scope         => { tenant => 1 },
-        context       => { actor => 'u1' },
-        write_context => { tenant_id => 1, actor => 'u1' },
-        command_handler => sub {
-            my ( $e, $req ) = @_;
-            push @seen_commands, $req;
-            my $cmd_name = ( $req->{host} // {} )->{command} // '';
-            if ( $cmd_name eq 'orders.print' ) {
-                return {
-                    operation     => 'command',
-                    affected_rows => defined( $req->{target} ) ? 1 : 0,
-                };
-            }
-            if ( $cmd_name eq 'orders.book' ) {
-                $dbh->do(
-                    'INSERT INTO orders (id, tenant_id, customer_id, number, kind, status, archived) VALUES (99, 1, 1, ?, "sale", "open", 0)',
-                    {}, $req->{inputs}{number}
-                );
-                return {
-                    operation     => 'insert',
-                    affected_rows => 1,
-                    values        => { id => 99, number => $req->{inputs}{number} },
-                };
-            }
-            return { operation => 'command', affected_rows => 0 };
-        },
-        event_handler => sub {
-            my ( $e, $req ) = @_;
-            push @seen_events, $req;
-            if ( ( $req->{inputs}{sku} // '' ) eq 'OLD-SKU' ) {
-                # Mutate inside tx to prove rollback on refusal
-                $dbh->do('UPDATE orders SET status = "closed" WHERE id = 12');
-                return { refuse => 'not_available' };
-            }
-            return {
-                operation     => 'events',
-                affected_rows => 1,
-                events        => ['substitution_proposed'],
-            };
-        },
-    );
-
-    my $print_plan = $eng->plan_action(
-        { action => 'print', target => 12, inputs => { copies => 2 } }
-    );
-    my $print_res = $eng->execute_action($print_plan);
-    is( $print_res->{result}{outcome}{operation}, 'command', 'host print action runs via command_handler' );
-    is( $seen_commands[0]{host}{command}, 'orders.print', 'command_handler received host.command' );
-    is( $seen_commands[0]{inputs}{copies}, 2, 'command_handler received action inputs' );
-
-    my $book_plan = $eng->plan_action(
-        { action => 'book', inputs => { number => 'BOOK-99' } }
-    );
-    my $book_res = $eng->execute_action($book_plan);
-    is( $book_res->{result}{outcome}{values}{id}, 99, 'targetless host command action inserts in DB transaction' );
-
-    my $ev_ok_plan = $eng->plan_action(
-        { action => 'propose', target => 12, inputs => { sku => 'NEW-SKU' } }
-    );
-    my $ev_ok_res = $eng->execute_action($ev_ok_plan);
-    is( $ev_ok_res->{result}{outcome}{operation}, 'events', 'events action runs via event_handler' );
-
-    my $ev_ref_plan = $eng->plan_action(
-        { action => 'propose', target => 12, inputs => { sku => 'OLD-SKU' } }
-    );
-    my $ref_err = do { eval { $eng->execute_action($ev_ref_plan) }; $@ };
-    ok( blessed($ref_err) && $ref_err->isa('Selecto::Error'), 'declared refusal throws Selecto::Error' );
-    is( $ref_err->code, 'action_refused', 'declared refusal code is action_refused' );
-    is( $ref_err->details->{reason}, 'not_available', 'refusal reason preserved' );
-    is( $ref_err->message, 'This article is not sold any more.', 'refusal message comes from domain declaration' );
-    my ($status_after) = $dbh->selectrow_array('SELECT status FROM orders WHERE id = 12');
-    is( $status_after, 'open', 'transaction rolled back on action_refused' );
-};
+my %known;
+for my $file (qw(write host limits)) {
+    my $doc = fixture($file);
+    for my $case ( @{ $doc->{cases} } ) {
+        my $id = "$file:$case->{id}";
+        $known{$id} = 1;
+        next if $NOT_ASKED{$id};
+        run_case( $file, $doc, $case );
+        run_case( $file, with_input_rules($doc), $case, ' with rules of input' )
+          if ( $REFUSED{$id} // '' ) eq $STORED_RULES;
+    }
+}
+is_deeply(
+    [ grep { !$known{$_} } sort keys %REFUSED, keys %OTHERWISE,
+        keys %NOT_ASKED ],
+    [], 'every case that is listed is there'
+);
 
 done_testing;

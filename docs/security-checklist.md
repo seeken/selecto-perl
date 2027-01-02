@@ -56,7 +56,9 @@ put it behind a web application, a job runner or an agent.
 A domain's required predicate (see `with_required_predicate`) guards writes
 as well as reads. Updates and deletes match only rows inside it, inserted
 rows must satisfy it (`query_rule_violation`), and upserts are refused
-(`query_enforcement_unsupported_operation`). An updated row must still meet it
+(`query_enforcement_unsupported_operation`). The
+`required_filters` of a domain of format 3 hold for upserts too: one that meets a row which they
+withhold fails with `database_unique_violation`. An updated row must still meet it
 too (`query_rule_violation`), unless the domain lists the fields of a condition
 in `writes.scope.may_leave`: list only those that an update is meant to change,
 such as a status, never an owner. The filters of a caller only choose rows.

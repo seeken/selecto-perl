@@ -86,7 +86,10 @@ sub plan {
     my ( $class, $input, $intent, %options ) = @_;
     my ( $plan, $work ) = Selecto::DataRules->_measure_proof_work(
         sub {
-            return $class->_plan( $input, $intent, %options );
+            my $plan = $class->_plan( $input, $intent, %options );
+            $plan->$_( $intent->{$_} )
+              for grep { exists $intent->{$_} } qw(row_revision expected_version);
+            return $plan;
         },
         limits => _limits( $options{limits} )
     );
@@ -214,6 +217,16 @@ sub _plan {
     my ( $class, $input, $intent, %options ) = @_;
     my $contract = _contract($input);
     _object( $intent, 'action intent' );
+    Selecto::Error->throw( 'unsupported_feature',
+        'an action has no record of the retry_key of a request' )
+      if exists $intent->{retry_key};
+    my @unknown =
+      grep { !/\A(?:action|target|inputs|row_revision|expected_version)\z/ } sort keys %$intent;
+    Selecto::Error->throw(
+        'invalid_action_intent',
+        'action intent has unknown members',
+        { members => \@unknown }
+    ) if @unknown;
     my $action_id = _id( $intent->{action} );
     Selecto::Error->throw( 'invalid_action_intent',
         'action intent must include an action id' )
@@ -1025,11 +1038,17 @@ sub _collection_patches {
             'invalid_action_collection_patch',
             'collection patch input must be a list'
         ) unless ref($entries) eq 'ARRAY';
+
+        # The list of all rows below, unless its entries say what each changes.
+        my $full = $spec->{full_list} && !grep {
+            ref($_) eq 'HASH' && exists( $_->{op} )
+        } @$entries;
         for my $entry (@$entries) {
             Selecto::Error->throw(
                 'invalid_action_collection_patch',
                 'collection patch entries must be objects'
             ) unless ref($entry) eq 'HASH';
+            next if $full;
             Selecto::Error->throw( 'invalid_action_collection_patch',
                 'collection patch entry must include an operation' )
               if _id( $entry->{op} ) eq '';
@@ -1040,6 +1059,7 @@ sub _collection_patches {
             identity    => _id( $spec->{identity} ),
             order_field => _id( $spec->{order_field} ),
             entries     => _clone($entries),
+            ( $full ? ( full_list => 1 ) : () ),
         };
     }
     return \%patches;

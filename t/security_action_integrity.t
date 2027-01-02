@@ -121,7 +121,7 @@ subtest 'R10 every governed upsert uses the declared exact identity' => sub {
     is(error_code(sub {Selecto::API::EngineHandler->new->write_command($engine, {
         operation => 'upsert', assignments => {id => 1, alternate => 'a', name => 'changed'},
         conflict_target => ['name'], upsert_update_fields => ['name']})}),
-        'conflict_target_not_declared', 'public API shares the validator');
+        'invalid_api_write', 'the public API refuses it as well');
     is(error_code(sub {$engine->execute_batch(Selecto::Write::Batch->new(upsert(['name'])))}),
         'conflict_target_not_declared', 'batch shares the validator');
 };

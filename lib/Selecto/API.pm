@@ -592,11 +592,11 @@ sub error_status ( $code, $details = undef ) {
       && ref($details) eq 'HASH'
       && !ref( $details->{issue} )
       && ( $details->{issue} // '' ) eq 'nested_delta_op_not_allowed';
-    return 422
-      if defined($code) && !ref($code) && $code eq 'retry_key_reused';
     return 412 if defined($code) && !ref($code) && $code eq 'stale_revision';
     return 428
-      if defined($code) && !ref($code) && $code eq 'row_revision_required';
+      if defined($code)
+      && !ref($code)
+      && $code =~ /\A(?:row_revision|expected_version)_required\z/;
     return 404
       if defined($code) && !ref($code) && $code eq 'resource_not_found';
     return 504
@@ -1220,7 +1220,7 @@ The body is UTF-8 encoded bytes; C<content-length> is exact.
 A handler returns C<['ok', $data]> or C<['error', \%error]>, where
 C<%error> may contain C<status> (default L</error_status> of the code: 403
 for C<hidden_field>, C<missing_tenant_scope> and C<operation_forbidden>, 404 for C<resource_not_found>,
-412 for C<stale_revision>, 428 for C<row_revision_required>, 501 for
+412 for C<stale_revision>, 428 for C<row_revision_required> and C<expected_version_required>, 501 for
 C<unsupported_scope_predicate> (a tenant-scoped MySQL/MariaDB upsert), otherwise 422), C<code>,
 C<message> and C<details>.
 C<transaction_outcome_unknown> (the connection was lost at C<COMMIT>, so the write
@@ -1308,7 +1308,7 @@ A function (not a method) that returns the HTTP status for a refusal code:
 C<missing_tenant_scope> (the engine has no trusted tenant boundary for a
 C<tenant_field> domain) and C<operation_forbidden> (the domain forbids what
 the request asks, such as a nested child field that is not insertable), 404 for C<resource_not_found>, 412 for C<stale_revision>,
-428 for C<row_revision_required>, 500 for C<invalid_connection> and
+428 for C<row_revision_required> and C<expected_version_required>, 500 for C<invalid_connection> and
 C<transaction_outcome_unknown>, 501 for
 C<unsupported_scope_predicate>, 503 for C<database_deadlock_detected> or
 C<database_lock_timeout>, and 422 for other codes. C<$details>, the error's

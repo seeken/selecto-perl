@@ -71,7 +71,7 @@ sub consume {
       && !$record->{used}
       && defined( $record->{expires_at} )
       && Time::HiRes::time() < $record->{expires_at};
-    for my $key (qw(phase plan domain tenant actor)) {
+    for my $key (qw(phase plan domain tenant scopes actor)) {
         my ( $have, $want ) = ( $record->{$key}, $expected{$key} );
         next if !defined($have) && !defined($want);
         next if defined($have) && defined($want) && "$have" eq "$want";

@@ -3293,12 +3293,14 @@ sub _compile_v3_assoc_where {
     my (
         $self,           $domain,       $where_list,
         $target_alias,   $owner_alias,  $params,
-        $target_columns, $target_table, $association_path
+        $target_columns, $target_table, $association_path,
+        $owner_row
     ) = @_;
     return ( [], [] ) unless ref($where_list) eq 'ARRAY' && @$where_list;
     my ( @target_only, @correlating );
     local $self->{_v3_local_alias}      = $target_alias;
     local $self->{_v3_this_alias}       = $owner_alias;
+    local $self->{_v3_this_row}         = $owner_row;
     local $self->{_v3_local_columns}    = $target_columns;
     local $self->{_v3_local_table}      = $target_table;
     local $self->{_v3_association_path} = $association_path;
@@ -5278,18 +5280,17 @@ sub execute_batch_unsafe {
               ( $self->{_selecto_batch_checks} // {} )->{ refaddr($batch) };
             my @results;
             for my $i ( 0 .. $#commands ) {
-                my $engine  = $checks && $checks->[$i];
-                my $command = $commands[$i];
-                my $before =
-                     $engine
-                  && $engine->_enforce_v3_required_filters_pre($command);
+                my $engine = $checks && $checks->[$i];
+                my ( $command, $after ) =
+                    $engine
+                  ? $engine->_around_batch_write( $commands[$i] )
+                  : $commands[$i];
                 my $result =
                   $self->_execute_compiled_write_in_transaction( $command,
-                    $compiled[$i] );
-                $engine->_enforce_v3_required_filters_post( $command, $result,
-                    $before )
-                  if $engine;
-                push @results, $result;
+                    $command == $commands[$i]
+                    ? $compiled[$i]
+                    : $self->_compile_write($command) );
+                push @results, $after ? $after->($result) : $result;
             }
             return \@results;
         }
@@ -5452,6 +5453,13 @@ sub execute_graph_unsafe {
                   if _checks_association($node);
             }
         };
+        my $rows_below = sub {
+            my ( $id, $command ) = @_;
+            $self->{_selecto_before_delete}
+              ->( $command, $graph->{_reference_domains}{$id} )
+              if $self->{_selecto_before_delete}
+              && $command->operation eq 'delete';
+        };
         my $idx = 0;
         while ( $idx <= $#nodes ) {
             my $node = $nodes[$idx];
@@ -5525,6 +5533,7 @@ sub execute_graph_unsafe {
                         $before->(@run);
                         my ( $merged_results, $ok );
                         $ok = eval {
+                            $rows_below->( $_->{id}, $_->{command} ) for @$run;
                             $merged_results =
                               Selecto::PostgreSQL::Merge->execute_run( $self,
                                 $merged, $run );
@@ -5593,10 +5602,9 @@ sub execute_graph_unsafe {
                 };
                 Selecto::Error->throw(
                     'cardinality_mismatch',
-                    'read anchor must resolve exactly one governed row',
+                    _unexpected_rows($command),
                     { expected => [ 'exactly', 1 ] }
-                  )
-                  unless @$rows == 1;
+                ) unless @$rows == 1;
                 $results{ $node->{id} } = Selecto::Write::Result->new(
                     operation     => 'update',
                     affected_rows => 0,
@@ -5704,6 +5712,7 @@ sub execute_graph_unsafe {
                   if $command->operation eq 'upsert'
                   && ( _checks_association($node)
                     || _checks_stored_tenant($node) );
+                $rows_below->( $node->{id}, $command );
                 $result =
                   $self->_execute_compiled_write_in_transaction( $command,
                     $compiled, );
@@ -5787,16 +5796,15 @@ sub execute_graph_unsafe {
                     )
                 ) if @{ $set->{tenants} };
                 my $command = $set->{cleanup}->_with( predicate => $predicate );
+                $self->{_selecto_before_delete}->( $command, $set->{domain} )
+                  if $self->{_selecto_before_delete};
                 push @cleanup,
                   $self->_execute_compiled_write_in_transaction( $command,
                     $self->_compile_write($command) );
             }
         }
-        my $root = $graph->nodes->[0]{id};
-        my $root_raw_values =
-          $results{$root} && $results{$root}->can('values')
-          ? { %{ $results{$root}->values // {} } }
-          : undef;
+        my $root        = $graph->nodes->[0]{id};
+        my $root_values = $results{$root}->values;
 
         # Generated keys remain available until every binding and owned-set
         # cleanup has finished. Only then apply the separately governed public
@@ -5821,17 +5829,15 @@ sub execute_graph_unsafe {
                 metadata => $result->metadata
             );
         }
-        my $graph_res = Selecto::Write::Graph::Result->new(
-            nodes    => \%results,
-            root     => $results{$root},
-            metadata => {
+        return Selecto::Write::Graph::Result->new(
+            nodes        => \%results,
+            root         => $results{$root},
+            _root_values => $root_values,
+            metadata     => {
                 owned_sync            => scalar(@cleanup),
                 cleanup_affected_rows => [ map { $_->affected_rows } @cleanup ]
             }
         );
-        $graph_res->{_selecto_root_raw_values} = $root_raw_values
-          if ref($root_raw_values) eq 'HASH';
-        return $graph_res;
     };
     if ( @{ $graph->owned_sets } && $self->transaction_mode eq 'external' ) {
         Selecto::Error->throw( 'invalid_adapter',
@@ -6255,6 +6261,12 @@ sub _compile_expression {
     }
     if ( $kind eq 'this' ) {
         my $col = $arguments->[0];
+
+        # A delete has the row above at hand, and binds what it holds.
+        if ( my $row = $self->{_v3_this_row} ) {
+            push @$params, $row->{$col};
+            return $self->placeholder( scalar @$params );
+        }
         Selecto::Error->throw(
             'invalid_query',
             'this reference is only valid inside an association where clause',
@@ -10585,6 +10597,12 @@ sub _compile_mutation_expression {
     }
     if ( $kind eq 'this' ) {
         my $col = $arguments->[0];
+
+        # A delete has the row above at hand, and binds what it holds.
+        if ( my $row = $self->{_v3_this_row} ) {
+            push @$params, $row->{$col};
+            return $self->placeholder( scalar @$params );
+        }
         Selecto::Error->throw(
             'invalid_query',
             'this reference is only valid inside an association where clause',

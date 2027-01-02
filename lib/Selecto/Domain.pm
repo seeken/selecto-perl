@@ -1722,6 +1722,17 @@ sub required_predicate  { return $_[0]->{required_predicate}; }
 sub v3_required_filters { return dclone( $_[0]->{v3_required_filters} // [] ); }
 sub rows         { return Selecto::Domain::V3::Decode->copy( $_[0]->{rows} ); }
 sub scopes       { return { %{ $_[0]->{scopes} // {} } }; }
+
+# The columns by which an upsert recognises a row, with the scopes that whoever names
+# them may leave out. A target that has the whole primary key gets none: that key holds
+# over all scopes, so an upsert by it could find the row of another one.
+sub scoped_conflict_target {
+    my ( $self, $target ) = @_;
+    my %named = map { ( $_ => 1 ) } @$target;
+    return [@$target] unless grep { !$named{$_} } @{ $self->primary_keys };
+    return [ ( grep { !$named{$_} } sort values %{ $self->scopes } ), @$target ];
+}
+
 sub tenant_field { return $_[0]->{tenant_field}; }
 sub tenant_required { return $_[0]->{tenant_required} ? 1 : 0; }
 sub all_tenants     { return $_[0]->{all_tenants}     ? 1 : 0; }

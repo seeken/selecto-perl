@@ -7,7 +7,7 @@ has [
     qw(
       action type operation scope capability target filters changes expected_cardinality
       transition preconditions inputs variant execution_case collection_patches conflict_target system_values
-      v3_action_grant v3_may_leave v3_if_filters v3_input_refs v3_host v3_events
+      v3_action_grant v3_may_leave v3_if_filters v3_input_refs v3_first_value v3_host v3_events row_revision expected_version
     )
 ];
 
@@ -33,6 +33,16 @@ sub to_hash ($self) {
             collection_patches   => $self->collection_patches,
             conflict_target      => $self->conflict_target,
             system_values        => $self->system_values,
+            (
+                exists( $self->{row_revision} )
+                ? ( row_revision => $self->row_revision )
+                : ()
+            ),
+            (
+                exists( $self->{expected_version} )
+                ? ( expected_version => $self->expected_version )
+                : ()
+            ),
         },
         code => 'invalid_action_plan'
     );

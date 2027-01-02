@@ -104,7 +104,7 @@ subtest 'API conflict targets keep exact request identity' => sub {
     my $handler=Selecto::API::EngineHandler->new;
     is(error_code(sub {$handler->write_command($engine,{operation=>'upsert',assignments=>{id=>1,status=>'test'},
         conflict_target=>['id','id'],upsert_update_fields=>['status']})}),
-        'conflict_target_not_declared','duplicate conflict fields refuse before de-duplication');
+        'invalid_api_write','duplicate conflict fields refuse before de-duplication');
     is(error_code(sub {$handler->write_command($engine,{operation=>'upsert',assignments=>{id=>1,status=>'test'},
         conflict_target=>['id'],upsert_update_fields=>['status']})}),'ok','exact declared target still accepted');
 };

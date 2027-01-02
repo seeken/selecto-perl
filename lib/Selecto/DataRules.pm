@@ -704,7 +704,9 @@ sub _evaluate_request {
       && $stage =~ /\A(?:input|action_input|candidate|transaction|evidence)\z/
       && ( !defined( $request{operation} )
         || !ref( $request{operation} )
-        && $request{operation} =~ /\A(?:insert|update|delete|upsert)\z/ )
+        && ( $request{operation} =~ /\A(?:insert|update|delete|upsert)\z/
+            || $stage eq 'action_input'
+            && $request{operation} =~ /\A(?:host|events)\z/ ) )
       && ( $stage ne 'action_input' || _id( $request{action} ) );
     my $limits =
       defined( $request{limits} )

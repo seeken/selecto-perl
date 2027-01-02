@@ -78,8 +78,8 @@ has 'versioner';
 # write that gives such a field a value is refused.
 has 'choice_membership_resolver';
 
-# Optional host-configured table name for persistent write retry_key storage
-# (must already exist in the same database; never auto-created).
+# The table of the host that keeps the retry_key of each stored write, in the same
+# database. Without one a retry_key is refused.
 has retry_key_table => undef;
 
 my $MAX_RESOURCE_FIELDS = 50;
@@ -178,357 +178,199 @@ sub new ( $class, @args ) {
     return $self;
 }
 
-sub _retry_key_actor ($engine) {
-    for my $src ( $engine->{context}, $engine->{write_context} ) {
-        next unless ref($src) eq 'HASH';
-        for my $k (qw(actor user user_id sub principal)) {
-            return "$src->{$k}"
-              if defined( $src->{$k} ) && !ref( $src->{$k} ) && length("$src->{$k}");
-        }
-    }
-    return;
-}
-
-sub _retry_key_pks_from_result ( $engine, $command, $result, $body ) {
-    my $domain = $engine->domain;
-    my $pks    = $domain->primary_keys;
-    return [] unless ref($pks) eq 'ARRAY' && @$pks;
-    my $op = $command->operation;
-    return [] if $op eq 'delete';
-    my @tuples;
-    my $vals   = $result && $result->can('values') ? ( $result->values // {} ) : {};
-    my $assign = $command->assignments // {};
-    my $scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
-    my %col_to_scope = map { ( $scopes->{$_} => $_ ) } keys %$scopes;
-    my @t;
-    for my $pk (@$pks) {
-        my $v =
-            defined( $vals->{$pk} )   ? $vals->{$pk}
-          : defined( $assign->{$pk} ) ? $assign->{$pk}
-          : (
-              defined( $col_to_scope{$pk} )
-                && defined( ( $engine->scope // {} )->{ $col_to_scope{$pk} } )
-              ? $engine->scope->{ $col_to_scope{$pk} }
-              : undef
-          );
-        if (   blessed($v)
-            && $v->isa('Selecto::Write::Expression')
-            && $v->kind eq 'literal' )
-        {
-            $v = $v->arguments->[0];
-        }
-        push @t, $v if defined($v) && ( !ref($v) || JSON::PP::is_bool($v) );
-    }
-    push @tuples, \@t if @t == @$pks;
-    if ( !@tuples && $op eq 'update' && defined( $command->predicate ) ) {
-        my $pred = Selecto::QueryEnforcement::combine(
-            $command->predicate,
-            $command->scope_predicate,
-        );
-        my $q = Selecto::Query->new->select(@$pks)->where($pred);
-        my $rows = eval {
-            local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
-            $engine->all($q)->{rows};
-        };
-        @tuples = @$rows if ref($rows) eq 'ARRAY';
-    }
-    return \@tuples;
-}
-
 sub write ( $self, $engine, $body, $params = {} ) {
-    my $retry_key;
-    if ( ref($body) eq 'HASH' && exists $body->{retry_key} ) {
-        my $rk = $body->{retry_key};
-        Selecto::Error->throw(
-            'invalid_api_write',
-            'retry_key must be 16 to 128 characters of A-Z, a-z, 0-9, -, _, ., ~ or :',
-            { member => 'retry_key' }
-          )
-          unless defined($rk)
-          && !ref($rk)
-          && "$rk" =~ /\A[A-Za-z0-9\-_.~:]{16,128}\z/;
-        Selecto::Error->throw(
-            'unsupported_feature',
-            'retry_key is not configured on this host',
-            { feature => 'retry_key' }
-        ) unless defined $self->retry_key_table;
-        $retry_key = "$rk";
-    }
-    my $execute_body = sub {
-        my $command = $self->write_command( $engine, $body, $params );
-        my $eng     = $self->_engine_with_limits($engine);
-
-        # A nested write answers as a scalar write of its root row. The root of a
-        # child-only update is located, not written, and still counts as the one
-        # row the request changed.
-        my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
-        my $orig_ret =
-          !$graph && ref( $command->metadata->{returning} ) eq 'ARRAY'
-          ? [ @{ $command->metadata->{returning} } ]
-          : undef;
-        my @injected_pks;
-        my $exec_cmd = $command;
-        if (   defined($retry_key)
-            && !$graph
-            && ( $command->operation eq 'insert' || $command->operation eq 'upsert' )
-            && ( $eng->adapter->write_capabilities // {} )->{returning} )
-        {
-            my %has_ret = $orig_ret ? map { ( $_ => 1 ) } @$orig_ret : ();
-            for my $pk ( @{ $eng->domain->primary_keys } ) {
-                push @injected_pks, $pk unless $has_ret{$pk};
-            }
-            if (@injected_pks) {
-                $exec_cmd = $command->with_metadata(
-                    {
-                        %{ $command->metadata // {} },
-                        returning => [ @{ $orig_ret // [] }, @injected_pks ],
-                    }
-                );
-            }
-        }
-
-        my $upsert_existed;
-        if (   !$graph
-            && $command->operation eq 'upsert'
-            && $eng->domain->schema_version == 3
-            && $eng->adapter->can('dbh')
-            && $eng->adapter->dbh )
-        {
-            my $cp = $eng->_upsert_conflict_predicate($command);
-            if ( defined $cp ) {
-                my $pks = $eng->domain->primary_keys;
-                my $q   = Selecto::Query->new->select( $pks->[0] )->where($cp);
-                my $r   = eval {
-                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
-                    $eng->all($q)->{rows};
-                };
-                $upsert_existed = ( ref($r) eq 'ARRAY' && @$r ) ? 1 : 0;
-            }
-        }
-
-        my $pre_update_pks;
-        if (   defined($retry_key)
-            && !$graph
-            && $command->operation eq 'update'
-            && defined( $command->predicate ) )
-        {
-            my $pks = $eng->domain->primary_keys;
-            if ( ref($pks) eq 'ARRAY' && @$pks ) {
-                my $pred = Selecto::QueryEnforcement::combine(
-                    $command->predicate,
-                    $command->scope_predicate,
-                );
-                my $q = Selecto::Query->new->select(@$pks)->where($pred);
-                my $rows = eval {
-                    local $Selecto::Domain::V3::QueryGuard::INTERNAL = 1;
-                    $eng->all($q)->{rows};
-                };
-                $pre_update_pks = $rows if ref($rows) eq 'ARRAY' && @$rows;
-            }
-        }
-
-        my $result;
-        my $ok = eval {
-            $result =
-                $graph
-              ? $eng->execute_graph($exec_cmd)->root
-              : $eng->execute_write($exec_cmd);
-            1;
-        };
-        die _nested_rule_refusal(
-            _constraint_refusal( $@, $eng->domain, $graph ? $command : undef ),
-            $eng->domain, $graph ? $command : undef )
-          unless $ok;
-
-        my $row_pks =
-            defined($retry_key)
-          ? (
-                $pre_update_pks
-                ? $pre_update_pks
-                : _retry_key_pks_from_result( $eng, $graph ? $command->nodes->[0]{command} : $command, $result, $body )
-            )
-          : [];
-
-        if ( @injected_pks && $result && $result->can('values') ) {
-            my %clean_vals = %{ $result->values // {} };
-            delete @clean_vals{@injected_pks};
-            $result = Selecto::Write::Result->new(
-                operation     => $result->operation,
-                affected_rows => $result->affected_rows,
-                values        => ( $orig_ret && @$orig_ret ? \%clean_vals : {} ),
-                metadata      => $result->metadata,
-            );
-        }
-
-        my $hash =
-            $graph && $command->nodes->[0]{command}->operation eq 'update'
-          ? { operation => 'update', affected_rows => 1 }
-          : $result->to_hash;
-        if ( $result && $result->{_selecto_row_left} && $orig_ret && @$orig_ret ) {
-            $hash->{values} = undef;
-            $hash->{rows}   = [];
-        }
-        if ( defined $upsert_existed ) {
-            $hash->{created} = $upsert_existed ? JSON::PP::false : JSON::PP::true;
-        }
-        my $bound = Selecto::API::ResponsePolicy->bind_limits(
-            $hash,
-            $self->limits->intersect( $eng->limits )
-        );
-        return wantarray ? ( $bound, $row_pks ) : $bound;
-    };
-    return scalar $execute_body->() unless defined $retry_key;
-    return $self->_write_with_retry_key( $engine, $body, $params, $retry_key,
-        $execute_body );
+    return $self->_write_once( $engine, $body, $params )
+      if ref($body) eq 'HASH' && exists $body->{retry_key};
+    return $self->_write( $engine, $body, $params );
 }
 
-sub _write_with_retry_key ( $self, $engine, $body, $params, $retry_key, $execute_body ) {
+# $told, if given, gets the primary key of the row that is written.
+sub _write ( $self, $engine, $body, $params, $told = undef ) {
+    my $command = $self->write_command( $engine, $body, $params );
+    my $writer  = $self->_engine_with_limits($engine);
+
+    # A nested write answers as a scalar write of its root row. The root of a
+    # child-only update is located, not written, and still counts as the one
+    # row the request changed.
+    my $graph = blessed($command) && $command->isa('Selecto::Write::Graph');
+    my $root  = $graph ? $command->nodes->[0]{command} : $command;
+    my $below = $graph && $root->operation eq 'update';
+    $told = undef if $below;
+    $told //= {}
+      if $root->operation eq 'upsert' && $writer->domain->schema_version == 3;
+    my $result;
+    my $ok = eval {
+        local $writer->{_told} = $told;
+        $result =
+            $graph
+          ? $writer->execute_graph($command)->root
+          : $writer->execute_write($command);
+        1;
+    };
+    die _nested_rule_refusal(
+        _constraint_refusal( $@, $writer->domain, $graph ? $command : undef ),
+        $writer->domain, $graph ? $command : undef )
+      unless $ok;
+    my $answer =
+      $below
+      ? { operation => 'update', affected_rows => 1 }
+      : $result->to_hash;
+
+    # A row that has left the domain is not there for its caller any more.
+    @$answer{qw(rows values)} = ( [], undef )
+      if $result->{_left_domain};
+    $answer->{created} = $told->{created} ? JSON::PP::true : JSON::PP::false
+      if $told && exists $told->{created};
+    return Selecto::API::ResponsePolicy->bind_limits( $answer,
+        $self->limits->intersect( $writer->limits ) );
+}
+
+# A write with a retry_key is stored once. The key goes into the table of the host in
+# the same transaction as the write, and is looked for before anything else, because
+# a stored write may not be possible any more.
+sub _write_once ( $self, $engine, $body, $params ) {
+    my $key = $body->{retry_key};
+    Selecto::Error->throw(
+        'invalid_api_write',
+        'retry_key must be 16 to 128 characters of A-Z, a-z, 0-9, -, _, ., ~ or :',
+        { member => 'retry_key' }
+      )
+      unless defined($key)
+      && !ref($key)
+      && $key =~ /\A[A-Za-z0-9_.~:-]{16,128}\z/;
     my $adapter = $engine->adapter;
     my $dbh     = $adapter->can('dbh') ? $adapter->dbh : undef;
-    Selecto::Error->throw( 'unsupported_feature',
-        'retry_key requires a transactional SQL adapter' )
-      unless defined $dbh;
+    Selecto::Error->throw(
+        'unsupported_feature',
+        'retry_key is not configured on this host',
+        { feature => 'retry_key' }
+    ) unless defined( $self->retry_key_table ) && defined $dbh;
+
     require Digest::SHA;
     require Selecto::CanonicalJSON;
-    my %req_copy = %$body;
-    delete $req_copy{retry_key};
-    my $actor = _retry_key_actor($engine);
-    my $scope_key = Selecto::CanonicalJSON->encode_utf8(
+    my $owner = Selecto::CanonicalJSON->encode_utf8(
         {
             domain => $engine->domain->name,
-            scope  => $engine->scope // {},
-            ( defined($actor) ? ( actor => $actor ) : () ),
+            scope  => $engine->scope,
+            user   => _user($engine),
         }
     );
-    my $route =
-      ref($params) eq 'HASH' && defined( $params->{_route} )
-      ? "$params->{_route}"
-      : 'write';
-    my $if_match =
-      ref($params) eq 'HASH' && exists( $params->{if_match} )
-      ? $params->{if_match}
-      : undef;
-    my $req_hash = Digest::SHA::sha256_hex(
+    my $request = Digest::SHA::sha256_hex(
         Selecto::CanonicalJSON->encode_utf8(
-            {
-                route => $route,
-                body  => \%req_copy,
-                ( defined($if_match) ? ( if_match => $if_match ) : () ),
-            }
+            { body => $body, if_match => ( $params // {} )->{if_match} }
         )
     );
-    my $tbl = $adapter->_sql_name( $self->retry_key_table );
-    return $engine->transaction(
-        sub {
-            my $p1 = $adapter->placeholder(1);
-            my $p2 = $adapter->placeholder(2);
-            my $p3 = $adapter->placeholder(3);
-            my $p4 = $adapter->placeholder(4);
+    my $table = $adapter->_sql_name( $self->retry_key_table );
+    my @mark  = map { $adapter->placeholder($_) } 1 .. 4;
+    my $json  = Cpanel::JSON::XS->new->canonical->allow_nonref;
 
-            # Serialize concurrent requests sharing (scope_key, retry_key) on PostgreSQL
-            if ( $adapter->name eq 'postgresql' ) {
-                my $lock_bytes = Digest::SHA::sha256( $scope_key . "\0" . $retry_key );
-                my ( $k1, $k2 ) = unpack( 'l>l>', $lock_bytes );
-                my $lock_ok = eval {
-                    $dbh->do( "SELECT pg_advisory_xact_lock($p1, $p2)", {}, $k1, $k2 );
-                    1;
-                };
-                die $adapter->normalize_error($@) unless $lock_ok;
-            }
-
-            my ( $stored_hash, $stored_resp );
-            my $sel_ok = eval {
-                ( $stored_hash, $stored_resp ) = $dbh->selectrow_array(
-                    "SELECT request_hash, response_json FROM $tbl WHERE scope_key = $p1 AND retry_key = $p2",
-                    {}, $scope_key, $retry_key
-                );
-                1;
-            };
-            die $adapter->normalize_error($@) unless $sel_ok;
-
-            if ( defined $stored_hash ) {
-                Selecto::Error->throw(
-                    'retry_key_reused',
-                    'retry_key was already used with a different request',
-                    { retry_key => $retry_key }
-                ) unless "$stored_hash" eq $req_hash;
-                my $rec = Cpanel::JSON::XS->new->decode($stored_resp);
-                my %reply = (
-                    %{ ref( $rec->{meta} ) eq 'HASH' ? $rec->{meta} : {} },
-                    repeated => JSON::PP::true,
-                );
-                my $ret_cols = $rec->{returning};
-                if ( ref($ret_cols) eq 'ARRAY' && @$ret_cols ) {
-                    my $dom = $engine->domain;
-                    my $all_visible = 1;
-                    for my $c (@$ret_cols) {
-                        if (   !$dom->field_is_public($c)
-                            || defined( $dom->lacked_capability($c) )
-                            || !Selecto::API::ColumnLimits::selectable(
-                                $dom->_field_metadata_view($c) ) )
-                        {
-                            $all_visible = 0;
-                            last;
-                        }
-                    }
-                    if ($all_visible) {
-                        if ( ( $reply{operation} // '' ) eq 'delete' ) {
-                            $reply{rows}   = [];
-                            $reply{values} = undef;
-                        }
-                        else {
-                            my $pks     = $dom->primary_keys;
-                            my $row_pks = $rec->{row_pks} // [];
-                            my @live_rows;
-                            if ( @$row_pks && ref($pks) eq 'ARRAY' && @$pks ) {
-                                my $pred = Selecto::Engine::_pk_tuple_predicate( $pks, $row_pks );
-                                my $q = Selecto::Query->new->select(@$ret_cols)->where($pred);
-                                for my $pk (@$pks) {
-                                    $q = $q->order_by( $pk, 'asc' );
-                                }
-                                my $res = $engine->all($q);
-                                if ( ref($res) eq 'HASH' && ref( $res->{rows} ) eq 'ARRAY' ) {
-                                    for my $r ( @{ $res->{rows} } ) {
-                                        my %h = map { ( $ret_cols->[$_] => $r->[$_] ) } 0 .. $#$ret_cols;
-                                        push @live_rows, \%h;
-                                    }
-                                }
-                            }
-                            $reply{rows}   = \@live_rows;
-                            $reply{values} = @live_rows ? $live_rows[0] : undef;
-                        }
-                    }
-                }
-                return Selecto::API::ResponsePolicy->bind_limits(
-                    \%reply,
-                    $self->limits->intersect( $engine->limits )
+    my $run = sub ($work) {
+        my @found;
+        die $adapter->normalize_error($@) unless eval { @found = $work->(); 1 };
+        return @found;
+    };
+    my $taken;
+    my $once = sub ($tx) {
+        my ( $same, $stored ) = $run->(
+            sub {
+                $dbh->selectrow_array(
+                    "SELECT request_hash, response_json FROM $table"
+                      . " WHERE scope_key = $mark[0] AND retry_key = $mark[1]",
+                    {}, $owner, $key
                 );
             }
-
-            my ( $answer, $row_pks ) = $execute_body->();
-            my %meta = %$answer;
-            delete @meta{qw(rows values)};
-            my $ret_cols =
-              ref( $body->{returning} ) eq 'ARRAY' && @{ $body->{returning} }
-              ? [ @{ $body->{returning} } ]
-              : [];
-            my $record = {
-                meta      => \%meta,
-                row_pks   => $row_pks // [],
-                returning => $ret_cols,
-            };
-            my $resp_json = Cpanel::JSON::XS->new->canonical(1)->encode($record);
-            my $ins_ok = eval {
-                $dbh->do(
-                    "INSERT INTO $tbl (scope_key, retry_key, request_hash, response_json) VALUES ($p1, $p2, $p3, $p4)",
-                    {}, $scope_key, $retry_key, $req_hash, $resp_json
-                );
-                1;
-            };
-            die $adapter->normalize_error($@) unless $ins_ok;
-            return $answer;
+        );
+        if ( defined $same ) {
+            Selecto::Error->throw(
+                'retry_key_reused',
+                'retry_key was already used with a different request',
+                { retry_key => $key }
+            ) unless $same eq $request;
+            return $self->_repeated( $engine, $body, $json->decode($stored) );
         }
-    );
+
+        # Whoever sends the same key at the same time waits here.
+        $taken = 1;
+        $run->(
+            sub {
+                $dbh->do(
+                    "INSERT INTO $table (scope_key, retry_key, request_hash,"
+                      . ' response_json) VALUES ('
+                      . join( ', ', @mark ) . ')',
+                    {}, $owner, $key, $request, '{}'
+                );
+            }
+        );
+        $taken = 0;
+        my %told =
+          $body->{returning} && ( $body->{operation} // '' ) ne 'delete'
+          ? ( key => undef )
+          : ();
+        my $answer = $self->_write( $engine, $body, $params, \%told );
+        my %kept   = ( %$answer, key => $told{key} );
+        delete @kept{qw(rows values)};
+        $run->(
+            sub {
+                $dbh->do(
+                    "UPDATE $table SET response_json = $mark[0]"
+                      . " WHERE scope_key = $mark[1] AND retry_key = $mark[2]",
+                    {}, $json->encode( \%kept ), $owner, $key
+                );
+            }
+        );
+        return $answer;
+    };
+    my $answer;
+    return $answer if eval { $answer = $engine->transaction($once); 1 };
+    my $error = $@;
+    die $error
+      unless $taken
+      && blessed($error)
+      && $error->isa('Selecto::Error')
+      && $error->code eq 'database_unique_violation';
+    return $engine->transaction($once);
+}
+
+# The user of a request, as far as the host says who it is.
+sub _user ($engine) {
+    for my $from ( grep { ref($_) eq 'HASH' } @$engine{qw(context write_context)} )
+    {
+        for my $name (qw(actor user user_id sub principal)) {
+            my $user = $from->{$name};
+            $user = $user->{id} if ref($user) eq 'HASH';
+            return "$user" if length( $user // '' ) && !ref $user;
+        }
+    }
+    return undef;
+}
+
+# The answer of a write that was stored before. The values are not kept: they are
+# read as this caller may see them now, or left out.
+sub _repeated ( $self, $engine, $body, $kept ) {
+    my $key = delete $kept->{key};
+    $kept->{repeated} = JSON::PP::true;
+    my $returning = $body->{returning} // [];
+    my $domain    = $engine->domain;
+    return $kept
+      if !@$returning
+      || grep {
+        !$domain->field_is_public($_)
+          || !Selecto::API::ColumnLimits::selectable(
+            $domain->_field_metadata_view($_) )
+      } @$returning;
+    my $deleted = $kept->{operation} eq 'delete';
+    return $kept unless $deleted || $key;
+    @$kept{qw(rows values)} = ( [], undef );
+    return $kept if $deleted;
+    my $is_row = Selecto::Expression->all(
+        map { Selecto::Expression->eq( $_, $key->{$_} ) } sort keys %$key );
+    $is_row->{_domain_authored} = 1;
+    my $read = $self->_engine_with_limits($engine)
+      ->all( Selecto::Query->new->select(@$returning)->where($is_row) );
+    my $row = $read->{rows}[0] // return $kept;
+    $kept->{values} = { map { ( $returning->[$_] => $row->[$_] ) } 0 .. $#$row };
+    $kept->{rows}   = [ $kept->{values} ];
+    return $kept;
 }
 
 # A broken database constraint names no table, relation or constraint, and
@@ -1004,13 +846,15 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
                 { member => 'conflict_target' }
             ) unless @{ $metadata{conflict_target} // [] };
 
-            # Domain v3 allows callers to omit scope columns (such as tenant_id)
-            # from conflict_target; prepend declared scope columns to match DB key.
-            my $scopes = $domain->can('scopes') ? ( $domain->scopes // {} ) : {};
-            my @scope_cols = sort values %$scopes;
+            my @scope_cols = values %{ $domain->scopes };
             my @ct = @{ $metadata{conflict_target} };
-            my %ct_set = map { ( $_ => 1 ) } @ct;
-            my @full_ct = ( ( grep { !$ct_set{$_} } @scope_cols ), @ct );
+            my %named;
+            Selecto::Error->throw(
+                'invalid_api_write',
+                'conflict_target names a field twice',
+                { conflict_target => \@ct }
+            ) if grep { $named{$_}++ } @ct;
+            my @full_ct = @{ $domain->scoped_conflict_target( \@ct ) };
 
             $engine->required_write_guard( $operation,
                 _conflict_target => \@full_ct );
@@ -1156,7 +1000,7 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
         my $graph = Selecto::Write::NestedGraph->compile_delta(
             $domain->as_contract, $command, $nested_deltas,
             @resolver,
-            context         => _nested_context($engine),
+            context         => $engine->_nested_write_context,
             storage_backend => $engine->adapter->name
         )->{command};
         $self->_check_choices( $engine, $command, $body->{filters} );
@@ -1183,23 +1027,9 @@ sub write_command ( $self, $engine, $body, $params = {} ) {
     $nested_operation = $nested_operation->returning('none');
     return $nested_operation->compile(
         @resolver,
-        context         => _nested_context($engine),
+        context         => $engine->_nested_write_context,
         storage_backend => $engine->adapter->name
     )->{command};
-}
-
-# The context of a nested write. A second tenant column that a required condition
-# of the host gives stands beside the filters of its context.
-sub _nested_context ($engine) {
-    my $context = $engine->write_context;
-    my $scope   = $engine->domain->_write_limit_scope;
-    my $field   = $engine->domain->tenant_field;
-    if ( $scope && defined($field) && $scope->{field} ne $field ) {
-        my $pins = $engine->_tenant_pins( $scope->{field} );
-        push @{ $context->{required_filters} }, [ $scope->{field}, 'in', $pins ]
-          if $pins && @$pins;
-    }
-    return $context;
 }
 
 # Asks the host about each value for a field with a choice source.
@@ -4713,6 +4543,29 @@ construct their own handler with them:
 
 =over 4
 
+=item retry_key_table
+
+The host's table for requests with a C<retry_key>. A write with a key of 16 to
+128 letters, digits, C<->, C<_>, C<.>, C<~> or C<:> is then done once: the same
+request again gets the first answer with C<< repeated => true >>, with the
+values that the row has now, and only those that the caller may still read.
+Another request with the key is refused with C<retry_key_reused>. Without this
+option a C<retry_key> is refused with C<unsupported_feature>.
+
+  CREATE TABLE retry_keys (
+      scope_key     TEXT NOT NULL,
+      retry_key     TEXT NOT NULL,
+      request_hash  TEXT NOT NULL,
+      response_json TEXT NOT NULL,
+      PRIMARY KEY (scope_key, retry_key)
+  )
+
+A key belongs to the domain, the scopes and the user of the engine: the first of
+C<actor>, C<user>, C<user_id>, C<sub> and C<principal> in its C<context> or
+C<write_context>, or the C<id> in it. So give the engine one of them. The record is stored in the
+transaction of the write, and a write that fails leaves none. The host deletes
+old records.
+
 =item filter_groups
 
 C<filters> entries may also be C<< {any => [...]} >> or C<< {all => [...]} >>
@@ -4994,8 +4847,11 @@ before anything executes. An empty list requests nothing.
 
 =item C<conflict_target>, C<upsert_update_fields>
 
-Root field lists. Upserts require both and are refused on domains
-with a required predicate (C<query_enforcement_unsupported_operation>).
+Root field lists of an upsert. C<conflict_target> is required and has to be one
+that the domain declares. It may leave out the tenant and the other scopes, which
+are added, unless it is the primary key. Without C<upsert_update_fields> every
+assigned field that may be updated is. An upsert is refused under a required
+predicate of the host (C<query_enforcement_unsupported_operation>).
 
 =item C<row_revision>
 

@@ -360,8 +360,10 @@ sub expected_rows {
     for my $rid ( grep { !defined $changes->{rates}{$_} } keys %{ $changes->{rates} // {} } ) {
         next unless $rows{rate_steps};
         for my $cid ( keys %{ $rows{rate_steps} } ) {
-            delete $rows{rate_steps}{$cid}
-              if defined $rows{rate_steps}{$cid}{rate_id} && $rows{rate_steps}{$cid}{rate_id} == $rid;
+            next unless defined $rows{rate_steps}{$cid}{rate_id} && $rows{rate_steps}{$cid}{rate_id} == $rid;
+            delete $rows{rate_steps}{$cid};
+            my $marks = $rows{step_marks} // {};
+            delete $marks->{$_} for grep { $marks->{$_}{step_id} == $cid } keys %$marks;
         }
     }
     return \%rows;

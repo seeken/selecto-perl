@@ -73,6 +73,18 @@ sub foreign_kept {
     } qw(lines parts) ) eq '11:foreign 101:foreign';
 }
 
+# The line 10 has a part of another tenant below it, so it stays. Without that part it goes.
+sub goes_without_foreign_part {
+    my ( $dbh, $column, $write, $label ) = @_;
+    is( $write->(), 'owned_children_prevent_delete', "$label: a part of another tenant keeps the line" );
+    ok( foreign_kept( $dbh, $column ) && $dbh->selectrow_array('SELECT COUNT(*) FROM gchl_lines') == 2, "$label: nothing is deleted" );
+    $dbh->do('DELETE FROM gchl_parts WHERE id = 101');
+    is( $write->(), 'done', "$label is done" );
+    is_deeply( $dbh->selectcol_arrayref('SELECT id FROM gchl_lines'), [11], "$label: only its own line is gone" );
+    is( $dbh->selectrow_array('SELECT COUNT(*) FROM gchl_parts'), 0, "$label: with the part below it" );
+    return;
+}
+
 sub table_spec {
     my ( $table, $rows, $owner_key, $fields, $associations ) = @_;
     my %scope_cols = ref($rows) eq 'HASH' ? map { ( $_ => 1 ) } values %$rows : ();
@@ -268,14 +280,21 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
             for my $graph ( sort keys %syncs ) {
                 my ( $nodes, $set ) = @{ $syncs{$graph} };
                 fill( $dbh, @$child );
+                if ( $graph eq 'an empty sync' ) {
+                    goes_without_foreign_part( $dbh, $column, sub { $write->( $setup, [], $set ) }, "$name: $graph" );
+                    next;
+                }
                 is( $write->( $setup, [ $nodes->(@$child) ], $set ), 'done', "$name: $graph is done" );
                 ok( foreign_kept( $dbh, $column ), "$name: $graph leaves the rows of another tenant" );
-                my $table = $graph =~ /grand/ ? 'parts' : 'lines';
-                is( $dbh->selectrow_array("SELECT COUNT(*) FROM gchl_$table WHERE $column = 8"),
+                is( $dbh->selectrow_array("SELECT COUNT(*) FROM gchl_parts WHERE $column = 8"),
                     0, "$name: $graph removes the tenant's own" );
             }
             for my $graph ( sort keys %own ) {
                 fill( $dbh, @$child );
+                if ( $graph eq 'a delete' ) {
+                    goes_without_foreign_part( $dbh, $column, sub { $write->( $setup, [ $own{$graph}->(@$child) ] ) }, "$name: $graph of the tenant's own" );
+                    next;
+                }
                 is( $write->( $setup, [ $own{$graph}->(@$child) ] ), 'done', "$name: $graph of the tenant's own is done" );
                 ok( foreign_kept( $dbh, $column ), "$name: $graph of its own leaves the others" );
             }
@@ -382,6 +401,7 @@ for my $kind (qw(sqlite postgresql mysql mariadb)) {
                     is( $write->( $both{$way}, [ $line_10->() ] ), 'done', "$label: updated" );
                     my %new = ( id => 20, sku => 'new', org => 3, site => 8 );
                     is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'insert', \%new ) ) ] ), 'done', "$label: inserted" );
+                    $dbh->do('DELETE FROM gchl_parts WHERE id = 101');
                     is( $write->( $both{$way}, [ child( 'line', 'order', command( 'lines', 'delete', {}, 10 ) ) ] ), 'done', "$label: deleted" );
                     next;
                 }

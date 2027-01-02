@@ -10,12 +10,13 @@ use Selecto::InsertAdmission     ();
 use Selecto::Error               ();
 use Selecto::SQL                 ();
 use Selecto::Write               ();
+use Selecto::Write::NestedGraph  ();
 use Selecto::Write::ParentTenant ();
 
 sub build {
     my ( $class, $engine, $plan, %options ) = @_;
-    my $base = Selecto::Action::Plan->new( %{ $plan->to_hash },
-        collection_patches => {} );
+    my $base =
+      Selecto::Action::Plan->new( %$plan, collection_patches => {} );
     my $command = $engine->action_command( $base, %options );
     Selecto::Error->throw( 'unsupported_action_collection_patch',
         'collection actions require one inserted or updated root' )
@@ -27,10 +28,10 @@ sub build {
             id             => 'root',
             command        => $command,
             reference_only => $command->operation eq 'update'
-              && !keys %{ $command->assignments }
+              && !keys( %{ $command->assignments } ) ? 1 : 0
         }
     );
-    my ( @sets, @clients, %seen );
+    my ( @sets, @clients, %seen, %lists );
     my $relationships = $engine->domain->writes->{relationships} // {};
     for my $patch_id ( sort keys %{ $plan->collection_patches } ) {
         my $patch  = $plan->collection_patches->{$patch_id};
@@ -60,6 +61,18 @@ sub build {
           )
           if defined( $edge->{strategy} )
           && $edge->{strategy} !~ /\A(?:ordered|delta|patch|sync)\z/;
+        if ( $patch->{full_list} ) {
+            $lists{$name} = $patch->{entries};
+            next;
+        }
+
+        # Explicit changes leave out nothing, so they cannot stand for the list
+        # that the association asks for.
+        Selecto::Error->throw(
+            'invalid_action_collection_patch',
+            'the association takes the list of all rows below',
+            { relationship => $name }
+        ) if $command->operation eq 'update' && ( $edge->{left_out} // 'keep' ) ne 'keep';
         my $child = $engine->domain->isa('Selecto::Domain::Publication')
           ? Selecto::Engine::_native_relationship_domain( $edge->{domain}, $engine->domain )
           : Selecto::Domain->_parse_part( $edge->{domain} );
@@ -180,6 +193,16 @@ sub build {
             delete_missing => 1
           }
           if $strategy eq 'sync';
+    }
+    if (%lists) {
+        my $below = Selecto::Write::NestedGraph->compile_lists(
+            $engine->domain->as_contract, $command, \%lists,
+            context         => $engine->_nested_write_context,
+            storage_backend => $engine->adapter->name
+        )->{command};
+        my ( undef, @below ) = @{ $below->nodes };
+        push @nodes, @below;
+        push @sets,  @{ $below->owned_sets };
     }
     return (
         Selecto::Write::Graph->new( nodes => \@nodes, owned_sets => \@sets ),

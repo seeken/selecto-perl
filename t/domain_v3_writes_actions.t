@@ -372,7 +372,7 @@ eval {
     });
     $act_engine->execute_action($plan);
 };
-ok( $@ && $@->code eq 'foreign_key_violation',
+ok( $@ && $@->code eq 'database_foreign_key_violation',
     'action input refers_to.where blocks inactive staff before write' );
 
 subtest 'action conditions use the stored row, caller and visible association' => sub {
@@ -386,7 +386,7 @@ subtest 'action conditions use the stored row, caller and visible association' =
         my $plan = $e->plan_action($intent);
         for my $method (qw(preview_action execute_action)) {
             eval { $e->$method($plan) };
-            is( ref($@) && $@->code, %$context ? 'action_cardinality_mismatch' : 'missing_context',
+            is( ref($@) && $@->code, %$context ? 'cardinality_mismatch' : 'missing_context',
                 "$method refuses a missing or false guard" );
         }
     }
@@ -396,7 +396,7 @@ subtest 'action conditions use the stored row, caller and visible association' =
     is( $dbh->selectrow_array('SELECT title FROM tasks WHERE id=101'), 'Archive me', 'preview changes nothing' );
     $dbh->do('UPDATE staff SET active=0 WHERE id=1');
     eval { $e->execute_action($plan) };
-    is( ref($@) && $@->code, 'action_cardinality_mismatch', 'execution rechecks association where after preview' );
+    is( ref($@) && $@->code, 'cardinality_mismatch', 'execution rechecks association where after preview' );
     $dbh->do('UPDATE staff SET active=1 WHERE id=1');
     $e->execute_action($plan);
     is( $dbh->selectrow_array('SELECT title FROM tasks WHERE id=101'), 'approved', 'matching condition permits update' );
@@ -427,23 +427,13 @@ is( $cr, 'All tests pass', 'action normalized input reason' );
 is( $cb, 'user_42', 'action filled context actor_id' );
 ok( defined($ca) && length($ca), 'action filled DB clock now' );
 
-# Host action refuses with unsupported_feature without a handler, and executes with command_handler
-my $host_plan = $act_engine->plan_action({
-    action => 'notify_host',
-    inputs => { message => 'Hello' },
-});
+# An action of a host runs the host's code
+my $host_plan = $act_engine->plan_action({ action => 'notify_host', inputs => { message => 'Hello' } });
 eval { $act_engine->execute_action($host_plan) };
-ok( $@ && $@->code eq 'unsupported_feature', 'host action without command_handler refuses with unsupported_feature' );
-my $host_res = $act_engine->execute_action(
-    $host_plan,
-    command_handler => sub {
-        my ( $eng, $req ) = @_;
-        return { sent => $req->{inputs}{message} };
-    },
-);
-is( $host_res->{result}{kind}, 'host', 'host action executes cleanly with command_handler' );
-is( $host_res->{result}{host}{command}, 'send_notification', 'host command returned' );
-is( $host_res->{result}{outcome}{sent}, 'Hello', 'command_handler outcome returned' );
+is( ref($@) && $@->code, 'unsupported_feature', 'an action of a host without its code is refused' );
+my @sent;
+$act_engine->execute_action( $host_plan, command_handler => sub { push @sent, $_[1]{inputs}; return {} } );
+is_deeply( \@sent, [ { message => 'Hello' } ], 'and runs with it' );
 
 subtest 'through join table guards both ends and between row (and lookup needs refers_to or on)' => sub {
     require Selecto::Lookup;

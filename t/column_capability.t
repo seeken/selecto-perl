@@ -358,7 +358,7 @@ subtest 'write returning and write predicates enforce column capabilities' => su
         err_code(
             sub {
                 $eng_none->write->insert
-                  ->assignments( id => 200, customer_id => 1, status => 'open', total => 100, margin => 25, secret_rank => 4 )
+                  ->assignments( id => 200, customer_id => 1, status => 'open', total => 100 )
                   ->returning( 'id', 'margin' )
                   ->execute;
             }
@@ -366,9 +366,6 @@ subtest 'write returning and write predicates enforce column capabilities' => su
         'hidden_field',
         'write returning explicitly naming capability-gated column refused'
     );
-
-    # Assigning a capability-gated column without its capability is refused
-    # even when capabilities.<cap>.operations lists only ['select'].
     is(
         err_code(
             sub {
@@ -377,21 +374,21 @@ subtest 'write returning and write predicates enforce column capabilities' => su
                   ->execute;
             }
         ),
-        'hidden_field',
-        'write assigning capability-gated column refused without capability (even with operations: [select])'
+        'operation_forbidden',
+        'a value for a capability-gated column refused'
     );
 
     # Default returning => 'all' omits capability-gated columns for caller without capability
-    my $upd_none = $eng_none->write->update
-      ->assignments( status => 'packed' )
-      ->filter( $E->eq( 'id', 100 ) )
-      ->expected_cardinality( [ 'exactly', 1 ] )
+    my $open = $domain->as_document;
+    delete $open->{required_filters};
+    my $ins_none = Selecto::Engine->new( domain => Selecto::Domain->parse($open), adapter => $adapter, scope => { tenant => 10 } )
+      ->write->insert
+      ->assignments( id => 201, customer_id => 1, status => 'open', total => 100 )
       ->execute;
-    my $row_none = $upd_none->values;
+    my $row_none = $ins_none->values;
     ok( exists $row_none->{id} && exists $row_none->{status}, 'returning all includes public columns' );
     ok( !exists $row_none->{margin},      'returning all omits margin without finance_read' );
     ok( !exists $row_none->{secret_rank}, 'returning all omits secret_rank without rank_read' );
-    $dbh->do("UPDATE cc_orders SET status = 'open' WHERE id = 100");
 
     # Caller WITH finance_read gets margin in returning => 'all' and explicit returning
     my $ins_fin = $eng_fin->write->insert

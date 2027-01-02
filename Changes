@@ -6,6 +6,64 @@ Unreleased
       hidden associations and "selectable" again. Only the development version
       of 2 January 2027 showed them. A write_only column is not shown there
       either.
+    - Security: a new row meets the required_filters of its domain also when the
+      database gives its key. An insert or upsert whose key the caller did not
+      send was not checked. An upsert changes no row that they withhold: it
+      fails like an insert, with database_unique_violation.
+    - Security: an action with collection_patches keeps its if. It was lost, and
+      so was that of a plan built again from to_hash.
+    - Security: a caller who lacks the capability of a column cannot write it:
+      operation_forbidden, also in an upsert and in rows below.
+    - Security: a delete takes the owned rows on every level below with it, also
+      the rows that a full list leaves out, or is refused with
+      owned_children_prevent_delete. Rows two levels below stayed behind.
+    - Security: the row that an input of an action names is checked also if the
+      input goes to no column or stands in a list, and in every scope. The
+      answer is database_foreign_key_violation. A value for an input with
+      lookup_source is refused with unsupported_feature.
+    - Security: the token of a confirmation and the grant of an action stand for
+      every scope of the engine. With a tenant alone the token is the same as
+      before. docs/confirmation.md shows how a host lets a yes serve once.
+    - Writes give one answer for a row that is withheld, of another tenant or not
+      there: cardinality_mismatch, without blocked_keys. Actions whose if does not
+      hold give it too, instead of action_cardinality_mismatch.
+    - Security: an action leaves the domain only by its own may_leave, and no
+      longer by that of writes.update.
+    - Security: an update returns no values of a row that it takes out of the
+      domain.
+    - Actions with host or events run the code that the host gives to the engine
+      as command_handler or event_handler. Its targets and what it leaves behind
+      are checked like those of any other write. Without such code they are
+      refused with unsupported_feature. They answered ok and did nothing.
+    - Selecto::API::EngineHandler takes a retry_key with retry_key_table: a
+      request that is sent again is done once. The record belongs to the user of
+      the request and has no value of a row.
+    - An upsert through the API may leave the tenant and the other scopes out of
+      its conflict_target, and upsert_update_fields too. The answer says with
+      created whether the row is new. The action of a domain may leave them out
+      as well. A primary key without the tenant is no target of a tenant.
+    - Security: a collection and an association_aggregate of format 3 keep the
+      required_filters of their association and, with "tenants": "all", the
+      scopes beside the tenant.
+    - Security: the conditions and expressions of a native write read no hidden or
+      write_only column: hidden_field.
+    - A filter of a write has values of the type of its column, or is refused with
+      invalid_api_write. can_<action> with not, or, ne or not_in in its if is
+      false, not null, where a column of it is null.
+    - The default of a column in a domain of format 3 is stored in new rows.
+    - Upserts, batches and actions take the steps of transitions. An action may
+      give a column its first value.
+    - An input of an action that is not sent leaves its column alone. It wrote
+      NULL. A required input takes no null, and an update that would set nothing
+      is refused.
+    - Nothing in the intent of an action is passed over: row_revision is compared,
+      retry_key is refused with unsupported_feature, and an unknown member with
+      invalid_action_intent.
+    - collection_patches of a format 3 action take the full list of the rows
+      below, with left_out, rows further below, and item, min_items and max_items
+      of the input. Entries with op need left_out keep.
+    - A list that the host gives, ["context", name], works with in and not_in in
+      the portable writes too.
     - Security: Selecto::Lookup gives each value at its own place in the SQL on
       databases with plain "?" (SQLite, MySQL, MariaDB). Before, a condition
       that follows two associations, or one on a computed column, was compared

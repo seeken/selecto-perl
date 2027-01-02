@@ -951,14 +951,39 @@ sub compile_delta {
 
 sub _compile_delta {
     my ( $class, $domain, $root, $deltas, %given ) = @_;
-    require Selecto::Write::Context;
     _fail( 'invalid_graph', 'a delta root must be one single-row update', [] )
       unless blessed($root)
       && $root->isa('Selecto::Write::Command')
-      && $root->operation eq 'update'
-      && ( $root->expected_count // 0 ) == 1;
+      && $root->operation eq 'update';
     _fail( 'invalid_graph', 'nested deltas require relationships', [] )
-      unless ref($deltas) eq 'HASH' && keys %$deltas;
+      unless ref($deltas) eq 'HASH'
+      && keys %$deltas
+      && !grep { ref($_) ne 'HASH' } values %$deltas;
+    my $compiled = $class->_compile_below(
+        $domain, $root,
+        { map { $_ => { %{ $deltas->{$_} }, mode => 'delta' } } keys %$deltas },
+        %given
+    );
+    Selecto::Write::Graph::_mark_update_delta( $compiled->{command} );
+    return $compiled;
+}
+
+# Lowers the lists of all rows below one root row, which the native command
+# $root inserts or updates: {relationship => [...]}. What becomes of the rows that
+# a list does not name says the relationship.
+sub compile_lists {
+    my ( $class, $domain, $root, $lists, %given ) = @_;
+    require Selecto::Write::PortableCommand;
+    return Selecto::Write::PortableCommand->_with_field_validator_scope(
+        sub { $class->_compile_below( $domain, $root, $lists, %given ) } );
+}
+
+sub _compile_below {
+    my ( $class, $domain, $root, $nested, %given ) = @_;
+    require Selecto::Write::Context;
+    _fail( 'invalid_graph', 'rows below need exactly one root row', [] )
+      unless ( $root->expected_count // 0 ) == 1;
+    my $type     = $root->operation;
     my $resolver = delete $given{choice_membership_resolver};
     my $plain    = _copy( \%given );
     my $options  = {
@@ -967,15 +992,11 @@ sub _compile_delta {
     };
     my $contract = Selecto::Domain::WriteContract->compile($domain);
     my @keys     = _primary( $contract, [] );
-    my %nested;
 
-    for my $name ( keys %$deltas ) {
-        my $spec = $contract->{relationships}{$name};
+    for my $name ( keys %$nested ) {
         _fail( 'invalid_graph', 'nested delta names no relationship', [$name] )
-          unless ref( $deltas->{$name} ) eq 'HASH'
-          && ref($spec) eq 'HASH'
+          unless ref( $contract->{relationships}{$name} ) eq 'HASH'
           && _relationship_key( $contract, $name );
-        $nested{$name} = { %{ $deltas->{$name} }, mode => 'delta' };
     }
     my $snapshot = Selecto::Write::Operation::snapshot(
         Selecto::Write::Operation->new($domain)->update( {} ) );
@@ -987,7 +1008,8 @@ sub _compile_delta {
                 id             => 'root',
                 command        => $root,
                 bindings       => [],
-                reference_only => keys( %{ $root->assignments } ) ? 0 : 1
+                reference_only => $type eq 'update'
+                  && !keys( %{ $root->assignments } ) ? 1 : 0
             }
         ],
         owned_sets => [],
@@ -999,10 +1021,8 @@ sub _compile_delta {
         generated => Selecto::OperationBudget->new( code => 'invalid_graph' ),
         budget    => Selecto::OperationBudget->new( code => 'invalid_graph' )
     };
-    _relationships( $state, $contract, \%nested, 'update', 'root', [], 1 );
-    my $compiled = _finish( $state, $contract, 'update', \@keys );
-    Selecto::Write::Graph::_mark_update_delta( $compiled->{command} );
-    return $compiled;
+    _relationships( $state, $contract, $nested, $type, 'root', [], 1 );
+    return _finish( $state, $contract, $type, \@keys );
 }
 1;
 

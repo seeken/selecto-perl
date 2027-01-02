@@ -225,7 +225,7 @@ In a graph that is checked against stored rows, no other node may write the row
 that an upsert would find by its conflict target or its primary key: such a graph
 is refused with `required_data_rule_pending`, or `invalid_write_graph` where two
 deltas of one collection address the same row.
-A declared row revision refuses upsert with `row_revision_upsert_unsupported`.
+A required row revision refuses upsert with `row_revision_upsert_unsupported`. In formats 1 and 2 every declared one does.
 An owner-scoped child upsert under a newly generated parent can use the known
 insert branch only when the conflict identity includes the generated ownership
 field; unscoped conflicts remain pending. No caller can supply this branch proof.

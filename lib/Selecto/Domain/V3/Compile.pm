@@ -1329,6 +1329,7 @@ sub _compile_writes {
         my $ops    = ref( $a->{write} ) eq 'ARRAY' ? $a->{write} : [];
         my %op_set = map { $_ => 1 } @$ops;
 
+        # For who reads the contract: the engine follows the tables themselves.
         $owned_delete_guards{$aname} = {
             schema       => $to_sn,
             source_table => $to_tbl->{source_table},

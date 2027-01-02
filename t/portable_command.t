@@ -124,11 +124,12 @@ for my $candidate ({name=>'blocked',quantity=>2}, {name=>'allowed',quantity=>1})
     is $deferred_guard->{command}->metadata->{field_types}{name}, 'string', 'with its declared field types';
 }
 refuses('query_rule_not_evaluable',sub {compile($guarded->insert({name=>'allowed'}))},'missing candidate fields cannot silently bypass query guard');
-refuses('query_enforcement_unsupported_operation',sub {
+{
     my $gd = domain(context_fk => 0);
     $gd->{required_filters} = [['gte','quantity',2], ['not_in','name',['blocked','hidden']]];
-    compile(Selecto::Write::Operation->new($gd)->with_tenant({tenant_id=>'tenant-a'})->upsert({name=>'allowed',quantity=>2,account_id=>42})->conflict_target([qw(tenant_id name)]));
-},'upsert refuses a required predicate its conflict branch cannot enforce');
+    my $upsert = compile(Selecto::Write::Operation->new($gd)->with_tenant({tenant_id=>'tenant-a'})->upsert({name=>'allowed',quantity=>2,account_id=>42})->conflict_target([qw(tenant_id name)]));
+    isa_ok $upsert->{command}, 'Selecto::Write::Command', 'upsert under required_filters, which the engine asks of the stored row';
+}
 my $null_domain=domain();$null_domain->{required_filters}=[['is_null','quantity']];
 isa_ok compile(Selecto::Write::Operation->new($null_domain)->with_tenant({tenant_id=>'tenant-a'})->insert({name=>'null',quantity=>undef}))->{command},'Selecto::Write::Command','null query guard admits an explicit SQL NULL';
 my $range_domain=domain();$range_domain->{required_filters}=[['gte','quantity',2],['lte','quantity',4]];

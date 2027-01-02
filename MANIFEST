@@ -9,6 +9,7 @@ lib/Selecto/Action.pm
 lib/Selecto/Action/Capability.pm
 lib/Selecto/Action/Confirmation.pm
 lib/Selecto/Action/Grant.pm
+lib/Selecto/Action/Host.pm
 lib/Selecto/Action/Plan.pm
 lib/Selecto/Action/Planner.pm
 lib/Selecto/Adapter.pm
@@ -836,4 +837,6 @@ t/fixtures/write/write.cases.json
 t/column_capability.t
 t/v3_nested_collection_guard.t
 t/v3_security_invariants.t
+t/v3_write_limits.t
+t/v3_host_actions.t
 t/v3_tenant_isolation.t

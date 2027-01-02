@@ -362,9 +362,9 @@ subtest 'TW-04/BD-07 (S9 analog): scoped upserts stay inside the tenant' => sub 
         "a primary-key collision with another tenant's row is not resolved as a conflict");
     is($upsert->(id => 9, code => 'A', title => 'upserted'), 'ok', 'a conflict on the tenant target updates our row');
     is(code_of(sub { $handler->write($engine, {operation => 'upsert', assignments => {id => 9, code => 'A', title => 'x'},
-        conflict_target => ['code'], upsert_update_fields => ['title']}) }), 'tenant_scope_conflict_target',
-        'a conflict target without the tenant field is refused');
-    is_deeply(order_rows($dbh), [[1, 10, 'A', 'upserted', 1], [2, 20, 'A', 'theirs', 2]],
+        conflict_target => ['code'], upsert_update_fields => ['title']}) }), 'ok',
+        'the tenant may be left out of the conflict target');
+    is_deeply(order_rows($dbh), [[1, 10, 'A', 'x', 1], [2, 20, 'A', 'theirs', 2]],
         "another tenant's row is untouched");
 
     # MySQL resolves ON DUPLICATE KEY on every unique key and has no WHERE
@@ -376,6 +376,72 @@ subtest 'TW-04/BD-07 (S9 analog): scoped upserts stay inside the tenant' => sub 
             conflict_target => [qw(site_id code)], upsert_update_fields => ['title']}) }), 'unsupported_scope_predicate',
             "$name refuses a tenant-scoped upsert");
     }
+};
+
+# The scopes that a caller leaves out of a conflict target are added to it. That MUST NOT
+# make a key that holds over all tenants one of this tenant.
+subtest 'an upsert by a key that other tenants and sites have too changes no row of theirs' => sub {
+    my $make = sub {
+        my ($scopes, @keys) = @_;
+        my $dbh = DBI->connect('dbi:SQLite:dbname=:memory:', '', '', {RaiseError => 1, PrintError => 0, AutoCommit => 1});
+        $dbh->do('CREATE TABLE parts (id integer primary key, tenant_id integer, site_id integer, code text, title text'
+            . join('', map {", UNIQUE ($_)"} @keys) . ')');
+        $dbh->do(q{INSERT INTO parts VALUES (1, 10, 1, 'A', 'ours'), (2, 20, 1, 'T', 'theirs'), (3, 10, 2, 'S', 'site 2')});
+        my $domain = Selecto::Domain->parse({
+            schema_version => 3, name => 'parts',
+            source => {
+                source_table => 'parts', primary_key => 'id', rows => $scopes,
+                columns => {
+                    id => {type => 'integer', write => ['insert']}, tenant_id => {type => 'integer'},
+                    site_id => {type => 'integer'}, code => {type => 'string', write => ['insert']},
+                    title => {type => 'string', write => ['insert', 'update']},
+                },
+            },
+            writes => {upsert => {conflict_targets => [['code'], ['id']]}},
+            actions => {put => {inputs => {code => {required => JSON::PP::true()}},
+                upsert => {code => ['input', 'code'], title => 'put'}, conflict_target => ['code']}},
+        });
+        my $engine = Selecto::Engine->new(domain => $domain, adapter => Selecto->adapter(sqlite => (dbh => $dbh)),
+            scope => {tenant => 10, ($scopes->{site} ? (site => 1) : ())});
+        my $put = sub { my ($target, %row) = @_; code_of(sub { $handler->write($engine, {operation => 'upsert',
+            assignments => {title => 'put', %row}, conflict_target => $target}) }) };
+        my $act = sub { my ($code) = @_; code_of(sub {
+            $engine->execute_action($engine->plan_action({action => 'put', inputs => {code => $code}})) }) };
+        my $rows = sub { join ' ', map {"$_->[0]=$_->[1]"} @{$dbh->selectall_arrayref('SELECT code, title FROM parts ORDER BY id')} };
+        return ($put, $act, $rows);
+    };
+    my $before = 'A=ours T=theirs S=site 2';
+    my %tenant = (tenant => 'tenant_id');
+
+    my ($put, $act, $rows) = $make->({%tenant}, 'code', 'tenant_id, code');
+    is($put->(['code'], code => 'T'), 'database_unique_violation', 'a code that is unique over all tenants: as every insert');
+    is($act->('T'), 'database_unique_violation', 'an action too');
+    is($rows->(), $before, 'nothing has changed');
+    is($put->(['code'], code => 'A'), 'ok', 'our own row with that code is changed');
+    is($rows->(), 'A=put T=theirs S=site 2', 'and no other');
+
+    ($put, $act, $rows) = $make->({%tenant}, 'code');
+    isnt($put->(['code'], code => 'T'), 'ok', 'without a key of the tenant in the database it is refused');
+    isnt($act->('T'), 'ok', 'for an action too');
+    is($rows->(), $before, 'nothing has changed');
+    for my $id (2, 99) {
+        is($put->(['id'], id => $id, code => 'X'), 'tenant_scope_conflict_target',
+            'a primary key without the tenant is no target of a tenant, whether the row is there or not');
+    }
+    is($put->(['code', 'code'], code => 'A'), 'invalid_api_write', 'a field twice');
+    is($rows->(), $before, 'nothing has changed');
+
+    ($put, $act, $rows) = $make->({%tenant, site => 'site_id'}, 'tenant_id, code', 'tenant_id, site_id, code');
+    is($put->(['code'], code => 'S'), 'database_unique_violation', 'the row of another site has the code');
+    is($put->(['tenant_id', 'code'], code => 'S'), 'database_unique_violation', 'also where the target names the tenant');
+    is($act->('S'), 'database_unique_violation', 'an action too');
+    is($rows->(), $before, 'nothing has changed');
+    is($act->('A'), 'ok', 'our own row is changed');
+    is($rows->(), 'A=put T=theirs S=site 2', 'and no other');
+
+    ($put, $act, $rows) = $make->({%tenant, site => 'site_id'}, 'tenant_id, site_id, code');
+    is($put->(['code'], code => 'S'), 'ok', 'where each site has its own codes, a new row is made');
+    is($rows->(), "$before S=put", 'beside the one of the other site');
 };
 
 subtest 'TW-02 (S2 analog): an update cannot move a row to another tenant' => sub {

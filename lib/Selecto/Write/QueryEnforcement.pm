@@ -539,6 +539,8 @@ sub _is_simple_root_filter {
     }
     if ( $op eq 'in' || $op eq 'not_in' ) {
         return 0 unless ref($val) eq 'ARRAY' && @$val;
+
+        # No list of values: one that the host gives, or a word of the filter.
         return 0
           if @$val == 2
           && defined( $val->[0] )
@@ -568,8 +570,12 @@ sub compile {
             && ref( $cols->{$_}{computed} ) eq 'HASH' )
     } keys %fields;
     my @raw_req = @{ $state->{domain}{required_filters} // [] };
+
+    # The engine asks the others, and all of them around an upsert.
     my @simple_req =
-      grep { _is_simple_root_filter( $_, \%stored_fields ) } @raw_req;
+      ( $state->{type} // '' ) eq 'upsert'
+      ? ()
+      : grep { _is_simple_root_filter( $_, \%stored_fields ) } @raw_req;
     my $required = _filters( \@simple_req, \%fields );
     my $evidence = $state->{query_enforcement};
     my ( $captured, $caller );
@@ -658,7 +664,7 @@ sub compile {
     my $predicate = Selecto::QueryEnforcement::combine( $required, $captured );
     _fail(
         'query_enforcement_unsupported_operation',
-        'upsert cannot enforce required or captured query predicates',
+        'upsert cannot enforce captured query predicates',
         { operation => 'upsert' }
     ) if defined($predicate) && ( $state->{type} // '' ) eq 'upsert';
     return ( $predicate, $host, $caller );

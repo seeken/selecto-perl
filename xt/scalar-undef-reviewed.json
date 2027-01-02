@@ -1,11 +1,12 @@
 {
   "lib/Selecto/API/EngineHandler.pm": {
     "reason": "Field-identity callback has no simple identity for derived selections; aggregate/selection admission records hidden fields then returns an absent entry pending the caller's consolidated refusal.",
-    "sha256": "dc6553a4cade8dc3d9cc87c79c6c654cde12b0e6598d61afdda6ad7596a097bc",
+    "sha256": "a237a0e74bdcafbeae396c8c2f116536050ef771a60a1b85b555664edae5b512",
     "sites": [
-      "1822:17",
-      "4299:13",
-      "4430:13"
+      "345:5",
+      "1646:17",
+      "4119:13",
+      "4250:13"
     ]
   },
   "lib/Selecto/API/Explorer.pm": {
@@ -73,16 +74,16 @@
   },
   "lib/Selecto/Action/Confirmation.pm": {
     "reason": "Confirmation::confirmed returns one optional review record through the engine. The no-confirmation case is an absent record, as documented on confirmed.",
-    "sha256": "b0f4e47691c7aeef46eaf8d4134312a20541da58a1a70e94fbd3d15fe9b0d15f",
+    "sha256": "199b15fc813569c8e49848dcff61f6e8afdc614bdef95d851aa77a65ebcd44b0",
     "sites": [
-      "282:9"
+      "289:9"
     ]
   },
   "lib/Selecto/Action/Planner.pm": {
     "reason": "Nested path lookup returns an absent scalar when traversal reaches a non-object.",
-    "sha256": "a4f302c117805c8b9dcee9e3ffda755ecda144762a50ea43266eed7e12a0cc01",
+    "sha256": "5856343d88b9beff3b8bda6d02508e1cadd9235bd6c0e6b22510a02fc4474be2",
     "sites": [
-      "1366:9"
+      "1386:9"
     ]
   },
   "lib/Selecto/Adapter.pm": {
@@ -143,9 +144,9 @@
   },
   "lib/Selecto/DataRules.pm": {
     "reason": "Decimal recognition returns no decimal for non-canonical numeric inputs.",
-    "sha256": "474d4cd29d8f9d8f160e5dbf296986a06355f713e781367ddb2f89f08b352997",
+    "sha256": "411e3d767871ca4720919ef76daf7a738761400db4c4ce9809cd8746fdb12441",
     "sites": [
-      "1167:5"
+      "1169:5"
     ]
   },
   "lib/Selecto/DateShortcut.pm": {
@@ -159,18 +160,18 @@
   },
   "lib/Selecto/Domain.pm": {
     "reason": "_quote_sql_ident maps primary-key components to quoted identifiers. Dropping one absent component would change key arity. lacked_capability is the optional capability-name accessor used by Engine. Missing metadata and an already granted capability both return one absent name. bare_fingerprint is the optional digest accessor paired with published_fingerprint. An unpinned domain still contributes a value when both are collected. EngineHandler passes as_contract before the command and nested deltas. Absence of the contract cannot move the command into its slot. _expression_value preserves one absent expression while building the expression identity tree. The association display_field accessor supplies the nullable field slot used in SQL display selection. The association dimension_key is passed to SQL identifier spelling and path assembly. An absent key still occupies one position. The association display_name accessor returns one optional label alongside the field and dimension key. The association display_fallback accessor returns one optional strategy alongside the display fields.",
-    "sha256": "a704d65255bbcf767b8735a24828cdcfce1fda270fac34557bc5573b448d20cd",
+    "sha256": "94a2e8dee464521ea0f4de27dcd8dd6459aa2d38fbb2d1e463d04c2398a4ed0e",
     "sites": [
       "299:5",
       "1216:5",
       "1218:5",
       "1700:5",
-      "1770:5",
-      "2140:5",
-      "2479:27",
-      "2480:27",
-      "2481:27",
-      "2482:27"
+      "1781:5",
+      "2151:5",
+      "2490:27",
+      "2491:27",
+      "2492:27",
+      "2493:27"
     ]
   },
   "lib/Selecto/Domain/Check.pm": {
@@ -260,13 +261,14 @@
   },
   "lib/Selecto/Engine.pm": {
     "reason": "Missing accepted-command receipts, absent required host predicate/tenant bounds, and absent relationship metadata yield optional scalar results. Existing refusal checks remain distinct from absence.",
-    "sha256": "aae77e1002d0d5ddc1ca20547a14fe53bf23dadeb58b787242b3ec5da7ca4ecc",
+    "sha256": "15bfbe8cf1b17c37ba711a93af668cdfdb3ce4c9727ed2d585e3102d35781598",
     "sites": [
-      "193:5",
-      "196:5",
-      "4102:5",
-      "5174:5",
-      "10681:5"
+      "201:5",
+      "204:5",
+      "4019:5",
+      "4029:9",
+      "5094:5",
+      "9978:5"
     ]
   },
   "lib/Selecto/InsertAdmission.pm": {
@@ -441,7 +443,7 @@
   },
   "lib/Selecto/SQL.pm": {
     "reason": "_compile_instant_bound takes _truncated_instant before the value and parameters. A missing truncation must not shift either argument. _lateral_instants pairs the child and parent _field_form results, and _choice_form maps field alternatives. Each unresolved field needs its own position. _choice_form maps _value_form across coalesce and case branches. Dropping an unresolved branch would misrepresent the temporal alternatives. Member ordering, values casts, CTE column types, rollup positions, write identity bounds and post-image predicates each supply an optional scalar. The canonical kind, native budget, read refusal and server state hooks have no default specialization. Numeric type inference has no result for untyped text or references. SQL stores _root_tenant_owner after the root alias in the tenant-owner hash. An unscoped root must still supply its value or Perl reports an odd element count.",
-    "sha256": "fbf047c5ec69d189ba775f37bd84801d32d9c0b955bffdd73d496edb0e7f7c9a",
+    "sha256": "7668fa1763c048603a9baf81e57b1391436204cedae4573da346c04493e689c9",
     "sites": [
       "2187:5",
       "2277:5",
@@ -451,26 +453,26 @@
       "2363:5",
       "3010:5",
       "3052:24",
-      "3646:5",
       "3648:5",
-      "3705:37",
-      "4313:5",
-      "4880:5",
-      "4887:5",
-      "4892:5",
-      "4901:5",
-      "4977:27",
-      "6132:5",
-      "6134:5",
-      "6136:5",
-      "6139:5",
-      "8924:34",
-      "11575:5",
-      "11576:5",
-      "11631:5",
-      "11961:5",
-      "11989:5",
-      "12329:32"
+      "3650:5",
+      "3707:37",
+      "4315:5",
+      "4882:5",
+      "4889:5",
+      "4894:5",
+      "4903:5",
+      "4979:27",
+      "6138:5",
+      "6140:5",
+      "6142:5",
+      "6145:5",
+      "8936:34",
+      "11593:5",
+      "11594:5",
+      "11649:5",
+      "11979:5",
+      "12007:5",
+      "12347:32"
     ]
   },
   "lib/Selecto/SQL/RollupEmulation.pm": {
@@ -544,7 +546,7 @@
   },
   "lib/Selecto/Write/NestedGraph.pm": {
     "reason": "Mode recognition and incomplete nested server identity return no optional normalized mode/identity.",
-    "sha256": "649a5353e17ddf8b9f151ed12aa71ad872053a3bc31e6ca6b685cb49f4f94bb2",
+    "sha256": "fbee4f9f3c1f1add9620b4763fbea6deb54bdbd43223c7490750351e2c2cb0e9",
     "sites": [
       "185:5",
       "188:5",
@@ -563,7 +565,7 @@
   },
   "lib/Selecto/Write/QueryEnforcement.pm": {
     "reason": "Operator normalization has no result for absent or reference-valued input.",
-    "sha256": "4a437e2e6ebe77b2ab73d2c16ce695d3db3409d03d40bb0839601d93bd1b2413",
+    "sha256": "73e2a4fb5dfc1464b2270f243a445a58b96a49eafc498d58dc02d0a5cb02c33c",
     "sites": [
       "51:5"
     ]

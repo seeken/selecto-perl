@@ -97,6 +97,12 @@ sub required {
 # An option of the other phase is a mistake of the host, never ignored.
 sub check_options {
     my ( $class, $phase, $plan, $options ) = @_;
+    _refuse( 'unsupported_feature',
+        'an action has no record of the retry_key of a request', $plan )
+      if exists $options->{retry_key};
+    _refuse( 'invalid_action_intent', 'a row_revision belongs to the intent',
+        $plan )
+      if exists $options->{row_revision};
     _refuse( 'invalid_action_confirmation', 'a preview is not confirmed',
         $plan )
       if $phase eq 'preview' && defined $options->{confirmed};
@@ -106,8 +112,8 @@ sub check_options {
     return 1;
 }
 
-# What a person sees of the action, and by what it is compared. An insert has
-# no stored row and so no fields.
+# What a person sees of the action, and by what it is compared. An action without
+# targets has no stored row and so no fields.
 sub reviewed {
     my ( $class, $engine, $plan ) = @_;
     my $domain  = $engine->domain;
@@ -135,9 +141,10 @@ sub reviewed {
             ? '' . $engine->scope->{tenant}
             : undef,
             Selecto::Action::Grant->plan_digest($plan),
+            $engine->_further_scopes // (),
         ],
     };
-    return $reviewed if $plan->operation eq 'insert';
+    return $reviewed unless @{ $plan->filters };
     Selecto::Error->throw(
         'write_capability_missing',
         'adapter cannot compare a row with what a person confirmed',
@@ -302,6 +309,15 @@ sub _outdated {
         'the action or a row of it is not what the person was shown', $_[0] );
 }
 
+# The stored rows are still those that the person was shown.
+sub compare {
+    my ( $class, $plan, $reviewed, $rows ) = @_;
+    _outdated($plan)
+      if $reviewed->{fields}
+      && $class->token( $reviewed, $rows ) ne $reviewed->{token};
+    return 1;
+}
+
 # Lock the rows, compare them with what the person was shown, then write.
 sub execute {
     my ( $class, $engine, $plan, $command, $reviewed ) = @_;
@@ -311,8 +327,7 @@ sub execute {
             my ($tx) = @_;
             my $rows =
               $class->rows( $tx, $tx->governed_write($command), $reviewed, 1 );
-            _outdated($plan)
-              unless $class->token( $reviewed, $rows ) eq $reviewed->{token};
+            $class->compare( $plan, $reviewed, $rows );
             return $tx->execute_write($command);
         }
     );

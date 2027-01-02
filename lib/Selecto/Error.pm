@@ -109,6 +109,7 @@ BEGIN {
       edit_handle_expired
       evaluation_limit
       expected_cardinality_policy_violation
+      expected_version_required
       export_busy
       export_limit_exceeded
       extension_not_installed

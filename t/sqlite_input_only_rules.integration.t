@@ -268,7 +268,14 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     $zero->('explicit caller tenant cannot replace trusted write context', 'tenant_mismatch', sub {
         $e->execute_write(upsert(2, 'mixed', target => ['id','tenant_id'], values => {tenant_id => 8}));
     });
-    my $restricted = Selecto::Engine->new(
+    my $filtered = copy($raw); $filtered->{required_filters} = [['eq', 'allowed', 1]];
+    my $restricted = $engine->($filtered, {tenant_id => 7});
+    my $before = $snapshot->();
+    my $withheld = $observe->(sub { $restricted->execute_write(upsert(4, 'mixed', target => ['id','tenant_id'])) });
+    is($withheld->{code}, 'database_unique_violation', 'INPUT-only routing keeps the required filters of an upsert: a withheld row fails it');
+    is(scalar @{$withheld->{hooks}}, 0, 'a withheld row: no physical mutation hook');
+    is_deeply($snapshot->(), $before, 'a withheld row: complete business rows unchanged');
+    $restricted = Selecto::Engine->new(
         domain => Selecto::Domain->parse($raw)->with_required_predicate(Selecto::Expression->eq('allowed', 1)),
         adapter => $a,
         write_context => {tenant_id => 7},
@@ -276,7 +283,6 @@ subtest 'trusted tenant conflict identity and required predicate refusals stay e
     $zero->('INPUT-only routing cannot erase unsupported required upsert predicate', 'query_enforcement_unsupported_operation', sub {
         $restricted->execute_write(upsert(4, 'mixed', target => ['id','tenant_id']));
     });
-    my $filtered = copy($raw); $filtered->{required_filters} = [['eq', 'allowed', 1]];
     my $rf_engine = $engine->($filtered, {tenant_id => 7});
     my $rf_before = $snapshot->();
     my $rf_seen   = $observe->(sub { $rf_engine->execute_write(upsert(4, 'mixed', target => ['id','tenant_id'])) });
