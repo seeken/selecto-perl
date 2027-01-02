@@ -93,7 +93,8 @@ sub add {
 
 # Returns undef on success, or { code => 'unknown_domain_key'|'invalid_domain', pointer => '/...', message => '...' }.
 sub validate {
-    my ( $self, $name, $value ) = @_;
+    my ( $self, $name, $value, %options ) = @_;
+    local $self->{collect_siblings} = $options{collect_siblings};
     my $doc = $self->{documents}{ basename($name) };
     die "schema $name is not registered\n" unless $doc;
     my $err = $self->_validate( $doc, $doc, $value, '' );
@@ -306,8 +307,20 @@ sub _check_enum {
         'value is not one of the allowed values' );
 }
 
+# Keep independent sibling failures together as a single failed branch.
+# A failed trial within anyOf, oneOf, not, or if must not leak findings
+# into a successful alternative.
+sub _sibling {
+    my ( $first, $next ) = @_;
+    return $next unless $first;
+    my $more = delete $next->{siblings} // [];
+    push @{ $first->{siblings} }, $next, @$more;
+    return $first;
+}
+
 sub _check_object_keyword {
     my ( $self, $key, $schema, $root, $object, $ptr ) = @_;
+    my $first;
     if ( $key eq 'properties' ) {
         my $props = $schema->{properties};
         for my $name ( sort keys %$props ) {
@@ -315,7 +328,10 @@ sub _check_object_keyword {
             my $err =
               $self->_validate( $props->{$name}, $root, $object->{$name},
                 $ptr . '/' . _escape($name) );
-            return $err if $err;
+            if ($err) {
+                return $err unless $self->{collect_siblings};
+                $first = _sibling( $first, $err );
+            }
         }
     }
     elsif ( $key eq 'required' ) {
@@ -335,14 +351,20 @@ sub _check_object_keyword {
             my $sub_ptr = $ptr . '/' . _escape($name);
             my $err =
               $self->_validate( $add, $root, $object->{$name}, $sub_ptr );
-            return $err if $err;
+            if ($err) {
+                return $err unless $self->{collect_siblings};
+                $first = _sibling( $first, $err );
+            }
         }
     }
     elsif ( $key eq 'propertyNames' ) {
         for my $name ( sort keys %$object ) {
             my $err = $self->_validate( $schema->{propertyNames},
                 $root, $name, $ptr . '/' . _escape($name) );
-            return $err if $err;
+            if ($err) {
+                return $err unless $self->{collect_siblings};
+                $first = _sibling( $first, $err );
+            }
         }
     }
     elsif ( $key eq 'minProperties' || $key eq 'maxProperties' ) {
@@ -367,17 +389,21 @@ sub _check_object_keyword {
             }
         }
     }
-    return;
+    return $first;
 }
 
 sub _check_array_keyword {
     my ( $self, $key, $schema, $root, $array, $ptr ) = @_;
+    my $first;
     if ( $key eq 'prefixItems' ) {
         my $prefix = $schema->{prefixItems};
         for ( my $i = 0 ; $i < @$prefix && $i < @$array ; ++$i ) {
             my $err =
               $self->_validate( $prefix->[$i], $root, $array->[$i], "$ptr/$i" );
-            return $err if $err;
+            if ($err) {
+                return $err unless $self->{collect_siblings};
+                $first = _sibling( $first, $err );
+            }
         }
     }
     elsif ( $key eq 'items' ) {
@@ -388,7 +414,10 @@ sub _check_array_keyword {
         for ( my $i = $start ; $i < @$array ; ++$i ) {
             my $err = $self->_validate( $schema->{items}, $root, $array->[$i],
                 "$ptr/$i" );
-            return $err if $err;
+            if ($err) {
+                return $err unless $self->{collect_siblings};
+                $first = _sibling( $first, $err );
+            }
         }
     }
     elsif ( $key eq 'minItems' || $key eq 'maxItems' ) {
@@ -427,7 +456,7 @@ sub _check_array_keyword {
         return _err( 'invalid_domain', $ptr,
             'no item matches the contains schema' );
     }
-    return;
+    return $first;
 }
 
 sub _check_string_keyword {

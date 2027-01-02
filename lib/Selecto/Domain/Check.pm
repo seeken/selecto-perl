@@ -35,7 +35,7 @@ sub version {
 }
 
 sub _pointer_to_path {
-    my ($pointer) = @_;
+    my ( $pointer, $raw ) = @_;
     return [] if !defined($pointer) || $pointer eq '';
     ( my $rest = $pointer ) =~ s/\A\///;
     return [
@@ -43,13 +43,20 @@ sub _pointer_to_path {
             my $t = $_;
             $t =~ s/~1/\//g;
             $t =~ s/~0/~/g;
-            $t =~ /\A(?:0|[1-9][0-9]*)\z/ ? ( 0 + $t ) : $t;
+            if ( ref($raw) eq 'ARRAY' && $t =~ /\A(?:0|[1-9][0-9]*)\z/ ) {
+                $raw = $raw->[$t];
+                0 + $t;
+            }
+            else {
+                $raw = ref($raw) eq 'HASH' ? $raw->{$t} : undef;
+                "$t";
+            }
         } split( m{/}, $rest, -1 )
     ];
 }
 
 sub diagnostic {
-    my ( $class, $finding, $severity ) = @_;
+    my ( $class, $finding, $severity, $raw ) = @_;
     my $code = $finding->{code};
     my $pointer =
       defined( $finding->{pointer} )
@@ -57,16 +64,44 @@ sub diagnostic {
       : join( '',
         map { '/' . Selecto::Domain::V3::Decode::escape_pointer($_) }
           @{ $finding->{path} // [] } );
-    my $path = $finding->{path} // _pointer_to_path($pointer);
+    my $path = $finding->{path} // _pointer_to_path( $pointer, $raw );
     return {
         code       => $code,
         severity   => $severity,
         path       => $path,
         pointer    => $pointer,
-        message    => $finding->{message} // "Domain validation failed: $code.",
-        suggestion => $finding->{suggestion}
-          // 'Correct this declaration according to the Domain v3 specification.',
+        # The wire format uses fixed text per code. Detailed checker
+        # messages may quote submitted data and stay with the native parser.
+        message    => $severity eq 'error'
+          ? "Domain validation failed: $code."
+          : "Domain authoring advice: $code.",
+        suggestion => $code eq 'invalid_field_order'
+          ? 'List every column exactly once.'
+          : 'Correct this declaration using the domain schema and the diagnostic code.',
     };
+}
+
+sub _compare {
+    my ( $a_path, $b_path ) = map { $_->{path} } @_;
+    for my $index ( 0 .. $#$a_path ) {
+        return 1 if $index > $#$b_path;
+        my ( $x, $y ) = ( $a_path->[$index], $b_path->[$index] );
+        my $number = Selecto::Domain::V3::Decode::is_number($x);
+        return $number ? -1 : 1 if $number != Selecto::Domain::V3::Decode::is_number($y);
+        my $cmp = $number ? $x <=> $y : encode( 'UTF-16BE', $x ) cmp encode( 'UTF-16BE', $y );
+        return $cmp if $cmp;
+    }
+    return @$a_path <=> @$b_path || $_[0]{code} cmp $_[1]{code};
+}
+
+sub _diagnostics {
+    my ( $class, $raw, $severity, @findings ) = @_;
+    my %seen;
+    return [
+        sort { _compare( $a, $b ) }
+        grep { !$seen{ $_->{pointer} }{ $_->{code} }++ }
+        map { $class->diagnostic( $_, $severity, $raw ) } @findings
+    ];
 }
 
 sub adapter_findings {
@@ -106,13 +141,13 @@ sub adapter_findings {
 
 sub check {
     my ( $class, $domain_class, $document, %options ) = @_;
-    my $v3 = Selecto::Domain::V3::Check->check($document);
+    # Keep decoded metadata even if the declarations fail admission.
+    my $raw;
+    my $v3 = Selecto::Domain::V3::Check->check( $document, \$raw );
 
     my @errors   = @{ $v3->{errors}   // [] };
     my @warnings = @{ $v3->{warnings} // [] };
-    my $raw;
     if ( !@errors ) {
-        $raw = Selecto::Domain::V3::Decode->decode($document);
         my $ext_ok =
           eval { Selecto::Domain::V3::Compile->check_extensions($raw); 1 };
         if ( !$ext_ok ) {
@@ -148,18 +183,18 @@ sub check {
       ? @{ $class->adapter_findings( $options{adapter_config} ) }
       : ();
 
-    my $domain_name = $raw && _name( $raw->{name} ) ? "$raw->{name}" : undef;
+    my $domain_name = $raw && Selecto::Domain::V3::Decode::is_string( $raw->{name} ) ? "$raw->{name}" : undef;
     my $valid =
       ( @errors || @adapter_errors ) ? JSON::PP::false : JSON::PP::true;
     my $result = {
         valid          => $valid,
         domain         => $domain_name,
-        schema_version => $raw ? 3 : undef,
-        errors   => [ map { $class->diagnostic( $_, 'error' ) } @errors ],
-        warnings => [ map { $class->diagnostic( $_, 'warning' ) } @warnings ],
+        schema_version => $class->version($raw),
+        errors   => $class->_diagnostics( $raw, 'error', @errors ),
+        warnings => $class->_diagnostics( $raw, 'warning', @warnings ),
     };
     $result->{adapter_errors} =
-      [ map { $class->diagnostic( $_, 'error' ) } @adapter_errors ]
+      $class->_diagnostics( $options{adapter_config}, 'error', @adapter_errors )
       if exists $options{adapter_config};
     $result->{fingerprint} = $v3->{fingerprint}
       if $valid && defined $v3->{fingerprint};

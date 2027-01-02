@@ -294,7 +294,9 @@ sub _check_tree {
     my $walk;
     $walk = sub {
         my ($node) = @_;
-        if ( @path > MAX_DEPTH ) {
+        # Container depth counts the root, just as for text input.
+        if ( @path > MAX_DEPTH || ( @path == MAX_DEPTH &&
+            ( ref($node) eq 'HASH' || ref($node) eq 'ARRAY' ) ) ) {
             Selecto::Error->throw(
                 'invalid_domain',
                 'domain exceeds maximum nesting depth',

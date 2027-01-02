@@ -40,13 +40,16 @@ sub check_raw {
     $d->_form();
     if ( !@{ $d->{findings} } ) {
         $d->_meaning();
+        # Once the form has passed, independent warnings stand beside
+        # semantic errors. A loader interested only in errors pays no cost.
+        ${ $opts{warnings} } = $class->warnings($document) if $opts{warnings};
     }
     return _tidy( $d->{findings} );
 }
 
 # Check JSON string or Perl hashref; returns { valid, errors, warnings, fingerprint }.
 sub check {
-    my ( $class, $input ) = @_;
+    my ( $class, $input, $decoded ) = @_;
     my $doc;
     my $non_doubles;
     my $ok = eval {
@@ -78,16 +81,18 @@ sub check {
             fingerprint => undef,
         };
     }
-    my $errors = $class->check_raw( $doc, non_doubles => $non_doubles );
+    $$decoded = $doc if $decoded;
+    my $warnings = [];
+    my $errors = $class->check_raw( $doc, non_doubles => $non_doubles,
+        warnings => \$warnings, collect_siblings => 1 );
     if (@$errors) {
         return {
             valid       => JSON::PP::false,
             errors      => $errors,
-            warnings    => [],
+            warnings    => $warnings,
             fingerprint => undef,
         };
     }
-    my $warnings = $class->warnings($doc);
     my $fp       = Selecto::Domain::V3::Decode->fingerprint($doc);
     return {
         valid       => JSON::PP::true,
@@ -328,6 +333,7 @@ sub _new_state {
         normalized         => {},
         non_doubles        => $opts{non_doubles} // [],
         parser_diagnostics => $opts{parser_diagnostics},
+        collect_siblings   => $opts{collect_siblings},
     }, $class;
 }
 
@@ -567,8 +573,11 @@ sub _form {
     return if @{ $self->{findings} };
 
     my $reg = Selecto::Domain::V3::JSONSchema->default_registry;
-    if ( my $err = $reg->validate( 'domain.v3.schema.json', $self->{raw} ) ) {
-        $self->_add( $err->{code}, $err->{pointer}, $err->{message} );
+    if ( my $err = $reg->validate( 'domain.v3.schema.json', $self->{raw},
+            collect_siblings => $self->{collect_siblings} ) ) {
+        for my $finding ( $err, @{ $err->{siblings} // [] } ) {
+            $self->_add( @{$finding}{qw(code pointer message)} );
+        }
     }
 }
 
@@ -4858,6 +4867,11 @@ sub _validate_data_rule_test {
     return 'rule test must be an object' unless ref($test) eq 'HASH';
     my $op = _text( $test->{op} );
     return qq{unsupported rule operator "$op"} unless $DATA_RULE_OPS{$op};
+    if ( $op eq 'text.pattern' ) {
+        require Selecto::Pattern;
+        return 'invalid ascii_v1 pattern'
+          unless eval { Selecto::Pattern->compile( $test->{pattern} ); 1 };
+    }
     if ( $op eq 'all' || $op eq 'any' ) {
         return "$op contains unknown members"
           unless _only_keys( $test, qw(op rules) );

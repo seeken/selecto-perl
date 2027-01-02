@@ -11,18 +11,22 @@ use FindBin      qw($Bin);
 use lib "$Bin/../lib";
 use Selecto::Domain;
 use Selecto::Domain::Publication;
-my $request;
-GetOptions( 'request=s' => \$request ) or die 'invalid arguments';
+my ( $request, $archived );
+GetOptions( 'request=s' => \$request, 'archived-publication' => \$archived ) or die 'invalid arguments';
 open my $fh, '<:raw', $request or die 'request unavailable';
 my $input = JSON::PP->new->utf8->decode( do { local $/; <$fh> } );
 close $fh;
-my $archived = ( $input->{certification_spec} // '' ) eq '4.8.0';
+# The transport version does not identify a document grammar. The v3
+# corpus includes older documents to verify their refusal. Never retry
+# them against the archive reader after a native load fails.
+die 'unsupported archived edition'
+  if $archived && ( $input->{certification_spec} // '' ) ne '4.8.0';
 my $reader = $archived ? 'Selecto::Domain::Publication' : 'Selecto::Domain';
 my @observations;
 
 sub baseline {
     {
-        schema_version => 2,
+        schema_version => $archived ? 2 : 3,
         name           => 'Items',
         source         => {
             source_table => 'items',
@@ -32,10 +36,9 @@ sub baseline {
                 org_id => { type => 'integer', description => 'Organization' },
                 name   => { type => 'string',  description => 'Display name' }
             },
-            associations => {}
+            ( $archived ? ( associations => {} ) : ( rows => 'shared' ) )
         },
-        schemas => {},
-        joins   => {}
+        ( $archived ? ( schemas => {}, joins => {} ) : () )
     }
 }
 
@@ -45,15 +48,16 @@ sub recipe_input {
     return $probe->{document} unless $recipe;
     my ( $kind, $count ) = @{$recipe}{qw(kind count)};
     my $doc = baseline();
+    my $extra = $archived ? 'extensions' : 'annotations';
     if ( $kind eq 'bytes' ) {
         my $text = JSON::PP->new->canonical->encode($doc);
         return $text . ( ' ' x ( $count - length( encode_utf8($text) ) ) );
     }
     elsif ( $kind eq 'string' ) { $doc->{name} = 'x' x $count }
-    elsif ( $kind eq 'key' ) { $doc->{extensions} = { ( 'x' x $count ) => 0 } }
+    elsif ( $kind eq 'key' ) { $doc->{$extra} = { ( 'x' x $count ) => 0 } }
     elsif ( $kind eq 'depth' ) {
-        $doc->{extensions} = {};
-        my $node = $doc->{extensions};
+        $doc->{$extra} = {};
+        my $node = $doc->{$extra};
         for my $edge ( 2 .. $count ) {
             $node->{deep} =
               $edge == $count && ( $recipe->{leaf} // '' ) eq 'scalar' ? 0 : {};

@@ -230,4 +230,49 @@ is( JSON::PP->new->utf8->decode($cli_bytes)->{domain},
     $cli_unicode->{name},
     'CLI emits UTF-8 JSON cleanly' );
 
+subtest 'wire metadata, sibling findings and fixed messages' => sub {
+    my $doc = document();
+    $doc->{source}{columns}{$_} = { type => 'integer', computed => { kind => 'unknown' } }
+      for qw(left right);
+    my $invalid = Selecto::Domain->check($doc);
+    is $invalid->{domain}, 'Items', 'report the decoded name on a validation refusal';
+    is $invalid->{schema_version}, 3, 'the version remains available on invalid declarations';
+    ok !$invalid->{valid} && !exists $invalid->{fingerprint}, 'never fingerprint a refused document';
+    is_deeply [map { $_->{pointer} } @{$invalid->{errors}}],
+        [qw(/source/columns/left/computed /source/columns/right/computed)], 'both declarations have findings';
+    is $invalid->{errors}[0]{message}, 'Domain validation failed: invalid_domain.', 'fixed message';
+    is $invalid->{errors}[0]{suggestion},
+        'Correct this declaration using the domain schema and the diagnostic code.', 'fixed suggestion';
+    $doc = document();
+    $doc->{source}{columns}{id}{rules} = [ map { +{ "rule_$_" => JSON::PP::true } } 0..10 ];
+    my $rules = Selecto::Domain->check($doc);
+    is_deeply [map { $_->{path}[-1] } @{$rules->{errors}}], [0..10], 'indices are ordered numerically';
+    is( JSON::PP->new->encode($rules->{errors}[10]{path}[-1]), '10', 'indices are JSON numbers' );
+    $doc = document();
+    $doc->{source}{columns}{id}{type} = undef;
+    $doc->{source}{columns}{code} = { type => undef };
+    is_deeply [map { $_->{pointer} } @{Selecto::Domain->check($doc)->{errors}}],
+        [qw(/source/columns/code/type /source/columns/id/type)], 'all null types refused at authored locations';
+    $doc = { %$with_warn, required_filters => [['eq', 'missing', 1]] };
+    my $both = Selecto::Domain->check($doc);
+    ok !$both->{valid}, 'a semantic error still refuses the load';
+    is $both->{warnings}[0]{message}, 'Domain authoring advice: hidden_disagree.', 'independent warning retained';
+    is( Selecto::Domain->check('bad JSON')->{domain}, undef, 'cannot extract a domain from malformed text' );
+};
+
+subtest 'rule patterns are checked before loading' => sub {
+    my $doc = document();
+    $doc->{source}{rules} = {
+        schema => 'selecto.data_rules.v1', normalizers => {}, bindings => {},
+        definitions => { check => {version => 1,
+            test => { op => 'text.pattern', pattern => '(', profile => 'ascii_v1', match => 'full' } } },
+    };
+    my $result = Selecto::Domain->check($doc);
+    is $result->{errors}[0]{code}, 'invalid_rules', 'malformed pattern refused';
+    is $result->{errors}[0]{pointer}, '/source/rules', 'identify the rule contract';
+    ok !eval { Selecto::Domain->parse($doc); 1 }, 'the load path refuses it too';
+    $doc->{source}{rules}{definitions}{check}{test}{pattern} = '[A-Z]+';
+    ok( Selecto::Domain->check($doc)->{valid}, 'valid pattern accepted' );
+};
+
 done_testing;
